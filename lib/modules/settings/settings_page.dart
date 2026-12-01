@@ -336,7 +336,7 @@ class _SettingsPageState extends State<SettingsPage>
   String _startupAutoPlaySource = 'resume';
   // 起播后连带推起完整播放页（默认开启）
   bool _startupAutoPlayOpenPage = true;
-  // 设备 Android SDK 版本（SuperLyricApi 3.4 要求 API 26+，低于此禁用该协议选项）
+  // 设备 Android SDK 版本（SuperLyricApi 4.0 要求 API 26+，低于此禁用该协议选项）
   int? _androidSdkVersion;
 
   /// SuperLyric 是否受支持：API 26+（Android 8.0+）。未知时默认放行，避免误禁用。

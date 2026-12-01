@@ -215,8 +215,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("io.github.proify.lyricon:provider:0.1.70")
     implementation("io.github.proify.lyricon.lyric:model:0.1.70")
-    // SuperLyricApi：基于 Binder 的系统级实时歌词 API（jnitpack，settings.gradle.kts 已声明）
-    implementation("com.github.HChenX:SuperLyricApi:3.4")
+    // SuperLyricApi：基于 Binder 的系统级实时歌词 API（jitpack，settings.gradle.kts 已声明）
+    // 4.0 起接口改为「发布整首文档 + 服务端推钟」，旧的逐行 sendLyric/SuperLyricData 已移除；
+    // 4.0 客户端自带 3.x 兼容层，旧版 SuperLyric 会自动降级到 legacy 通道。
+    implementation("com.github.HChenX:SuperLyricApi:4.0")
     // 方案B阶段1：app 侧 Kotlin 引用 androidx.media3.common 类型（UnstableApi、Player 等）。
     // media3-common 为单一 maven 源（fork 同版本 1.4.1），此处显式依赖以便编译期可见
     // （fork 用 implementation 隐藏了传递依赖）。session/exoplayer 仍是 fork 本地源码，勿加 maven。

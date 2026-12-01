@@ -36,10 +36,6 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
-import com.hchen.superlyricapi.SuperLyricData
-import com.hchen.superlyricapi.SuperLyricHelper
-import com.hchen.superlyricapi.SuperLyricLine
-import com.hchen.superlyricapi.SuperLyricWord
 import com.ryanheise.just_audio.AudioPlayer
 import io.flutter.plugins.GeneratedPluginRegistrant
 import io.github.proify.lyricon.provider.ConnectionListener
@@ -1159,9 +1155,10 @@ class AudioPlaybackService : Service() {
         /**
          * 注册 SuperLyric MethodChannel（Dart → 原生单向）。
          * 由 MainActivity（正常启动）与 setupHeadlessChannels（进程被杀唤醒）共用。
-         * Dart 端在切歌 / 歌词行变化时推送当前行，本 handler 组装 SuperLyricData
-         * 经 SuperLyricHelper.sendLyric 发布到系统服务。播放/暂停由 SuperLyric
-         * 自动监听 App 的 MediaSession 处理（sendStop），此处不手动发送。
+         * 4.0 契约下只有整首文档与清空两类调用：Dart 端在歌词就绪 / 切歌 / 推送偏好
+         * 变化 / 元数据回写时调用 publishLyric，关闭协议或无歌词时调用 clearLyric。
+         * 当前行与播放进度由 SuperLyric 依 App 的 MediaSession 自行推算，此通道不再
+         * 有逐行推送，也不发播放状态。
          */
         fun registerSuperLyricChannel(engine: FlutterEngine) {
             val channel = MethodChannel(
@@ -1169,51 +1166,15 @@ class AudioPlaybackService : Service() {
                 "com.md3music.md3music/super_lyric"
             )
             channel.setMethodCallHandler { call, result ->
-                if (call.method != "sendLyric") {
-                    result.notImplemented()
-                    return@setMethodCallHandler
-                }
-                val arg = call.arguments as? Map<*, *> ?: run {
-                    result.success(false)
-                    return@setMethodCallHandler
-                }
-                @Suppress("UNCHECKED_CAST")
-                val wordsRaw = arg["words"] as? List<Map<*, *>> ?: emptyList()
-                val words = wordsRaw.mapNotNull { w ->
-                    val text = w["text"] as? String ?: return@mapNotNull null
-                    val start = (w["start"] as? Number)?.toLong() ?: 0L
-                    val end = (w["end"] as? Number)?.toLong() ?: 0L
-                    SuperLyricWord(text, start, end)
-                }
-                val startTime = (arg["startTime"] as? Number)?.toLong() ?: 0L
-                val endTime = (arg["endTime"] as? Number)?.toLong() ?: 0L
-                val text = arg["text"] as? String
-                val translation = arg["translation"] as? String
-                val roma = arg["roma"] as? String
-
-                val data = SuperLyricData()
-                (arg["title"] as? String)?.let { data.setTitle(it) }
-                (arg["artist"] as? String)?.let { data.setArtist(it) }
-                if (!text.isNullOrEmpty()) {
-                    data.setLyric(SuperLyricLine(text, words.toTypedArray(), startTime, endTime))
-                }
-                if (!translation.isNullOrEmpty()) {
-                    data.setTranslation(SuperLyricLine(translation, startTime, endTime))
-                }
-                if (!roma.isNullOrEmpty()) {
-                    data.setSecondary(SuperLyricLine(roma, startTime, endTime))
-                }
-
-                try {
-                    SuperLyricHelper.sendLyric(data)
-                    android.util.Log.d("SuperLyricDebug",
-                        "sendLyric: title='${arg["title"]}', artist='${arg["artist"]}', " +
-                        "text='$text', words=${words.size}, translation='$translation', roma='$roma'")
-                    result.success(true)
-                } catch (e: Exception) {
-                    android.util.Log.w("SuperLyricDebug",
-                        "sendLyric failed: ${e.javaClass.simpleName}: ${e.message}")
-                    result.success(false)
+                when (call.method) {
+                    "publishLyric" -> SuperLyricPublisher.publish(
+                        call.arguments as? Map<*, *>
+                    ) { outcome -> result.success(outcome) }
+                    "clearLyric" -> SuperLyricPublisher.clear { outcome ->
+                        result.success(outcome)
+                    }
+                    "status" -> SuperLyricPublisher.status { info -> result.success(info) }
+                    else -> result.notImplemented()
                 }
             }
         }
@@ -1394,11 +1355,9 @@ class AudioPlaybackService : Service() {
         // 创建 provider 后立即读 SharedPreferences 恢复 enabled，并通知 Dart
         // 端通过 auto_restored 事件触发重推当前歌曲。
         restoreLyriconStateIfNeeded()
-        // 注册 SuperLyric 发布者（应用播放服务启动即首次播放时注册，进程终止后系统自动清理；
-        // 播放/暂停由 SuperLyric 自动监听 App 的 MediaSession 处理）
-        try {
-            SuperLyricHelper.registerPublisher()
-        } catch (_: Exception) {}
+        // SuperLyric 4.0 无显式注册步骤：AAR 清单里的 superlyricapi_version_code 决定
+        // 准入等级，首次 publish 即由客户端自动完成登记（3.x 的 registerPublisher 已移除）。
+        // 播放/暂停由 SuperLyric 依 App 的 MediaSession 自行监听，这里不做任何登记。
         // 恢复蓝牙歌词开关：避免冷启动后开关丢失（Flutter 端也会再推一次，幂等）
         restoreBluetoothLyricState()
         // 方案B阶段1：绑定媒体3会话承载服务（实例化 host，供 fork 会话渲染 now playing 通知）。
