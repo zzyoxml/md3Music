@@ -25,6 +25,7 @@ import '../../core/layout/page_title_alignment.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/remote/remote_slider.dart';
+import '../../core/services/app_icon_service.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/audio_offload_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -99,6 +100,7 @@ import '../player/player_cover_shadow.dart';
 import '../../providers/car_mode_provider.dart';
 import '../sound/sounds_page.dart';
 import 'equalizer_settings_page.dart';
+import 'app_icon_settings_page.dart';
 import 'desktop_lyric_settings_panel.dart';
 import 'settings_group_heading.dart';
 import 'settings_section.dart';
@@ -209,9 +211,6 @@ class _SettingsPageState extends State<SettingsPage>
   bool _windowsSettingsLoading = Platform.isWindows;
   bool _windowsSettingsReadFailed = false;
   final SettingsRepository _settingsRepository = SettingsRepository();
-  static const MethodChannel _appIconChannel = MethodChannel(
-    'com.md3music.md3music/app_icon',
-  );
   String _wifiQuality = '128';
   String _mobileQuality = '128';
   // 蝰蛇母带处理（10 段 EQ + 限幅母带链，默认关闭）
@@ -226,8 +225,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool _listenStatsRecordingEnabled = true;
   // 新版本提醒开关（默认开启，关闭后启动时不再查询 GitHub Release）
   bool _updateReminderEnabled = true;
-  // Android 桌面图标模式（'modern' / 'legacy' / 'minimal_red_note'，仅 Android 提供）
-  String _appIcon = 'modern';
+  // Android 桌面图标模式（取值见 AppIconService.variants，仅 Android 提供）
+  String _appIcon = AppIconService.defaultMode;
   // 上次已提醒的新版本号（形如 5.6.5，空串=无）。用于「更新最新版本」副标题提示。
   String _pendingUpdateVersion = '';
   // 本地 API 服务器重启中（在线音乐区块显示加载态）
@@ -1212,125 +1211,17 @@ class _SettingsPageState extends State<SettingsPage>
     await _settingsRepository.setUpdateReminderEnabled(value);
   }
 
-  /// 通过 Android activity-alias 切换桌面图标；失败时保持原值。
-  /// mode ∈ 'modern' / 'legacy' / 'minimal_red_note'（zzzhhe999 投稿图标）。
-  Future<void> _setAppIcon(String mode) async {
-    AppHaptics.lightImpact(HapticCategory.control);
-    try {
-      await _appIconChannel.invokeMethod<void>('setIcon', mode);
-      await _settingsRepository.setAppIconMode(mode);
-      if (mounted) setState(() => _appIcon = mode);
-    } on PlatformException catch (error) {
-      if (!mounted) return;
-      showToast('切换应用图标失败：${error.message ?? error.code}');
-    } on MissingPluginException {
-      if (!mounted) return;
-      showToast('当前 Android 构建不支持切换应用图标');
-    }
-  }
-
-  /// 桌面图标模式的中文显示名（关于页副标题与选择列表共用）。
-  static const Map<String, String> _appIconLabels = {
-    'modern': '默认图标（渐变音符）',
-    'legacy': '旧版图标（紫底音符）',
-    'minimal_red_note': '红底音符图标（社区投稿）',
-  };
-
-  /// 弹出桌面图标选择列表（仅 Android 渲染入口可达）。
-  void _showAppIconPicker(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetCtx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.sm,
-                AppSpacing.lg,
-                AppSpacing.sm,
-              ),
-              child: Text(
-                '选择桌面图标（切换后桌面图标立即生效，不打断播放）',
-                style: Theme.of(sheetCtx).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(sheetCtx).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            for (final mode in const [
-              'modern',
-              'legacy',
-              'minimal_red_note',
-            ])
-              _buildAppIconOption(sheetCtx, mode),
-            const SizedBox(height: AppSpacing.sm),
-          ],
-        ),
-      ),
+  /// 打开「桌面图标」子页（图标包网格 + 切换）。
+  ///
+  /// 选择与落盘都在子页里完成；返回时回读一次偏好，让本行副标题
+  ///（"桌面图标：…"）与刚选中的保持一致。
+  Future<void> _openAppIconSettings() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const AppIconSettingsPage()),
     );
-  }
-
-  /// 选择列表里的一行：缩略预览 + 名称 + 当前勾选态。
-  Widget _buildAppIconOption(BuildContext sheetCtx, String mode) {
-    final cs = Theme.of(sheetCtx).colorScheme;
-    final selected = _appIcon == mode;
-    return ListTile(
-      leading: _buildAppIconPreview(mode, 40),
-      title: Text(_appIconLabels[mode] ?? mode),
-      subtitle: mode == 'minimal_red_note'
-          ? const Text('来自社区 @zzzhhe999 的投稿图标')
-          : null,
-      trailing: Icon(
-        selected ? Icons.check_circle : Icons.radio_button_unchecked,
-        color: selected ? cs.primary : cs.outline,
-      ),
-      onTap: selected
-          ? null
-          : () {
-              // ignore: discarded_futures
-              _setAppIcon(mode);
-              Navigator.of(sheetCtx).pop();
-            },
-    );
-  }
-
-  /// 图标缩略预览：minimal_red_note 用背景层叠前景层，其余直接引资产图。
-  Widget _buildAppIconPreview(String mode, double size) {
-    if (mode == 'minimal_red_note') {
-      // 投稿素材是自适应图标三件套：background 满版铺开，圆角由系统遮罩裁。
-      // 直接铺进列表就是直角方块，和旁边自带圆角的 legacy 缩略图不是一回事，
-      // 这里按同样的圆角比例裁一次，三张预览才像同一套图标。
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(size * 0.22),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Image.asset(
-                'assets/icon-contributions/minimal-red-note-background.png',
-                fit: BoxFit.cover,
-              ),
-              Image.asset(
-                'assets/icon-contributions/minimal-red-note-foreground.png',
-                fit: BoxFit.contain,
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return Image.asset(
-      mode == 'legacy'
-          ? 'assets/images/app_icon_legacy.webp'
-          : 'assets/images/app_icon.webp',
-      width: size,
-      height: size,
-      fit: BoxFit.contain,
-    );
+    if (!mounted) return;
+    final mode = await _settingsRepository.getAppIconMode();
+    if (mounted) setState(() => _appIcon = mode);
   }
 
   /// 清理 3D 封面深度图缓存（确认后执行；模型文件不受影响）。
@@ -7792,9 +7683,11 @@ class _SettingsPageState extends State<SettingsPage>
         ? WindowsSettingsRuntime.capture(context)
         : null;
     try {
-      // 桌面图标由系统保存，不能只删除偏好；恢复新版图标后再清理设置。
-      if (!kTvBuild && Platform.isAndroid && _appIcon != 'modern') {
-        await _appIconChannel.invokeMethod<void>('setIcon', 'modern');
+      // 桌面图标由系统保存，不能只删除偏好；先切回默认图标再清理设置。
+      if (!kTvBuild &&
+          Platform.isAndroid &&
+          _appIcon != AppIconService.defaultMode) {
+        await AppIconService.instance.apply(AppIconService.defaultMode);
       }
       if (windowsRuntime != null) {
         // 作废重置前还在进行的快照读取，避免旧值晚到后又覆盖默认值。
@@ -7865,15 +7758,15 @@ class _SettingsPageState extends State<SettingsPage>
           },
         ),
         if (Platform.isAndroid) ...[
-          // search: 图标 切换 桌面图标 图标列表
+          // search: 图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 暖阳 极光
           ListTile(
             title: const Text('切换图标'),
             subtitle: Text(
-              '桌面图标：${_appIconLabels[_appIcon] ?? _appIcon}（点击选择，仅 Android）',
+              '桌面图标：${AppIconService.labelOf(_appIcon)}（点击选择，仅 Android）',
             ),
             leading: const Icon(Icons.apps),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => _showAppIconPicker(context),
+            onTap: () => _openAppIconSettings(),
           ),
         ],
         // search: 更新

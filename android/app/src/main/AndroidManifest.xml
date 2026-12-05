@@ -84,8 +84,11 @@
                 <data android:mimeType="application/opus" />
             </intent-filter>
         </activity>
-        <!-- 两个 launcher alias 共用 MainActivity，运行时始终只启用一个，供用户切换桌面图标。 -->
-        <!-- modern / legacy / minimal_red_note（zzzhhe999 投稿）三选一 -->
+        <!-- launcher alias 共用 MainActivity，运行时始终只启用一个，供用户切换桌面图标。 -->
+        <!-- modern / legacy / minimal_red_note（zzzhhe999 投稿）/ ink_note / sunset_note /
+             aurora_note 多选一。新增图标 = 这里加一段 alias + MainActivity 的 ICON_ALIASES
+             表加一条 + drawable 三件套（见 ic_launcher_ink_note.xml 的层规范）。 -->
+        <!-- 注：只有 activity-alias 才会被桌面当作独立入口，Icon 类无法运行时替换图标。 -->
         <activity-alias
             android:name=".LauncherModernIcon"
             android:targetActivity=".MainActivity"
@@ -116,6 +119,42 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@drawable/ic_launcher_minimal_red_note"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherInkNoteIcon"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_ink_note"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherSunsetNoteIcon"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_sunset_note"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherAuroraNoteIcon"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_launcher_aurora_note"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/accompany/accompany_source.dart';
+import '../../core/services/app_icon_service.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
@@ -614,22 +615,24 @@ class SettingsRepository {
     await prefs.setBool(_keyUpdateReminderEnabled, enabled);
   }
 
-  /// 当前 Android 桌面图标模式（'modern' / 'legacy' / 'minimal_red_note'）。
+  /// 当前 Android 桌面图标模式（取值见 [AppIconService.variants]）。
   /// 未设置时默认 'modern'；读到旧布尔值（true/false）按语义迁移。
   ///
   /// 该键历史上存过 bool、现在存 String，必须用无类型的 [SharedPreferences.get]
   /// 读取：`getString`/`getBool` 内部都是 `as` 强转，同键混用两种类型会抛
   /// TypeError，进而让整条设置加载中断、重启后图标选择回退成默认值。
+  ///
+  /// 读到白名单外的字符串（旧版本写过的模式名 / 降级安装）时回退默认图标：
+  /// 那个 alias 在当前构建里可能根本不存在，原样返回会让设置页显示一个
+  /// 点不出来的图标名。
   Future<String> getAppIconMode() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.get(_keyAppIconMode);
     if (raw is String) {
-      if (raw == 'minimal_red_note') return 'minimal_red_note';
-      if (raw == 'legacy') return 'legacy';
-      return 'modern';
+      return AppIconService.isKnownMode(raw) ? raw : AppIconService.defaultMode;
     }
     if (raw == true) return 'legacy';
-    return 'modern';
+    return AppIconService.defaultMode;
   }
 
   Future<void> setAppIconMode(String mode) async {

@@ -121,6 +121,24 @@ class MainActivity : FlutterActivity() {
         private const val RECOGNITION_PROJECTION_REQUEST = 10001
         private const val BACKGROUND_PICKER_REQUEST_CODE = 10002
 
+        /**
+         * 桌面图标包：Dart 侧 `app_icon` 通道传的模式 → MainActivity 同包下的 launcher alias 类名。
+         *
+         * 单一数据源。新增一个图标只需三处同步：
+         * 1. 本表加一行；
+         * 2. AndroidManifest.xml 加一段 `<activity-alias>`（enabled=false）；
+         * 3. res 下补 drawable-anydpi-v26/ic_launcher_<mode>.xml + 三个图层资源。
+         * 顺序即设置页的展示顺序，勿随意调整（已保存的模式字符串不受影响）。
+         */
+        private val ICON_ALIASES: Map<String, String> = linkedMapOf(
+            "modern" to "LauncherModernIcon",
+            "legacy" to "LauncherLegacyIcon",
+            "minimal_red_note" to "LauncherMinimalRedNoteIcon",
+            "ink_note" to "LauncherInkNoteIcon",
+            "sunset_note" to "LauncherSunsetNoteIcon",
+            "aurora_note" to "LauncherAuroraNoteIcon",
+        )
+
         // 静态引用：让 Service 也能调用 MethodChannel（无 FlutterEngine 缓存时走这里）
         private var cachedEngine: FlutterEngine? = null
         private var cachedChannel: MethodChannel? = null
@@ -501,23 +519,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** 启用指定 launcher alias，并关闭其余（modern / legacy / minimal_red_note 三选一）。 */
+    /**
+     * 启用指定 launcher alias，并关闭其余（图标包多选一，映射见 [ICON_ALIASES]）。
+     *
+     * 未知模式直接抛 [IllegalArgumentException]：调用方的 runCatching 会把它转成
+     * ICON_SWITCH_FAILED 回给 Dart，避免"传错值却静默保持旧图标"这种难查的假成功。
+     */
     private fun setLauncherIcon(mode: String) {
         val classPrefix = MainActivity::class.java.name.substringBeforeLast('.')
-        val modern = ComponentName(this, "$classPrefix.LauncherModernIcon")
-        val legacy = ComponentName(this, "$classPrefix.LauncherLegacyIcon")
-        val minimalRedNote = ComponentName(this, "$classPrefix.LauncherMinimalRedNoteIcon")
-        val selected = when (mode) {
-            "legacy" -> legacy
-            "minimal_red_note" -> minimalRedNote
-            else -> modern
+        val aliases = ICON_ALIASES.mapValues { (_, aliasClass) ->
+            ComponentName(this, "$classPrefix.$aliasClass")
         }
+        val selected = aliases[mode]
+            ?: throw IllegalArgumentException("未知桌面图标模式: $mode")
         packageManager.setComponentEnabledSetting(
             selected,
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP,
         )
-        for (alias in listOf(modern, legacy, minimalRedNote)) {
+        for (alias in aliases.values) {
             if (alias != selected) {
                 packageManager.setComponentEnabledSetting(
                     alias,
@@ -626,7 +646,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.md3music.md3music/app_icon")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    // 新接口：mode ∈ 'modern' / 'legacy' / 'minimal_red_note'
+                    // 新接口：mode ∈ ICON_ALIASES 的键（'modern' / 'legacy' / 'ink_note' …）
                     "setIcon" -> {
                         val mode = call.arguments as? String
                         if (mode == null) {

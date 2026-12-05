@@ -250,7 +250,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '数据迁移（修复数据混乱）', category: '缓存与数据', subpage: '', aliases: '迁移 数据 修复'),
   (label: '应用版本', category: '关于', subpage: '', aliases: '版本 检查更新'),
   (label: '新版本提醒', category: '关于', subpage: '', aliases: '更新 新版本 升级 upgrade 提醒'),
-  (label: '切换图标', category: '关于', subpage: '', aliases: '图标 切换 桌面图标 图标列表'),
+  (label: '切换图标', category: '关于', subpage: '', aliases: '图标 切换 桌面图标 图标列表 图标包 主题图标 单色 深色 暖阳 极光'),
   (label: '更新最新版本', category: '关于', subpage: '', aliases: '更新'),
   (label: '官网', category: '关于', subpage: '', aliases: '官网 官方网站 主页 网站'),
   (label: '项目地址', category: '关于', subpage: '', aliases: '项目地址 GitHub 开源 仓库 网页'),
