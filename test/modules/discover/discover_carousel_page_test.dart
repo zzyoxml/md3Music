@@ -1,0 +1,148 @@
+// 发现页全页渲染回归（轮播化后）。
+//
+// 钉两件事：
+// 1. 页面构建不抛异常——核心回归点是横向 viewport（PageView）放进
+//    Column 拿到无界高度：debug 抛渲染异常、release（便携版）静默空白。
+//    修复是轮播容器定死高度（见 DiscoverSongCarousel）。
+// 2. 区块标题与轮播卡在场（假 provider 供数）。
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:md3music/core/glass/glass_localizations.dart';
+import 'package:md3music/data/models/song.dart';
+import 'package:md3music/modules/discover/discover_page.dart';
+import 'package:md3music/providers/car_mode_provider.dart';
+import 'package:md3music/providers/device_provider.dart';
+import 'package:md3music/providers/favorites_provider.dart';
+import 'package:md3music/providers/grid_columns_provider.dart';
+import 'package:md3music/providers/kugou_provider.dart';
+import 'package:md3music/providers/local_favorites_provider.dart';
+import 'package:md3music/providers/player_provider.dart';
+import 'package:md3music/providers/tab_config_provider.dart';
+import 'package:md3music/providers/theme_provider.dart';
+import 'package:md3music/services/kugou_api/kugou_models.dart';
+import 'package:md3music/widgets/discover_song_card.dart';
+
+class _FakeKugou extends KugouProvider {
+  _FakeKugou() : super(registerDeviceOnStart: false);
+
+  @override
+  List<KugouSongDetail> get recommendSongs => const [
+        KugouSongDetail(hash: 'd1', songName: '日推一', artistName: '甲'),
+        KugouSongDetail(hash: 'd2', songName: '日推二', artistName: '乙'),
+        KugouSongDetail(hash: 'd3', songName: '日推三', artistName: '丙'),
+        KugouSongDetail(hash: 'd4', songName: '日推四', artistName: '丁'),
+      ];
+
+  @override
+  List<KugouSongDetail> get homeDiscoverSongs => const [
+        KugouSongDetail(hash: 'h1', songName: '刷一', artistName: '甲'),
+        KugouSongDetail(hash: 'h2', songName: '刷二', artistName: '乙'),
+      ];
+
+  @override
+  List<KugouSongDetail> get newSongs => const [
+        KugouSongDetail(hash: 'n1', songName: '新一', artistName: '甲'),
+        KugouSongDetail(hash: 'n2', songName: '新二', artistName: '乙'),
+      ];
+
+  @override
+  Future<void> getRecommendDaily({bool forceRefresh = false}) async {}
+
+  @override
+  Future<void> getHomeDiscover({bool forceRefresh = false}) async {}
+
+  @override
+  Future<void> getNewSongs({bool forceRefresh = false}) async {}
+
+  @override
+  Future<List<KugouSongDetail>> fetchMoreHomeDiscover({
+    int minCount = KugouProvider.homeDiscoverBatchSize,
+    int maxAttempts = KugouProvider.homeDiscoverMaxAttempts,
+  }) async =>
+      const [];
+
+  @override
+  Future<List<KugouSongDetail>> fetchMoreNewSongs() async => const [];
+}
+
+class _FakePlayer extends PlayerProvider {
+  _FakePlayer() : super(playbackDiagnosticSampleInterval: const Duration(seconds: 3600));
+  @override
+  Song? get currentSong => null;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets('发现页全页渲染不抛异常且轮播卡在场', (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // 自建实例便于 dispose：部分 provider 构造即起周期 Timer（如 DeviceProvider），
+    // 不 dispose 会在 _verifyInvariants 判「Timer still pending」。
+    final kugou = _FakeKugou();
+    final player = _FakePlayer();
+    final carMode = CarModeProvider();
+    final favorites = FavoritesProvider(syncOnStart: false);
+    final localFavorites = LocalFavoritesProvider();
+    final device = DeviceProvider();
+    final grid = GridColumnsProvider();
+    final theme = ThemeProvider();
+    final tabs = TabConfigProvider();
+    addTearDown(() {
+      kugou.dispose();
+      player.dispose();
+      carMode.dispose();
+      favorites.dispose();
+      localFavorites.dispose();
+      device.dispose();
+      grid.dispose();
+      theme.dispose();
+      tabs.dispose();
+    });
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<KugouProvider>.value(value: kugou),
+          ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ChangeNotifierProvider<CarModeProvider>.value(value: carMode),
+          ChangeNotifierProvider<FavoritesProvider>.value(value: favorites),
+          ChangeNotifierProvider<LocalFavoritesProvider>.value(
+            value: localFavorites,
+          ),
+          ChangeNotifierProvider<DeviceProvider>.value(value: device),
+          ChangeNotifierProvider<GridColumnsProvider>.value(value: grid),
+          ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+          ChangeNotifierProvider<TabConfigProvider>.value(value: tabs),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [GlassUiLocalizations.delegate],
+          home: const DiscoverPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final exc = tester.takeException();
+    expect(exc, isNull, reason: '页面构建异常：$exc');
+    expect(find.text('每日推荐'), findsWidgets);
+    // 核心回归：横向 viewport 在 Column 内拿到有界高度（修复无界高度导致的
+    // release 静默空白），轮播在场且首区块卡片渲染
+    expect(find.byType(PageView), findsWidgets);
+    expect(find.byType(DiscoverSongCard), findsWidgets);
+
+    // 收尾：页面 init 会经 apiClient 发若干真实请求（假 provider 未拦住的
+    // 路径，如私人 FM / 新碟区块），每个在 LocalServerLifecycle 起 8s 等待
+    // 计时器（连接错误后还会补发）。循环泵过虚拟时间让这些计时器全部落地，
+    // 否则 _verifyInvariants 判「Timer still pending」。
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 9));
+    }
+  });
+}
