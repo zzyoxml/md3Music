@@ -50,6 +50,7 @@ import 'core/services/vivo_mix_sync.dart';
 import 'core/services/voice_search_bridge.dart';
 import 'core/services/wallpaper_video.dart';
 import 'core/services/startup_auto_play.dart';
+import 'core/services/share_link_service.dart';
 import 'core/services/windows_fullscreen.dart';
 import 'core/services/windows_taskbar_sync.dart';
 import 'core/theme/app_theme.dart';
@@ -86,6 +87,7 @@ import 'modules/coverflow/coverflow_source.dart';
 import 'utils/landscape_immersive.dart';
 import 'widgets/player_top_bar_actions.dart';
 import 'widgets/player_top_bar_tab_dots.dart';
+import 'widgets/glass/glass_dialog.dart';
 import 'modules/charts/charts_page.dart';
 import 'modules/ip/ip_page.dart';
 import 'modules/user/user_center_page.dart';
@@ -401,6 +403,10 @@ class _AppViewState extends State<_AppView> {
       // 并主动拉取一次冷启动期间原生侧积压的待处理音频
       // ignore: discarded_futures
       ExternalMediaIntentService.instance.start();
+      // 歌曲分享（Android 深链 md3music://song/<hash>）：注册原生推送回调，
+      // 并拉取一次冷启动期间积压的分享链接
+      // ignore: discarded_futures
+      ShareLinkService.instance.start();
       // MD3Music fork v21 车机卡片：点系统媒体卡片直达全屏歌词。冷启动残留
       // （引擎未就绪时原生只置 pending）在本帧根导航就绪后拉取一次。
       MediaNotificationService.onOpenCardLyric = _openFullPlayerOnLyrics;
@@ -2168,6 +2174,11 @@ class _MainLayoutState extends State<_MainLayout>
     shortcutTabRequest.addListener(_handleShortcutTabRequest);
     // 监听外部音频打开请求（文件管理器「用其他应用打开」）
     externalMediaRequest.addListener(_handleExternalMediaRequest);
+    // 监听好友分享的歌曲链接（Android 深链 / 剪贴板）
+    sharedSongLink.addListener(_handleSharedSongLink);
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _handleSharedSongLink(),
+    );
     // 冷启动：请求可能先于 _MainLayout 挂载到达（用户协议 / 引导页期间），
     // 首帧完成后补消费一次当前值
     WidgetsBinding.instance.addPostFrameCallback(
@@ -2301,6 +2312,7 @@ class _MainLayoutState extends State<_MainLayout>
     );
     shortcutTabRequest.removeListener(_handleShortcutTabRequest);
     externalMediaRequest.removeListener(_handleExternalMediaRequest);
+    sharedSongLink.removeListener(_handleSharedSongLink);
     WidgetsBinding.instance.removeObserver(this);
     // 若 App 销毁时仍处于封面流沉浸，恢复系统栏（edgeToEdge，与主界面一致）
     if (_immersiveSynced) {
@@ -2598,6 +2610,52 @@ class _MainLayoutState extends State<_MainLayout>
     } else {
       _openTabAsPage(tabId);
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      // 回前台读一次剪贴板：好友发来的 md3music://song/... 分享链接可直接点开
+      unawaited(ShareLinkService.instance.checkClipboard());
+    }
+  }
+
+  /// 消费好友分享的歌曲：Android 深链（ShareLinkBridge）或剪贴板检测写入
+  /// [sharedSongLink]。先弹确认框，确认后按 hash 重新拉详情起播 ——
+  /// 不信任链接里的歌名等展示字段，避免伪造信息。
+  Future<void> _handleSharedSongLink() async {
+    final target = sharedSongLink.value;
+    if (target == null) return;
+    sharedSongLink.value = null;
+    debugPrint('[ShareLink] 收到歌曲分享: ${target.hash} ${target.displayTitle}');
+
+    final confirmed = await showGlassConfirmDialog(
+      context: context,
+      title: '打开分享的歌曲',
+      content: target.artist.isEmpty
+          ? target.displayTitle
+          : '${target.displayTitle}\n${target.artist}',
+      confirmText: '播放',
+    );
+    if (confirmed != true || !mounted) return;
+
+    final player = context.read<PlayerProvider>();
+    await player.audioReady;
+    if (!mounted) return;
+    final detail = await KugouApiClient().getSongDetail(target.hash);
+    if (!mounted) return;
+    // 接口对不存在的 hash 可能返回一个字段全空的对象（而非 null），
+    // 必须按「歌名非空」校验；否则会拿空歌进播放页并一直转圈。
+    if (detail == null || detail.songName.trim().isEmpty) {
+      showToast('未找到分享的歌曲，可能已下架或网络不可用', long: true);
+      return;
+    }
+    final song = detail.toSong();
+    debugPrint('[ShareLink] 播放分享歌曲: ${song.title}');
+    // 与外部音频打开一致：fire-and-forget，避免网络慢时阻塞打开播放页
+    unawaited(player.playOnlinePlaylist(<Song>[song], 0));
+    openFullPlayer(context);
   }
 
   /// 消费文件管理器「用其他应用打开」的音频请求：

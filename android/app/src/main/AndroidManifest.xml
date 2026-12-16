@@ -83,6 +83,14 @@
                 <data android:mimeType="application/x-ogg" />
                 <data android:mimeType="application/opus" />
             </intent-filter>
+            <!-- 歌曲分享深链（仿 EchoMusic /share）：md3music://song/<32位hash>?…
+                 由 ShareLinkBridge 接收后交给 Dart 解析、确认、重新拉详情起播。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="md3music" android:host="song" />
+            </intent-filter>
         </activity>
         <!-- launcher alias 共用 MainActivity，运行时始终只启用一个，供用户切换桌面图标。 -->
         <!-- modern / legacy / minimal_red_note（zzzhhe999 投稿）/ ink_note 多选一。

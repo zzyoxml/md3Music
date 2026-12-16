@@ -395,6 +395,8 @@ class MainActivity : FlutterActivity() {
         maybeHandleOpenLyricIntent(intent)
         // 外部调用（文件管理器「用其他应用打开」等）：冷启动入口
         ExternalMediaBridge.onIntent(this, intent)
+        // 歌曲分享深链（md3music://song/<hash>）
+        ShareLinkBridge.onIntent(intent)
     }
 
     /**
@@ -436,6 +438,8 @@ class MainActivity : FlutterActivity() {
         maybeHandleOpenLyricIntent(intent)
         // 外部调用（文件管理器「用其他应用打开」等）：热启动入口
         ExternalMediaBridge.onIntent(this, intent)
+        // 歌曲分享深链（md3music://song/<hash>）
+        ShareLinkBridge.onIntent(intent)
     }
 
     /// 把小部件/锁屏卡片拉起 app 携带的 widget_action 转发给 Flutter。
@@ -794,6 +798,8 @@ class MainActivity : FlutterActivity() {
 
         // 外部调用（ACTION_VIEW 音频）通道：原生推送 onExternalMedia，Dart 拉取 takePendingMedia
         ExternalMediaBridge.registerChannel(flutterEngine)
+        // 歌曲分享深链通道：原生推送 onShareLink，Dart 拉取 takePendingShareLink
+        ShareLinkBridge.registerChannel(flutterEngine)
 
         // 将 FlutterEngine 传递给 AudioPlaybackService
         AudioPlaybackService.setFlutterEngine(flutterEngine)

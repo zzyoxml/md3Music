@@ -31,6 +31,8 @@ import '../../core/services/dynamic_cover_service.dart';
 import '../../core/services/equalizer_service.dart';
 import '../../core/services/media_notification_service.dart';
 import '../../core/services/music_haptics_service.dart';
+import '../../core/services/share_link_service.dart';
+import '../../core/services/song_share_link.dart';
 import '../../core/services/spectrum_service.dart';
 import '../../core/services/stem_separation_service.dart';
 import '../../core/fx/waves/distortion_wave_style.dart';
@@ -5619,6 +5621,12 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     ));
   }
 
+  /// 分享当前歌曲（Android 系统分享面板；仅带合法酷狗 hash 的在线曲目）。
+  Future<void> _shareSong(Song song) async {
+    final ok = await ShareLinkService.instance.shareSong(song);
+    if (!ok) showToast('该歌曲不支持分享');
+  }
+
   void _showMoreMenu(BuildContext rootContext) {
     final song = context.read<PlayerProvider>().currentSong;
     if (song == null) return;
@@ -5778,6 +5786,22 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                             ),
                         ],
                       ),
+                      // 分享歌曲（仅 Android 在线曲目且带 32 位酷狗 hash）：
+                      // 系统分享面板发文案 + md3music://song/<hash> 深链
+                      if (Platform.isAndroid && songShareTargetFromSong(song) != null)
+                        Row(
+                          children: [
+                            MenuActionCell(
+                              icon: Icons.share_outlined,
+                              label: '分享',
+                              active: false,
+                              onTap: () {
+                                Navigator.pop(sheetContext);
+                                unawaited(_shareSong(song));
+                              },
+                            ),
+                          ],
+                        ),
                       // 两行之间的分割线（与容器左右内边距对齐）
                       Container(
                         height: 1,

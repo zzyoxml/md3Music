@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:dpad/dpad.dart';
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -10,6 +12,8 @@ import '../core/platform_capabilities.dart' show isWindowsDesktop;
 import '../core/remote/tv_menu_key_shortcuts.dart';
 import '../core/services/lyrico_editor.dart';
 import '../core/services/local_tag_refresh_service.dart';
+import '../core/services/share_link_service.dart';
+import '../core/services/song_share_link.dart';
 import '../core/utils/app_haptics.dart';
 import '../core/utils/app_toast.dart';
 import 'glass/glass_sheet.dart';
@@ -482,6 +486,22 @@ class SongListItem extends StatelessWidget {
                   Navigator.pop(ctx);
                   await Clipboard.setData(ClipboardData(text: text));
                   showToast('已复制: $text');
+                },
+              ),
+            // 分享歌曲（仅 Android 在线曲目且带 32 位酷狗 hash）：系统分享面板
+            // 发文案 + md3music://song/<hash> 深链，接收端（深链 / 剪贴板）可打开
+            if (Platform.isAndroid && songShareTargetFromSong(song) != null)
+              MenuActionCell(
+                icon: Icons.share_outlined,
+                label: '分享',
+                active: false,
+                onTap: () async {
+                  AppHaptics.click(HapticCategory.listItem);
+                  Navigator.pop(ctx);
+                  final ok = await ShareLinkService.instance.shareSong(song);
+                  if (!ok) {
+                    showToast('该歌曲不支持分享');
+                  }
                 },
               ),
             // 本地音乐（有本地文件路径）：提供 Lyrico 外部编辑入口（公开功能）
