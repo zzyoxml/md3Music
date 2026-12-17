@@ -316,6 +316,8 @@ class _NowPlayingExtras extends StatelessWidget {
   final dynamic song;
 
   IconData _loopIcon() {
+    // 心动模式在这条小栏里紧挨收藏按钮，用星星区分，避免和红心撞图标。
+    if (player.heartbeatEnabled) return Icons.auto_awesome;
     if (player.shuffleEnabled) return Icons.shuffle;
     switch (player.loopMode) {
       case AppLoopMode.one:
@@ -350,7 +352,9 @@ class _NowPlayingExtras extends StatelessWidget {
           tooltip: '播放模式',
           icon: Icon(
             _loopIcon(),
-            color: player.shuffleEnabled || player.loopMode != AppLoopMode.off
+            color: player.heartbeatEnabled ||
+                player.shuffleEnabled ||
+                player.loopMode != AppLoopMode.off
                 ? cs.primary
                 : null,
           ),

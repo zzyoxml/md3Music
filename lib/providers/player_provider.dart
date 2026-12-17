@@ -415,6 +415,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   int _currentIndex = -1;
   AppLoopMode _loopMode = AppLoopMode.off;
   bool _shuffleEnabled = false;
+  /// 心动模式（对齐 NeriPlayer）：下一首不看队列，以当前歌为种子向酷狗私人 FM 推荐要一首接着放。
+  bool _heartbeatEnabled = false;
+
+  /// 进入心动模式前的原队列：退出时还原，避免把用户挑好的歌单换成推荐列表。
+  List<Song>? _heartbeatRestoredPlaylist;
+  int _heartbeatRestoredIndex = 0;
   double _volume = 1.0;
   double _speed = 1.0;
   bool _isResolvingUrl = false;
@@ -1290,6 +1296,105 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 音频引擎就绪信号：初始化失败也会完成，不会永久挂起调用方。
   Future<void> get audioReady => _audioReadyCompleter.future;
   Future<void> Function()? onPlaylistEnd;
+
+  /// 心动模式开关（UI 在播放页的模式键进入）。开启时按推荐重建队列（当前歌留在
+  /// 队首，其后全部换成推荐，与私人 FM 起播口径一致），退出时还原用户原来的队列。
+  bool get heartbeatEnabled => _heartbeatEnabled;
+
+  Future<void> setHeartbeat(bool enabled) async {
+    if (enabled == _heartbeatEnabled) return;
+    _resetCrossfadePrepared();
+    if (enabled) {
+      _heartbeatRestoredPlaylist = List.of(_playlist);
+      _heartbeatRestoredIndex = _currentIndex < 0 ? 0 : _currentIndex;
+      _heartbeatEnabled = true;
+      onPlaylistEnd = _heartbeatPlaylistEnd;
+      await _heartbeatRefill(resetQueue: true);
+      // 没在放歌时开心动：按推荐直接起播（整表替换入口会自己走登录检查）
+      if (_currentSong == null && _playlist.isNotEmpty) {
+        await playOnlinePlaylist(List.of(_playlist), 0);
+      }
+      showToast('心动模式已开启');
+    } else {
+      _heartbeatEnabled = false;
+      if (onPlaylistEnd == _heartbeatPlaylistEnd) onPlaylistEnd = null;
+      await _restoreHeartbeatQueue();
+      showToast('心动模式已关闭');
+    }
+    notifyListeners();
+  }
+
+  /// 退出心动模式时还原进入前的队列（队列已被推荐替换过的情况）。
+  Future<void> _restoreHeartbeatQueue() async {
+    final restored = _heartbeatRestoredPlaylist;
+    _heartbeatRestoredPlaylist = null;
+    if (restored == null) return;
+    _playlist = restored;
+    _originalPlaylist = List.from(restored);
+    _currentIndex = _heartbeatRestoredIndex.clamp(0, _playlist.length - 1);
+    _savePlaylistIfChanged();
+  }
+
+  /// 队列自然播完：补货后接着播下一首。补货失败按 600ms 退避重试，与私人 FM 页
+  /// 同一条兜底口径（PlayerProvider 只 await 一次 onPlaylistEnd，不重试就彻底静止）。
+  Future<void> _heartbeatPlaylistEnd() async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      await _heartbeatRefill();
+      if (_currentIndex < 0 || _playlist.length > _currentIndex) break;
+      await Future.delayed(const Duration(milliseconds: 600));
+    }
+    if (_heartbeatEnabled) await next();
+  }
+
+  /// 剩余队列不足时按推荐补货（next() 与队列到底都会先过这里）。
+  Future<void> _heartbeatMaybeRefill() async {
+    if (!_heartbeatEnabled) return;
+    if (_currentIndex < 0 || _playlist.length - _currentIndex <= 2) {
+      await _heartbeatRefill();
+    }
+  }
+
+  /// 拉一批酷狗私人 FM 推荐接进队列。默认接到尾巴（不重复入队、当前歌剔除）；
+  /// [resetQueue] 为 true 时整队列替换成「当前歌 + 推荐」，即心动起播口径。
+  Future<void> _heartbeatRefill({bool resetQueue = false}) async {
+    final kugou = _readKugouProvider();
+    if (kugou == null) return;
+    List<KugouSongDetail> candidates;
+    if (kugou.personalFmSongs.isNotEmpty) {
+      final extra = await kugou.fetchMorePersonalFm(
+        mode: 'normal',
+        songPoolId: 0,
+      );
+      candidates = extra ?? kugou.personalFmSongs;
+    } else {
+      await kugou.getPersonalFm(mode: 'normal', songPoolId: 0);
+      candidates = kugou.personalFmSongs;
+    }
+    if (candidates.isEmpty) return;
+    final songs = candidates.map((e) => e.toSong()).toList();
+    final currentId = _currentSong?.id;
+    if (currentId != null) songs.removeWhere((s) => s.id == currentId);
+    if (songs.isEmpty) return;
+    if (resetQueue) {
+      _playlist = [if (_currentSong != null) _currentSong!, ...songs];
+      _originalPlaylist = List.from(_playlist);
+      _currentIndex = 0;
+      _savePlaylistIfChanged();
+      return;
+    }
+    _playlist.removeWhere((s) => songs.any((n) => n.id == s.id));
+    _playlist.addAll(songs);
+    _originalPlaylist = List.from(_playlist);
+    _savePlaylistIfChanged();
+  }
+
+  /// 从导航上下文取酷狗提供者（与歌词推送同一取法，避免引入新的装配入口）。
+  KugouProvider? _readKugouProvider() {
+    final ctx = appNavigatorKey.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    return ctx.read<KugouProvider>();
+  }
+
   // 未登录时尝试播放需联网歌曲,通知 UI 弹窗
   void Function()? onLoginRequired;
 
@@ -6294,6 +6399,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       PlayerProvider.onPlaybackSourceStopped?.call(_currentSong!.id);
     }
 
+    // 心动模式：剩余队列不足时先按推荐补货，避免走「已是最后一首」的停播分支。
+    await _heartbeatMaybeRefill();
+
     // 已到末尾且非列表循环,停止播放(不静默跳到下一首)。
     // 单曲循环例外：手动"下一首"必须能切歌（自动重播由 _handlePlaybackCompleted
     // 负责，这里不再拦截）——多首歌时经下方循环绕回队首，仅一首时重播当前曲，
@@ -7049,6 +7157,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 随机播放视作「列表循环 + 打乱顺序」，因此进入随机时同时把 loopMode
   /// 置为 all，退出随机时恢复原始列表顺序并回到不循环。
   Future<void> cyclePlayMode() async {
+    if (_heartbeatEnabled) {
+      // 心动 → 不循环：交还补货槽位并回到默认模式
+      await setHeartbeat(false);
+      return;
+    }
     if (_shuffleEnabled) {
       // 随机 → 不循环：先恢复原始顺序，再关掉循环
       await toggleShuffle();

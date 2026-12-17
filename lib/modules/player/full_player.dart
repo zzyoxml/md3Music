@@ -4527,6 +4527,7 @@ class _FullPlayerState extends State<FullPlayer>
               icon: _playModeIcon(
                 playerProvider.shuffleEnabled,
                 playerProvider.loopMode,
+                playerProvider.heartbeatEnabled,
               ),
               color: _isDefaultPlayMode(playerProvider)
                   ? colorScheme.onSurfaceVariant
@@ -4636,8 +4637,13 @@ class _FullPlayerState extends State<FullPlayer>
     );
   }
 
-  /// 合并后的播放模式图标：随机优先，其次看循环模式。
-  IconData _playModeIcon(bool shuffleEnabled, AppLoopMode loopMode) {
+  /// 合并后的播放模式图标：心动优先，其次随机，再看循环模式。
+  IconData _playModeIcon(
+    bool shuffleEnabled,
+    AppLoopMode loopMode,
+    bool heartbeatEnabled,
+  ) {
+    if (heartbeatEnabled) return Icons.favorite;
     if (shuffleEnabled) return Icons.shuffle;
     switch (loopMode) {
       case AppLoopMode.off:
@@ -4652,9 +4658,10 @@ class _FullPlayerState extends State<FullPlayer>
     }
   }
 
-  /// 默认模式（不循环、不随机）时按钮不着色，避免常态就有一处高亮。
+  /// 默认模式（不循环、不随机、非心动）时按钮不着色，避免常态就有一处高亮。
   bool _isDefaultPlayMode(PlayerProvider playerProvider) =>
       !playerProvider.shuffleEnabled &&
+      !playerProvider.heartbeatEnabled &&
       playerProvider.loopMode == AppLoopMode.off;
 
   /// 底部导航条 —— 只做页面切换这一件事（原先与倍速/收藏混装在一条胶囊里）。
