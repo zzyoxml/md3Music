@@ -7152,10 +7152,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 合并后的播放模式循环（播放器底部只有一个模式按钮）：
-  /// 不循环 → 列表循环 → 单曲循环 → 随机播放 → 不循环。
+  /// 不循环 → 列表循环 → 单曲循环 → 随机播放 → 心动 → 不循环。
   ///
   /// 随机播放视作「列表循环 + 打乱顺序」，因此进入随机时同时把 loopMode
-  /// 置为 all，退出随机时恢复原始列表顺序并回到不循环。
+  /// 置为 all，退出随机时恢复原始列表顺序。随机之后是心动（推荐接管队列），
+  /// 心动再按一次回到不循环并还原进入前的歌单。
   Future<void> cyclePlayMode() async {
     if (_heartbeatEnabled) {
       // 心动 → 不循环：交还补货槽位并回到默认模式
@@ -7163,9 +7164,10 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     if (_shuffleEnabled) {
-      // 随机 → 不循环：先恢复原始顺序，再关掉循环
+      // 随机 → 心动：先恢复原始顺序并关掉循环，再接管队列按推荐续播
       await toggleShuffle();
       await _applyLoopMode(AppLoopMode.off);
+      await setHeartbeat(true);
       return;
     }
     switch (_loopMode) {
