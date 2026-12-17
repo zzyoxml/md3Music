@@ -4811,6 +4811,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
         isPlaying: p.isPlaying,
         shuffleEnabled: p.shuffleEnabled,
         loopMode: p.loopMode,
+        heartbeatEnabled: p.heartbeatEnabled,
       ),
       builder: (context, state, _) => _buildMainControls(
         playerProvider,
@@ -4819,6 +4820,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
         isPlaying: state.isPlaying,
         shuffleEnabled: state.shuffleEnabled,
         loopMode: state.loopMode,
+        heartbeatEnabled: state.heartbeatEnabled,
       ),
     );
   }
