@@ -50,6 +50,9 @@ class AudioService {
   /// （「硬件解码播放」让路判定会读它，而 Web 端该功能整体不可用）。
   bool get volumeNormalizationEnabled => false;
 
+  /// Web 端没有 Media3 的 PCM 边缘静音处理器，保持空操作对齐 API。
+  Future<void> setEdgeSilenceSkipEnabled(bool enabled) async {}
+
   /// Web 端无 Android 音频会话 ID。
   int? get androidAudioSessionId => null;
 

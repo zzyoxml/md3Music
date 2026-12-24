@@ -666,6 +666,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 预加载时的"当前歌曲"id：起播前校验，列表/当前歌曲已变化则丢弃。
   String? _crossfadeFromSongId;
 
+  // —— 无缝衔接（gapless）——
+  // 与交叉淡化互斥。提前解析下一首，并直接追加到主播放器的原生播放列表；
+  // 到曲尾由播放器连续输出，不等待 Dart 的 completed 事件，也不叠两首歌。
+  bool _gaplessEnabled = false;
+  bool _gaplessAppending = false;
+  int _gaplessGeneration = 0;
+  int? _gaplessAttachedQueueRevision;
+  String? _gaplessAppendedForSongId;
+
+  /// 当前曲后面确实已经排好下一首（native 到边界会自动推进）。
+  bool get _gaplessPlaybackAttached =>
+      _gaplessEnabled &&
+      _gaplessAppendedForSongId != null &&
+      _gaplessAppendedForSongId == _currentSong?.id &&
+      _gaplessAttachedQueueRevision == _queueRevision;
+
   bool get crossfadeEnabled => _crossfadeEnabled;
   Duration get crossfadeDuration => _crossfadeDuration;
 
@@ -1944,6 +1960,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
                 UsbAudioService.instance.lastStatus['enabled'] == true ||
                 OutputModeCoordinator.instance.isDirectPcmActive)
         ..crossfadeEnabled = (() => _crossfadeEnabled || _automixEnabled)
+        ..gaplessEnabled = (() => _gaplessEnabled)
         ..isPlaying = (() => _isPlaying)
         ..rebuildRequester = _rebuildOutputForModeChange
         ..addListener(_onOffloadChanged);
@@ -2735,6 +2752,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         final duration = _duration ?? Duration.zero;
         if (_isPlaying &&
             !insideLoadGuard &&
+            !_gaplessPlaybackAttached &&
             duration > Duration.zero &&
             position >= duration &&
             _audioService?.processingState !=
@@ -3065,17 +3083,41 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
             // 到 UI 与原生自定义 MediaSession/通知（否则自定义会话仍停留在上一首）。
             // 用 tag 里的 song id 反查播放列表，兼容 shuffle 下的 effective 顺序。
             final currentTag = sequenceState.currentSource!.tag;
-            if (currentTag is Map && currentTag['id'] != null) {
-              final newIndex = _playlist.indexWhere(
-                (s) => s.id == currentTag['id'],
-              );
-              if (newIndex >= 0 && newIndex != _currentIndex) {
+            final tagSongId = currentTag is Map
+                ? (currentTag['id'] ?? currentTag['songKey'])
+                : null;
+            if (currentTag is Map && tagSongId != null) {
+              final taggedNext = currentTag['md3NextIndex'];
+              // 预排项直接带应用层目标索引；不能只用 id 反查：队列允许出现
+              // 同一首歌连续/重复（如两首同名同 id 或列表循环再次排到第一首），
+              // indexWhere 会命中旧位置，导致当前索引与原生队列脱节。
+              final newIndex =
+                  currentTag['md3Gapless'] == true && taggedNext is int
+                  ? taggedNext
+                  : _playlist.indexWhere(
+                (s) => s.id == tagSongId);
+              final taggedSongMatches =
+                  newIndex >= 0 && newIndex < _playlist.length &&
+                  _playlist[newIndex].id == tagSongId;
+              if (taggedSongMatches && newIndex != _currentIndex) {
+                final expectedNext = _currentIndex < _playlist.length - 1
+                    ? _currentIndex + 1
+                    : (_loopMode == AppLoopMode.all ? 0 : -1);
+                final gaplessAdvance =
+                    currentTag['md3Gapless'] == true &&
+                    currentTag['md3FromSongId'] == _currentSong?.id &&
+                    currentTag['md3QueueRevision'] == _queueRevision &&
+                    newIndex == expectedNext;
+                if (gaplessAdvance) {
+                  _handleGaplessAdvance(newIndex, currentTag);
+                } else {
                 _currentIndex = newIndex;
                 _currentSong = _playlist[newIndex];
                 _recordHistory(_currentSong!);
                 _updateNotification();
                 notifyListeners();
               }
+            }
             }
             final effectiveIndex = sequenceState.effectiveSequence.indexOf(
               sequenceState.currentSource!,
@@ -3231,6 +3273,55 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
+  /// 原生播放列表在当前曲结束后自动推进到预排的下一首。
+  /// 此时不调用 play/seek/setUrl（否则会切断刚刚连续输出的音频），只同步
+  /// 应用层账目，然后由下一轮 position tick 继续预排再下一首。
+  void _handleGaplessAdvance(int index, Map<dynamic, dynamic> tag) {
+    if (_isDisposed || index < 0 || index >= _playlist.length) return;
+    final song = _playlist[index];
+    final request = _issuePlaybackRequest();
+    if (request < 0) return;
+    final quality =
+        tag['md3Quality'] as String? ??
+        _prefetchedUrlQuality[song.id] ??
+        _audioQuality.value;
+    // 先消费附加状态：此时 native currentIndex 已经是新歌。清掉已经播完的
+    // 上一项（只保留当前曲），下一次 position tick 再按当前状态预排新的下一首。
+    _resetGaplessPrepared(clearNative: false);
+    unawaited(_clearGaplessNextSafely());
+    _resetAbnormalRetry(resetGapless: false);
+    _currentIndex = index;
+    _currentSong = song;
+    _completionReadyRequest = request;
+    _actualPlayingQuality = quality;
+    _clearResolveError();
+    _updatePosition(_audioService?.position ?? Duration.zero);
+    _recordHistory(song);
+    if (song.isOnline && (song.url?.isNotEmpty ?? false)) {
+      PlayerProvider.onPlaybackSourceStarted?.call(song, quality, song.url!);
+    }
+    _updateNotification();
+    _scheduleSave();
+    _prefetchUpcomingCovers();
+    _prefetchNextSongs(index);
+    unawaited(_fetchClimaxData());
+    final service = _audioService;
+    if (service != null) {
+      unawaited(
+        service.setTrackLoudness(
+          lufs: song.loudnessLufs,
+          peakDb: song.loudnessPeakDb,
+        ),
+      );
+    }
+    notifyListeners();
+    // ignore: avoid_print
+    print(
+      '[Gapless] 原生自动衔接 index=$index '
+      'title=${song.title} quality=$quality',
+    );
+  }
+
   Future<void> _handlePlaybackCompleted() async {
     if (_isDisposed) return;
     final playbackRequest = _diagnosticPlaybackRequest;
@@ -3247,6 +3338,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (_crossfadeStarting || _audioService?.isCrossfading == true) {
       // ignore: avoid_print
       print('[Crossfade] 忽略 completed：淡化进行中');
+      return;
+    }
+    // 原生队列已排好下一首：这一首的末尾不会让播放器进入 completed；
+    // 即使平台库在切换瞬间多发一次 completed，也由原生自动推进，不重复切歌。
+    if (_gaplessPlaybackAttached) {
+      // ignore: avoid_print
+      print('[Gapless] 忽略 completed：下一首已在原生队列中');
       return;
     }
     // 误报防护仅在 Windows 生效（见 [_inSpuriousCompletedGuardForEvent]）：
@@ -3520,7 +3618,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 重置异常结束重试计数（用户主动切歌时调用）
-  void _resetAbnormalRetry() {
+  void _resetAbnormalRetry({bool resetGapless = true}) {
     _retryFailedFlight.invalidate();
     _failedRecoveryBudget.reset(_currentSong?.id);
     _stopRetryFailedTimer();
@@ -3531,7 +3629,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     _retryingSongId = null;
     _actualPlayingQuality = null;
     // 用户主动切歌：预加载的"下一首"已经不再是下一首了
-    _resetCrossfadePrepared();
+    _resetCrossfadePrepared(resetGapless: resetGapless);
     // 切歌时重置 CDN 限速检测
     _stallRetries = 0;
     _stallSongId = null;
@@ -3868,15 +3966,28 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       final settings = SettingsRepository();
       final enabled = await settings.getCrossfadeEnabled();
       final seconds = await settings.getCrossfadeSeconds();
+      final gapless = await settings.getGaplessEnabled();
+      // 无缝衔接不做淡入淡出；两个偏好同时为 true（如异常写入）时两者都停，
+      // 界面保存时也保证互斥，用户重新选择后正常生效。
+      final crossfadeActive = enabled && !gapless;
+      final gaplessActive = gapless && !enabled;
       final changed =
-          enabled != _crossfadeEnabled ||
+          crossfadeActive != _crossfadeEnabled ||
+          gaplessActive != _gaplessEnabled ||
           seconds != _crossfadeDuration.inSeconds;
-      _crossfadeEnabled = enabled;
+      _crossfadeEnabled = crossfadeActive;
+      _gaplessEnabled = gaplessActive;
       _crossfadeDuration = Duration(seconds: seconds);
-      if (!enabled) _resetCrossfadePrepared();
+      // 无缝衔接的 PCM 边缘裁剪随模式一起开关；关闭后立即旁路恢复原样。
+      await _audioService?.setEdgeSilenceSkipEnabled(gaplessActive);
+      if (!crossfadeActive) _resetCrossfadePrepared(resetGapless: false);
+      if (!gaplessActive) _resetGaplessPrepared();
       if (changed) {
         // ignore: avoid_print
-        print('[Crossfade] 设置已加载 enabled=$enabled seconds=$seconds');
+        print(
+          '[Crossfade] 设置已加载 enabled=$crossfadeActive '
+          'gapless=$gaplessActive seconds=$seconds',
+        );
       }
       final automix = await settings.getAutomixEnabled();
       _automixEnabled = automix;
@@ -3971,7 +4082,27 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 丢弃已预加载的下一首（切歌 / 拖动进度条 / 关闭开关等）。
-  void _resetCrossfadePrepared() {
+  void _resetGaplessPrepared({bool clearNative = true}) {
+    _gaplessGeneration++;
+    final hadTail = _gaplessAppending || _gaplessAppendedForSongId != null;
+    _gaplessAppendedForSongId = null;
+    _gaplessAttachedQueueRevision = null;
+    // _gaplessAppending 由在途任务自己的 finally 复位，避免旧 append 尚未完成
+    // 时又开一条新 append。旧任务回来会因 generation 不匹配而清掉刚追加的尾项。
+    if (hadTail && clearNative) {
+      unawaited(_clearGaplessNextSafely());
+    }
+  }
+
+  Future<void> _clearGaplessNextSafely() async {
+    try {
+      await _audioService?.clearGaplessNext();
+    } catch (_) {}
+  }
+
+  /// 丢弃已预加载的下一首（切歌 / 拖动进度条 / 关闭开关等）。
+  void _resetCrossfadePrepared({bool resetGapless = true}) {
+    if (resetGapless) _resetGaplessPrepared();
     _crossfadePrepareGeneration++;
     _crossfadeRunGeneration++;
     _crossfadeStarting = false;
@@ -4018,7 +4149,12 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     print('[Automix] 预热分析 current=${current.id}'
         '(${currentUrl == null ? "无地址" : "就绪"}) '
         'next=${next?.id ?? '-'}'
-        '(${next == null ? "-" : nextUrl == null ? "无地址" : "就绪"})');
+      '(${next == null
+          ? "-"
+          : nextUrl == null
+          ? "无地址"
+          : "就绪"})',
+    );
 
     if (currentUrl != null) {
       // 当前曲的实际播放时长（`_duration` 尚未就绪时退回曲目元数据）
@@ -4175,6 +4311,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // ignore: discarded_futures
       _loadCrossfadeSettings();
     }
+    if (_gaplessEnabled) _maybeScheduleGaplessNext(position);
     if (_crossfadePreparing || _crossfadeStarting) return;
 
     final reason = _crossfadeBlockReason();
@@ -4227,6 +4364,157 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // ignore: discarded_futures
         _startCrossfade();
+    }
+  }
+
+  /// 每 tick 检查是否可以在当前曲结束前，把下一首交给原生播放器排好。
+  /// 只在最后 45 秒做一次解析/追加，避免长音频的临时 URL 过早过期。
+  void _maybeScheduleGaplessNext(Duration position) {
+    if (!_gaplessEnabled || _crossfadeEnabled) return;
+    if (kIsWeb || !_isAndroidPlatform) return;
+    if (_gaplessAppending || _gaplessPlaybackAttached) return;
+    if (!_isPlaying || _isResolvingUrl || _handlingCompletion) return;
+    if (_accompanyStem) return;
+    if (_sleepTimerMode == SleepTimerMode.endOfTrack) return;
+    if (onRoomSessionActive?.call() ?? false) return;
+    if (UsbAudioService.instance.lastStatus['enabled'] == true) return;
+    if (OutputModeCoordinator.instance.isDirectPcmActive) return;
+    // gapless 启用时 offload 会异步让路；在它真正让路之前先不排队。
+    if (AudioOffloadService.instance.effective) return;
+    final service = _audioService;
+    if (service == null || service.usesMultiSourcePlaylist) return;
+    final total = _duration;
+    if (total == null || total <= Duration.zero || position <= Duration.zero) {
+      return;
+    }
+    final remaining = total - position;
+    if (remaining <= Duration.zero || remaining > const Duration(seconds: 45)) {
+      return;
+    }
+    if (_currentIndex < 0 || _playlist.length < 2) return;
+    if (_loopMode == AppLoopMode.one) return;
+    final current = _currentSong;
+    final request = _diagnosticPlaybackRequest;
+    if (current == null ||
+        request == null ||
+        !_isPlaybackRequestCurrent(request) ||
+        _completionReadyRequest != request) {
+      return;
+    }
+    final nextIndex = _nextIndexForCrossfade();
+    if (nextIndex == null ||
+        nextIndex == _currentIndex ||
+        nextIndex >= _playlist.length) {
+      return;
+    }
+    final target = _playlist[nextIndex];
+    if (_skipLiveEnabled && isLiveSong(target)) return;
+    // 远程存储的 WebDAV 头/FTP 下载与云盘付费取流走原路径，不在此处抢跑；
+    // 普通在线歌曲与本地文件可用，其余到曲尾仍由现有 next() 正常接管。
+    if (target.remoteType != SongRemoteType.none || target.isCloud) return;
+    final generation = _gaplessGeneration;
+    _gaplessAppending = true;
+    unawaited(
+      _prepareAndAppendGapless(
+        nextIndex: nextIndex,
+        targetSong: target,
+        fromIndex: _currentIndex,
+        fromSongId: current.id,
+        queueRevision: _queueRevision,
+        generation: generation,
+      ),
+    );
+  }
+
+  Future<void> _prepareAndAppendGapless({
+    required int nextIndex,
+    required Song targetSong,
+    required int fromIndex,
+    required String fromSongId,
+    required int queueRevision,
+    required int generation,
+  }) async {
+    bool stillCurrent() =>
+        !_isDisposed &&
+        generation == _gaplessGeneration &&
+        _gaplessEnabled &&
+        !_crossfadeEnabled &&
+        queueRevision == _queueRevision &&
+        _currentIndex == fromIndex &&
+        _currentSong?.id == fromSongId &&
+        nextIndex >= 0 &&
+        nextIndex < _playlist.length &&
+        _playlist[nextIndex].id == targetSong.id &&
+        _audioService?.usesMultiSourcePlaylist != true &&
+        _diagnosticPlaybackRequest != null &&
+        _completionReadyRequest == _diagnosticPlaybackRequest;
+    try {
+      var song = targetSong;
+      String? quality;
+      if (song.isOnline) {
+        if (song.url == null || song.url!.isEmpty) {
+          final result = await KugouApiClient().getSongUrlWithFallback(
+            song.id,
+            quality: _audioQuality.value,
+            albumId: song.albumId,
+            albumAudioId: song.albumAudioId,
+          );
+          if (!stillCurrent()) return;
+          if (result == null || result.url.isEmpty) return;
+          quality = result.quality;
+          song = song.copyWith(url: result.url);
+          _playlist[nextIndex] = song;
+          _prefetchedUrlQuality[song.id] = result.quality;
+        } else {
+          quality = _prefetchedUrlQuality[song.id] ?? _audioQuality.value;
+        }
+      }
+      final url = await _resolvePlaybackUrl(song);
+      if (!stillCurrent()) return;
+      if (url == null || url.isEmpty) return;
+      if (!song.isOnline && song.localPath != url) {
+        song = song.copyWith(localPath: url);
+        _playlist[nextIndex] = song;
+      }
+      final service = _audioService;
+      if (service == null || service.usesMultiSourcePlaylist) return;
+      final tag = <String, dynamic>{
+        'title': song.displayName,
+        'artist': song.artist,
+        'album': song.album,
+        'artUri': song.isOnline && song.artworkUri != null
+            ? song.artworkUri
+            : null,
+        // 与单曲 setUrl 的 mediaTag 一致，不写 id（保留 vivo 原子随身听约定）；
+        // songKey 是本播放列表项的身份锚点。
+        'songKey': song.id,
+        'md3Gapless': true,
+        'md3FromSongId': fromSongId,
+        'md3NextIndex': nextIndex,
+        'md3QueueRevision': queueRevision,
+        'md3Quality': quality,
+      };
+      await service.appendGaplessNext(url, tag: tag);
+      if (!stillCurrent()) {
+        // 期间暂停/切歌/修改队列：旧任务负责把刚追加的尾项清掉。
+        unawaited(_clearGaplessNextSafely());
+        return;
+      }
+      _gaplessAppendedForSongId = fromSongId;
+      _gaplessAttachedQueueRevision = queueRevision;
+      // ignore: avoid_print
+      print(
+        '[Gapless] 已预排下一首 index=$nextIndex '
+        'title=${song.title} quality=$quality',
+      );
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Gapless] 预排失败，曲尾走普通切歌: $e');
+      if (generation == _gaplessGeneration) {
+        unawaited(_clearGaplessNextSafely());
+      }
+    } finally {
+      _gaplessAppending = false;
     }
   }
 

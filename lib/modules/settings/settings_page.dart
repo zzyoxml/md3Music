@@ -439,6 +439,7 @@ class _SettingsPageState extends State<SettingsPage>
   // 交叉淡化（自动切歌时上一首渐出与下一首渐入叠加）
   bool _crossfadeEnabled = false;
   int _crossfadeSeconds = SettingsRepository.kCrossfadeDefaultSeconds;
+  bool _gaplessEnabled = false;
   // 自动混音（AutoMix）：交叉淡化开启时按节拍对齐过渡点，由 Task 12 的播放器侧实现消费
   bool _automixEnabled = false;
 
@@ -979,6 +980,7 @@ class _SettingsPageState extends State<SettingsPage>
     final accompanySource = await _settingsRepository.getAccompanySource();
     final crossfadeEnabled = await _settingsRepository.getCrossfadeEnabled();
     final crossfadeSeconds = await _settingsRepository.getCrossfadeSeconds();
+    final gaplessEnabled = await _settingsRepository.getGaplessEnabled();
     final automixEnabled = await _settingsRepository.getAutomixEnabled();
     final skipLiveEnabled = await _settingsRepository.getSkipLiveEnabled();
     final volumeNormalizationEnabled = await _settingsRepository
@@ -1192,6 +1194,7 @@ class _SettingsPageState extends State<SettingsPage>
       _accompanySource = accompanySource;
       _crossfadeEnabled = crossfadeEnabled;
       _crossfadeSeconds = crossfadeSeconds;
+      _gaplessEnabled = gaplessEnabled;
       _automixEnabled = automixEnabled;
       _skipLiveEnabled = skipLiveEnabled;
       _volumeNormalizationEnabled = volumeNormalizationEnabled;
@@ -7302,16 +7305,39 @@ class _SettingsPageState extends State<SettingsPage>
         // search: 歌曲淡入淡出 交叉淡化 crossfade 渐入渐出 叠加 衔接 无缝 过渡
         AppSwitchTile(
           title: const Text('歌曲淡入淡出'),
-          subtitle: const Text('默认关闭；开启后可能导致其他播放功能异常。'),
+          subtitle: const Text('默认关闭；开启后可能导致其他播放功能异常'),
           value: _crossfadeEnabled,
           onChanged: (value) {
+            // PlayerProvider 把设置缓存在字段里（判定在 ~200ms 的高频路径上），
+            // 先写完偏好再通知它读取；读取与写盘不能在同一个 tick 里抢跑。
+            final player = context.read<PlayerProvider>();
             setState(() {
               _crossfadeEnabled = value;
+              if (value) _gaplessEnabled = false;
             });
-            _settingsRepository.setCrossfadeEnabled(value);
-            // PlayerProvider 把设置缓存在字段里（判定在 ~200ms 的高频路径上），
-            // 改完必须通知它重新读取，否则本次运行内不生效
-            context.read<PlayerProvider>().refreshCrossfadeSettings();
+            unawaited(() async {
+              await _settingsRepository.setCrossfadeEnabled(value);
+              if (value) await _settingsRepository.setGaplessEnabled(false);
+              await player.refreshCrossfadeSettings();
+            }());
+          },
+        ),
+        // search: 无缝衔接 无缝播放 歌曲过渡 gapless 直接续播 跳过静音
+        AppSwitchTile(
+          title: const Text('无缝衔接'),
+          subtitle: const Text('跳过首尾静音，直接衔接下一首；开启后会关闭歌曲淡出淡入'),
+          value: _gaplessEnabled,
+          onChanged: (value) {
+            final player = context.read<PlayerProvider>();
+            setState(() {
+              _gaplessEnabled = value;
+              if (value) _crossfadeEnabled = false;
+            });
+            unawaited(() async {
+              await _settingsRepository.setGaplessEnabled(value);
+              if (value) await _settingsRepository.setCrossfadeEnabled(false);
+              await player.refreshCrossfadeSettings();
+            }());
           },
         ),
         // 时长只在开关打开时才有意义，关闭时隐藏
@@ -10563,14 +10589,3 @@ class _DanmakuColorRow extends StatelessWidget {
     );
   }
 }
-
-
-
-
-
-
-
-
-
-
-

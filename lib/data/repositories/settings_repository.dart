@@ -1790,6 +1790,21 @@ class SettingsRepository {
     );
   }
 
+  // ===== 无缝衔接（gapless）=====
+  static const String _keyGaplessEnabled = 'settings_gapless_enabled';
+
+  /// 提前把下一首交给播放器排队，当前曲播完后直接衔接。
+  /// 与“歌曲淡入淡出”互斥，由设置页保证不同时开启。
+  Future<bool> getGaplessEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_keyGaplessEnabled) ?? false;
+  }
+
+  Future<void> setGaplessEnabled(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyGaplessEnabled, value);
+  }
+
   // ===== 自动混音（AutoMix）=====
   static const String _keyAutomixEnabled = 'settings_automix_enabled';
 

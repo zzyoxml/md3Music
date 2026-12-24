@@ -84,6 +84,9 @@ class AudioOffloadService extends ChangeNotifier {
   /// 交叉淡化是否开启。
   bool Function()? crossfadeEnabled;
 
+  /// 是否开启需要在同一输出通道连续解码的无缝衔接（gapless）。
+  bool Function()? gaplessEnabled;
+
   /// 请求重建输出（offload 下发后 400ms 仍未生效时的兜底）。
   Future<void> Function()? rebuildRequester;
 
@@ -645,6 +648,7 @@ class AudioOffloadService extends ChangeNotifier {
     if (!(speedIsNormal?.call() ?? true)) return '当前不在 1.0 倍速';
     if (_hit(usbOrDirectPcmActive)) return 'USB 独占输出已开启';
     if (_hit(crossfadeEnabled)) return '交叉淡化已开启';
+    if (_hit(gaplessEnabled)) return '无缝衔接已开启';
     return null;
   }
 

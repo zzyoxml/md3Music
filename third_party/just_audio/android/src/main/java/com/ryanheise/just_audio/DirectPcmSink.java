@@ -40,6 +40,20 @@ public final class DirectPcmSink extends ForwardingAudioSink {
         super(sink);
     }
 
+    private volatile Runnable discontinuityListener;
+
+    /** MD3Music fork: notify gapless edge processor without changing PCM passthrough. */
+    public void setOnDiscontinuity(@Nullable Runnable listener) {
+        discontinuityListener = listener;
+    }
+
+    @Override
+    public void handleDiscontinuity() {
+        final Runnable listener = discontinuityListener;
+        if (listener != null) listener.run();
+        super.handleDiscontinuity();
+    }
+
     /**
      * Direct PCM 开启且「高规格输出」子开关生效时，声明 FLOAT / PCM_32BIT 可直接使用。
      *

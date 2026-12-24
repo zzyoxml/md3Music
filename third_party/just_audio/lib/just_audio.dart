@@ -127,6 +127,10 @@ class AudioPlayer {
   // MD3Music fork（D8）：通话模式变化事件（Android AudioManager.getMode）
   final _callModeSubject = BehaviorSubject<int>.seeded(0);
   StreamSubscription<int>? _callModeSubscription;
+  // MD3Music fork（无缝衔接·边缘静音）：实际跳过的首尾静音总时长。
+  final _edgeSilenceSkippedSubject =
+      StreamController<Duration>.broadcast(sync: true);
+  StreamSubscription<dynamic>? _edgeSilenceSkippedSubscription;
 
   String? _id;
   final _proxy = _ProxyHttpServer();
@@ -595,12 +599,25 @@ class AudioPlayer {
     return _callModeSubject.stream;
   }
 
+  /// Android gapless playback: total leading/trailing silence skipped at a
+  /// track boundary. Other platforms do not emit on this stream.
+  Stream<Duration> get edgeSilenceSkippedStream {
+    _ensureAudioFocusSubscription();
+    return _edgeSilenceSkippedSubject.stream;
+  }
+
   void _ensureAudioFocusSubscription() {
     final id = _id;
     if (!_isAndroid() || id == null) return;
     // idle 平台（未播放）没有 native 实现，订阅与补发都会 MissingPlugin；
     // 播放器真正激活（native 创建）后再订阅/补发。
-    if (_platformValue is _IdleAudioPlayer) return;
+    if (_platformValue == null || _platformValue is _IdleAudioPlayer) return;
+    if (_edgeSilenceSkippedSubscription == null) {
+      _edgeSilenceSkippedSubscription =
+          EventChannel('com.ryanheise.just_audio.gapless_events.$id')
+              .receiveBroadcastStream()
+              .listen(_onEdgeSilenceSkippedEvent, onError: (Object _) {});
+    }
     if (_audioFocusSubscription != null) return;
     _audioFocusSubscription =
         EventChannel('com.ryanheise.just_audio.focus_events.$id')
@@ -707,6 +724,22 @@ class AudioPlayer {
         'mid': pendingEq[1],
         'high': pendingEq[2],
       });
+    }
+    // MD3Music fork（无缝衔接·跳过首尾静音）：补发缓存的开关（逐播放器）。
+    final pendingEdgeSilenceSkip = _pendingEdgeSilenceSkipEnabled;
+    if (pendingEdgeSilenceSkip != null) {
+      _pendingEdgeSilenceSkipEnabled = null;
+      // ignore: discarded_futures
+      MethodChannel('com.ryanheise.just_audio.methods.$id').invokeMethod(
+          'setEdgeSilenceSkip', {'enabled': pendingEdgeSilenceSkip});
+    }
+  }
+
+  void _onEdgeSilenceSkippedEvent(dynamic event) {
+    if (event is! Map) return;
+    final skippedMs = (event['skippedMs'] as num?)?.toInt() ?? 0;
+    if (skippedMs > 0) {
+      _edgeSilenceSkippedSubject.add(Duration(milliseconds: skippedMs));
     }
   }
 
@@ -1678,6 +1711,9 @@ class AudioPlayer {
   /// MD3Music fork（AutoMix EQ）：本播放器最近一次请求的三频段过渡 EQ（dB）。
   List<double>? _pendingAutomixEqDb;
 
+  /// MD3Music fork（无缝衔接·跳过首尾静音）：播放器未初始化时缓存的开关。
+  bool? _pendingEdgeSilenceSkipEnabled;
+
   /// MD3Music fork（音量均衡）：设置本播放器的 PCM 归一增益（dB）。
   ///
   /// 与 [setVolume] 分工：音量是用户音量（0..1，只能衰减）；归一增益是曲目间响度
@@ -1738,6 +1774,26 @@ class AudioPlayer {
     } catch (e) {
       // ignore: avoid_print
       print('[Automix] setAutomixEq failed: $e');
+    }
+  }
+
+  /// MD3Music fork（无缝衔接·跳过首尾静音）：设置本播放器的首尾静音裁剪。
+  /// 仅 Android 的 Media3 PCM 处理器实现；其它平台静默返回。
+  Future<void> setEdgeSilenceSkip(bool enabled) async {
+    if (_disposed || !_isAndroid()) return;
+    _pendingEdgeSilenceSkipEnabled = enabled;
+    if (_id == null ||
+        _platformValue == null ||
+        _platformValue is _IdleAudioPlayer) {
+      return;
+    }
+    try {
+      final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
+      await channel.invokeMethod('setEdgeSilenceSkip', {'enabled': enabled});
+      _pendingEdgeSilenceSkipEnabled = null;
+    } catch (e) {
+      // ignore: avoid_print
+      print('[Gapless] setEdgeSilenceSkip failed: $e');
     }
   }
 
@@ -2028,6 +2084,7 @@ class AudioPlayer {
       await _errorSubject.close();
       await _playerStateSubject.close();
       await _skipSilenceEnabledSubject.close();
+      await _edgeSilenceSkippedSubject.close();
       await _positionDiscontinuitySubject.close();
       await _sequenceSubject.close();
       await _shuffleIndicesSubject.close();
@@ -2362,6 +2419,8 @@ class AudioPlayer {
         // MD3Music fork: 取消焦点事件订阅（id 失效）
         await _audioFocusSubscription?.cancel();
         _audioFocusSubscription = null;
+        await _edgeSilenceSkippedSubscription?.cancel();
+        _edgeSilenceSkippedSubscription = null;
         await _callModeSubscription?.cancel();
         _callModeSubscription = null;
       }

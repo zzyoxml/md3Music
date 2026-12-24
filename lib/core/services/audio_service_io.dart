@@ -8,6 +8,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'diagnostic_logger.dart';
+import 'gapless_skip_notice_controller.dart';
 import '../../services/kugou_api/kugou_models.dart'
     show loudnessForUrl, warmLoudnessCache;
 import 'automix/automix_planner.dart';
@@ -557,6 +558,10 @@ class AudioService {
   /// 一个 ConcatenatingAudioSource 不能同时 attach 到两个播放器上。
   ConcatenatingAudioSource? _activeSource;
 
+  /// 多源队列模式（setPlaylist）；单曲 setUrl 模式下为 false。
+  /// 无缝衔接只在单曲模式追加下一首，不接管多源队列。
+  bool get usesMultiSourcePlaylist => _activeSource != null;
+
   /// 用户设置的音量（0..1）。淡化斜坡以它为上限。
   double _userVolume = 1.0;
 
@@ -783,6 +788,9 @@ class AudioService {
       p.playerStateStream.listen(_playerStateCtl.add, onError: ignoreError),
       p.sequenceStateStream.listen(_sequenceStateCtl.add, onError: ignoreError),
       p.speedStream.listen(_speedCtl.add, onError: ignoreError),
+      p.edgeSilenceSkippedStream.listen((skipped) {
+        GaplessSkipNoticeController.instance.show(skipped);
+      }, onError: ignoreError),
     ]);
     // 角色互换（交叉淡化）后活动播放器可能变化：按当前播放态重新校准
     // 通话模式兜底轮询（P0-5）。
@@ -1656,6 +1664,9 @@ class AudioService {
     if (existing != null) return existing;
     final player = _createPlayer(aux: true);
     _accompanyPlayer = player;
+    // 主轨若裁掉首尾静音，伴唱必须用同一规则，避免两路时间轴错位。
+    // ignore: discarded_futures
+    player.setEdgeSilenceSkip(_edgeSilenceSkipEnabled);
     _watchSessionIds(player);
     // 静默会话标志必须在第一次 play() 之前下发，否则 native 的 play() 已经
     // 把本实例设为系统活跃会话（通知栏会跳到伴奏）。
@@ -2207,6 +2218,8 @@ class AudioService {
     dynamic tag,
   }) async {
     abortCrossfade();
+    // 单曲模式不走 ConcatenatingAudioSource；下次 setPlaylist 会重新设置。
+    _activeSource = null;
     // 音量均衡响度：歌曲未带响度时，回退查「url → 响度」缓存（KugouPlayUrl 解析时记录）
     if (loudnessLufs == null) {
       final cached = loudnessForUrl(url);
@@ -2284,6 +2297,79 @@ class AudioService {
   /// 用于"下一首播放"等需要在队列中间插入的场景。
   Future<void> insertAudioSourceAt(int index, UriAudioSource source) async {
     await _activeSource?.insert(index, source);
+  }
+
+  /// 串行化原生无缝队列的修改，避免清尾与追加重叠时按过期索引移除。
+  Future<void> _gaplessQueue = Future<void>.value();
+  bool _edgeSilenceSkipEnabled = false;
+
+  Future<void> _serializeGapless(Future<void> Function() action) {
+    final result = _gaplessQueue.then((_) => action());
+    _gaplessQueue = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
+    return result;
+  }
+
+  /// 无缝衔接：只把下一首追加到当前活动播放器的原生播放列表。
+  /// 先把已经播过的项从队首清掉，再把索引之后的残留项清掉，保证原生队列
+  /// 始终只有「当前这一首 + 最多一首预排」。不清理已播项的话，列表循环
+  /// 绕回第一首后队列会永久增长，而且实际 currentIndex 会与应用层索引脱节。
+  /// 由上层校验 token 后调用。
+  Future<void> appendGaplessNext(String url, {dynamic tag}) {
+    return _serializeGapless(() async {
+      final player = _activePlayer;
+      var current = player.currentIndex;
+      if (current == null) return;
+      if (current > 0) {
+        // 只移除当前项之前的项，不会移除正在出声的项，不打断当前曲。
+        await player.removeAudioSourceRange(0, current);
+        // removeRange 完成后当前项就是队首。
+        current = 0;
+      }
+      final total = player.audioSources.length;
+      if (total > current + 1) {
+        await player.removeAudioSourceRange(current + 1, total);
+      }
+      await player.addAudioSource(AudioSource.uri(Uri.parse(url), tag: tag));
+    });
+  }
+
+  /// 收拢无缝预排队列：只保留当前曲，移除已播项及未消费的预排项。
+  /// 不打断正在播的这一首；移除已播项也避免它留在原生列表里被后续操作误用。
+  Future<void> clearGaplessNext() {
+    return _serializeGapless(() async {
+      final player = _activePlayer;
+      var current = player.currentIndex;
+      if (current == null) return;
+      final total = player.audioSources.length;
+      if (total > current + 1) {
+        await player.removeAudioSourceRange(current + 1, total);
+      }
+      if (current > 0) {
+        await player.removeAudioSourceRange(0, current);
+      }
+    });
+  }
+
+  /// 无缝衔接的 PCM 边缘静音裁剪开关；下发到所有可能的输出轨。
+  /// 辅轨/伴唱轨若晚创建也必须继承，否则裁剪后的主轨会和未裁剪的伴奏错位。
+  Future<void> setEdgeSilenceSkipEnabled(bool enabled) async {
+    _edgeSilenceSkipEnabled = enabled;
+    final players = <AudioPlayer>{
+      _mainPlayer,
+      if (_auxPlayer != null) _auxPlayer!,
+      if (_accompanyPlayer != null) _accompanyPlayer!,
+    };
+    for (final player in players) {
+      try {
+        await player.setEdgeSilenceSkip(enabled);
+      } catch (e) {
+        // ignore: avoid_print
+        print('[Gapless] 跳过首尾静音开关下发失败: $e');
+      }
+    }
   }
 
   Future<void> setSpeed(double speed) async {
@@ -2401,6 +2487,8 @@ class AudioService {
       if (existing != null) return existing;
       final aux = _createPlayer(aux: true);
       _auxPlayer = aux;
+      // ignore: discarded_futures
+      aux.setEdgeSilenceSkip(_edgeSilenceSkipEnabled);
       // 辅播放器有独立会话，它的 id 一就绪就要通知均衡器去挂第二个实例
       _watchSessionIds(aux);
       return aux;
