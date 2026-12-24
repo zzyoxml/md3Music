@@ -1,7 +1,7 @@
-import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/platform_capabilities.dart';
 
 /// 设备类型选择模式。
 ///
@@ -39,7 +39,7 @@ class DeviceProvider extends ChangeNotifier {
 
   /// Windows 还原设置后同步运行值，先等待启动读取完成以免旧值晚到。
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await settingsReady;
     await _load();
   }

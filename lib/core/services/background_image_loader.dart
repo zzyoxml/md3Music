@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../utils/app_toast.dart';
+import '../platform_capabilities.dart';
 
 /// 背景图片选择服务：通过 Android 原生 SAF 文件选择器选择一张图片。
 ///
@@ -22,7 +23,7 @@ class BackgroundImageLoader {
   /// 用户取消返回 null。
   static Future<String?> pickBackgroundImage() async {
     try {
-      if (Platform.isWindows) {
+      if (isPcDesktop) {
         // 只额外放开本地 MP4（视频壁纸），其它视频容器不列在候选里。
         final selected = await openFile(acceptedTypeGroups: const [
           XTypeGroup(

@@ -19,6 +19,7 @@ pub mod request;
 pub mod server;
 pub mod simulate;
 pub mod spectrum;
+mod tls_roots;
 pub mod util;
 
 use std::ffi::CStr;

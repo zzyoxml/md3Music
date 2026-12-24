@@ -4,6 +4,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import '../platform_capabilities.dart';
 
 /// 字体来源枚举。
 ///
@@ -97,7 +98,7 @@ class CustomFontLoader {
     String fileName = appUiFontFileName,
   }) async {
     try {
-      if (Platform.isWindows) {
+      if (isPcDesktop) {
         final selected = await openFile(acceptedTypeGroups: const [
           XTypeGroup(label: '字体', extensions: ['ttf', 'otf']),
         ]);

@@ -11,6 +11,7 @@ import '../core/services/custom_font_loader.dart';
 import '../core/theme/app_theme.dart';
 import '../core/services/windows_default_font.dart';
 import '../data/repositories/settings_repository.dart';
+import '../core/platform_capabilities.dart';
 
 class ThemeProvider extends ChangeNotifier {
   /// 主题模式的持久化键。公开只读：启动链路需在 runApp 前同步播种初值，
@@ -254,7 +255,7 @@ class ThemeProvider extends ChangeNotifier {
       _themeMode = initialThemeMode;
     }
     // Windows 保活页面必须等全部主题偏好加载完成，不能只等播放页样式。
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       windowsSettingsReady = _loadWindowsSettings();
       amStylePlayerReady = windowsSettingsReady;
       backgroundSettingsReady = windowsSettingsReady;
@@ -310,7 +311,7 @@ class ThemeProvider extends ChangeNotifier {
 
   /// Windows 还原偏好后刷新已挂载的主题，而不是保留旧内存值。
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await windowsSettingsReady;
     _themeMode = ThemeMode.system;
     _manualSeedColor = defaultManualSeedColor;

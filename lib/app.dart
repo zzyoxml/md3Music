@@ -985,7 +985,7 @@ class _AppViewState extends State<_AppView> {
               child: _SystemUiUpdater(
                 child: Stack(
                   children: [
-                    if (Platform.isWindows)
+                    if (isPcDesktop)
                       Positioned.fill(
                         child: ColoredBox(
                           color: Theme.of(context).colorScheme.surface,
@@ -1062,7 +1062,7 @@ class _AppViewState extends State<_AppView> {
                             // 顶层浮层同处 App 级坐标空间（宿主内部自行下移 32dp 躲开
                             // 标题栏），与路由无关——页面切换 / pop 后提示照常显示。
                             // 仅 Windows 挂载，Android / TV / Web 的通知路径不经过这里。
-                            if (Platform.isWindows) const DesktopSnackHost(),
+                            if (isPcDesktop) const DesktopSnackHost(),
                             DlnaCastingOverlay(),
                             // 底栏形态交叉过渡浮层（一级常驻条 ↔ 二级悬浮胶囊）：挂在
                             // Navigator 之上、`PlayerDragOverlay` **之前** —— 形变层 /
@@ -4303,6 +4303,10 @@ class _MainLayoutState extends State<_MainLayout>
       await KugouApiServer.stop();
     } catch (error, stack) {
       DiagnosticLogger.instance.e('退出 App：停止本地服务失败 $error\n$stack');
+    }
+    if (isLinuxDesktop) {
+      // Linux 移植：无 Android task 通道、无 Windows 托盘握手，停服务后直接退出进程。
+      exit(0);
     }
     if (Platform.isWindows) {
       // Windows：task 通道只在 Android/TV 的 MainActivity 注册，invoke 必然

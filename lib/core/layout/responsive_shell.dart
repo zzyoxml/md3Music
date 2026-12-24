@@ -146,7 +146,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     // 判据与键位层同源（`DesktopInputLayer` 用 isWindowsDesktop）：「前进」的
     // 消费方只有鼠标侧键和 Alt+→，Android / TV 没有任何入口，建条目只是白白
     // 多留一份已 pop 页面的 builder 闭包。
-    if (!isWindowsDesktop) return null;
+    if (!isPcDesktop) return null;
     return _forwardHistories.putIfAbsent(tabId, ForwardHistory.new);
   }
 

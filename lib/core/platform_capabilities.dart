@@ -49,6 +49,18 @@ bool get isWindowsDesktop {
   return defaultTargetPlatform == TargetPlatform.windows;
 }
 
+/// 当前是否 Linux 桌面（本仓库的 Linux 移植构建）。
+bool get isLinuxDesktop {
+  if (kIsWeb) return false;
+  return defaultTargetPlatform == TargetPlatform.linux;
+}
+
+/// PC 桌面口径（Windows 或 Linux）：Linux 移植沿用 Windows 桌面的 UI / 交互分支。
+///
+/// 仅用于「桌面端通用」判断；依赖 Windows 原生 runner 或 Windows 专属插件的
+/// 能力仍用 [isWindowsDesktop] / `Platform.isWindows` 单独门控。
+bool get isPcDesktop => isWindowsDesktop || isLinuxDesktop;
+
 /// ---- Android 专属功能入口 ----
 ///
 /// 每一项对应设置页里一个只在 Android 上成立的入口。桌面端必须隐藏，

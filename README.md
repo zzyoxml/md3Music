@@ -4,9 +4,9 @@
 <img src="assets/images/app_icon.webp" width="128" alt="MD3Music 应用图标" />
 
 <p><strong>A modern Material 3 music player built with Flutter &amp; Rust.</strong><br />
-支持 Android、Windows 与 Android TV，提供 Material 3 / Apple Music 风格的播放体验。</p>
+支持 Android、Windows、Linux 与 Android TV，提供 Material 3 / Apple Music 风格的播放体验。</p>
 
-[![Flutter](https://img.shields.io/badge/Flutter-3.47.0+-02569B?logo=flutter)](https://flutter.dev) [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20TV-green)](https://github.com/zzyoxml/md3Music/releases) [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
+[![Flutter](https://img.shields.io/badge/Flutter-3.47.0+-02569B?logo=flutter)](https://flutter.dev) [![Platform](https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20Linux%20%7C%20TV-green)](https://github.com/zzyoxml/md3Music/releases) [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 
 <p>
   <a href="https://md3music.ccwu.cc">官网</a> ·
@@ -25,7 +25,7 @@
   <img src="img/phone/md3/Screenshot_2026-08-31-23-36-24-517_com.md3music.md3music-edit.png" width="220" alt="MD3Music Material 3 歌词页" />
 </p>
 
-MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌入式 Rust API 服务器，无需外部服务器即可使用。支持手机/平板、Windows 桌面、车机与 Android TV，提供 MD3 与 Apple Music 风格播放页、逐字歌词和多种音频输出能力。本项目仅供学习，请勿用于商业用途，详情见[免责声明](DISCLAIMER.md)。
+MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌入式 Rust API 服务器，无需外部服务器即可使用。支持手机/平板、Windows 桌面、Linux 桌面（x86_64）、车机与 Android TV，提供 MD3 与 Apple Music 风格播放页、逐字歌词和多种音频输出能力。本项目仅供学习，请勿用于商业用途，详情见[免责声明](DISCLAIMER.md)。
 
 > **版本说明**：V5 之前的所有版本与分支均已废弃并彻底删除，请勿使用过时版本。最新版请前往 [GitHub Releases](https://github.com/zzyoxml/md3Music/releases)。
 >
@@ -73,6 +73,7 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 - **界面布局** — 液态玻璃 UI（Beta）及标准/极致/自定义外观，支持双栏开关、悬浮迷你播放器、主页 Tab 管理与侧边栏宽度调节；手机横屏使用紧凑导航栏，宽度可按平台在默认值附近调整
 - **设置管理** — 设置项搜索、Android 分组震动反馈、Flyme 状态栏歌词字号调节、一键还原默认设置并保留登录状态
 - **Windows 桌面** — 便携版、系统托盘、SMTC 系统媒体控制、桌面歌词、单实例启动、全屏/沉浸式播放页，以及版本检查与便携版更新；提供增量构建的极速便携包入口
+- **Linux 桌面** — Flutter GTK runner、`media_kit`（libmpv）音频/视频后端、MPRIS2 系统媒体控制、AppIndicator 系统托盘与关闭到托盘；支持在线与本地音乐，详见 [linux/README.md](linux/README.md)
 - **车机模式** — 自适应播放面板、左右停靠与底部 dock 避让；支持小米 CarWith / Jovi InCar 歌词显示及跟随车机深浅色
 - **电视端** — 遥控器焦点导航、播放/歌词/评论交互及播放队列操作
 - **AI 代理** — 内置 [MCP 接入](MCP_GUIDE.md)，支持搜索、播放控制与歌词查询，提供只读模式及写操作确认；默认关闭，支持 HTTP / stdio 桥接
@@ -180,6 +181,7 @@ MD3Music 是一款基于酷狗音乐 API 的 Flutter 音乐播放器，内置嵌
 - **Android Studio** / VS Code
 - **Android NDK** 28.2.13676358（用于 Rust 交叉编译）
 - **JDK 17**（Android Gradle 构建使用）
+- **Linux 桌面构建额外依赖**（仅构建 Linux 版时需要）：clang、CMake、Ninja、pkg-config、GTK3 开发包、libmpv 与 `patchelf`（打包修正 RUNPATH）
 
 已验证构建环境：Flutter 3.50.1、Dart 3.14.0、Android NDK 28.2.13676358。Android `compileSdk = 36`、`targetSdk = 35`。
 
@@ -231,6 +233,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\tasks\android.ps1
 > 标准版发布文件名分别为 `MD3Music-<版本>-standard-arm64-v8a.apk` 与 `MD3Music-<版本>-armeabi-v7a.apk`。全功能版仅保留手动构建能力，不进入 CI 默认构建和正式发布产物。
 
 > 公开仓库仅包含 `scripts/tasks/android.ps1`、`scripts/tasks/windows.ps1`、`scripts/tools/mcp_stdio_bridge.py` 三个脚本文件；构建 Windows 便携版请使用 `scripts/tasks/windows.ps1`，而不是上游仓库的 `scripts/md3.ps1`。
+
+### 6. 构建 Linux 桌面版（x86_64）
+
+Linux 桌面版使用 Flutter GTK runner，构建时由 CMake 自动调用 `cargo build --release` 编译内嵌 Rust API 服务器，不需要预先提交二进制文件。前置依赖见 [linux/README.md](linux/README.md)（clang、CMake、Ninja、pkg-config、GTK3 开发包、mpv/libmpv 与 Rust stable）。
+
+```bash
+flutter pub get
+flutter build linux --release
+bash linux/fix_bundle_runtime.sh   # 打包前必需：插件 RUNPATH -> $ORIGIN，并创建 libmpv.so.1 兼容链接
+```
+
+产物位于 `build/linux/x64/release/bundle/`（`md3music`、`lib/`、`data/`）。运行时请确认系统已安装 `mpv`（提供 `libmpv.so.2`）；系统托盘在存在 `libayatana-appindicator3.so.1` 时启用，缺失时自动降级为普通窗口。可选的桌面菜单注册：
+
+```bash
+cd build/linux/x64/release/bundle
+./install-desktop-entry.sh
+```
 
 ***
 

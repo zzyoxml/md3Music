@@ -141,7 +141,7 @@ class DesktopInputLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!isWindowsDesktop) return child;
+    if (!isPcDesktop) return child;
     return Listener(
       // 侧键的按下点可能落在没有任何手势识别器的空白处；translucent 让本层
       // 自身参与命中测试，才能在整窗范围内收到侧键事件。

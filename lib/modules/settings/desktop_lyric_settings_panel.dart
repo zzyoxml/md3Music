@@ -12,6 +12,7 @@ import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/utils/app_toast.dart';
 import 'settings_group_heading.dart';
+import '../../core/platform_capabilities.dart';
 
 /// 桌面歌词设置滑块的触感配置（**档位式**而非连续式）。
 ///
@@ -882,7 +883,7 @@ class _DesktopLyricSettingsPanelState
                         value: fontSize,
                         min: DesktopLyricService.fontSizeMin,
                         max: DesktopLyricService.fontSizeMax,
-                        divisions: Platform.isWindows ? 9 : 20,
+                        divisions: isPcDesktop ? 9 : 20,
                         label: '${fontSize.round()} sp',
                         onChanged: (v) {
                           AppHaptics.tick(HapticCategory.control);
@@ -901,7 +902,7 @@ class _DesktopLyricSettingsPanelState
                         value: fontSize,
                         min: DesktopLyricService.fontSizeMin,
                         max: DesktopLyricService.fontSizeMax,
-                        divisions: Platform.isWindows ? 9 : 20,
+                        divisions: isPcDesktop ? 9 : 20,
                         label: '${fontSize.round()} sp',
                         onChanged: (v) {
                           AppHaptics.tick(HapticCategory.control);

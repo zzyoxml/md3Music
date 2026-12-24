@@ -31,6 +31,21 @@ List<String> get defaultScanDirsForPlatform {
     // 去掉重复项（如用户主目录本身就是 Music 时）
     return dirs.toSet().toList();
   }
+  if (Platform.isLinux) {
+    // Linux 移植：XDG 用户目录（含中文桌面常见的 ~/音乐、~/下载）。
+    final home = Platform.environment['HOME'] ?? '';
+    if (home.isEmpty) return const [];
+    final sep = Platform.pathSeparator;
+    final dirs = <String>[
+      '$home${sep}Music',
+      '$home${sep}音乐',
+      '$home${sep}Downloads',
+      '$home${sep}下载',
+      '$home${sep}Desktop',
+      '$home${sep}桌面',
+    ];
+    return dirs.toSet().toList();
+  }
   return defaultScanDirs;
 }
 

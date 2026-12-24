@@ -170,25 +170,10 @@ fn is_peer_close(e: &std::io::Error) -> bool {
 }
 
 fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    // 与 ureq 2.12 的 rtls.rs 同装配：ring provider 显式传入（避免进程级
-    // default provider 未安装时 builder() panic），webpki-roots 信任源。
+    // 与 ureq 同装配：ring provider + 公共根（桌面另附加 SSL_CERT_FILE）。
     static CONFIG: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
         std::sync::OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let roots = rustls::RootCertStore {
-                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-            };
-            let config = rustls::ClientConfig::builder_with_provider(
-                rustls::crypto::ring::default_provider().into(),
-            )
-            .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
-            .map_err(|e| format!("tls versions config failed: {e}"))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-            Ok(Arc::new(config))
-        })
-        .clone()
+    CONFIG.get_or_init(crate::tls_roots::client_config).clone()
 }
 
 fn rustls_pki_types_server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, String> {

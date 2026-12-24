@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/build_flags.dart';
 import 'lyric_preferences.dart';
+import '../../../core/platform_capabilities.dart' show isPcDesktop;
 
 /// 单个歌词动画预设。
 ///
@@ -226,7 +226,8 @@ class LyricAnimationPresetStore extends ChangeNotifier {
   /// 当前运行平台标签：TV 构建优先，其次 Windows，其余归为 Android。
   static String currentPlatformTag() {
     if (kTvBuild) return 'tv';
-    return Platform.isWindows ? 'windows' : 'android';
+    // Linux 移植：桌面构建沿用 Windows 的歌词动画默认参数与预设标签。
+    return isPcDesktop ? 'windows' : 'android';
   }
 
   /// 平台标签的展示名（未知返回空串）。

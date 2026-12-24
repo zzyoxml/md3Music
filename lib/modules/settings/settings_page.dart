@@ -225,7 +225,7 @@ class _SettingsPageState extends State<SettingsPage>
   bool _holdsCarModePanelSuppression = false;
   bool _windowsSettingsActive = true;
   int _windowsSettingsLoadVersion = 0;
-  bool _windowsSettingsLoading = Platform.isWindows;
+  bool _windowsSettingsLoading = isPcDesktop;
   bool _windowsSettingsReadFailed = false;
   final SettingsRepository _settingsRepository = SettingsRepository();
   String _wifiQuality = '128';
@@ -613,7 +613,7 @@ class _SettingsPageState extends State<SettingsPage>
     // Windows 桌面标签页由 IndexedStack 保活，切走时不会 dispose。
     // TickerMode 与标签页激活状态同步，隐藏设置页时释放抑制，回来时再恢复；
     // Android 保持原有「只在页面 dispose 时释放」行为。
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       final active = TickerMode.valuesOf(context).enabled;
       _setCarModePanelSuppressed(active);
       if (active && !_windowsSettingsActive) _loadSettings();
@@ -892,7 +892,7 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Future<void> _loadSettings() async {
-    if (!Platform.isWindows) return _readSettingsSnapshot(0);
+    if (!isPcDesktop) return _readSettingsSnapshot(0);
     if (!mounted) return;
     final loadVersion = ++_windowsSettingsLoadVersion;
     setState(() {
@@ -915,7 +915,7 @@ class _SettingsPageState extends State<SettingsPage>
 
   Future<void> _readSettingsSnapshot(int loadVersion) async {
     final themeProvider = context.read<ThemeProvider>();
-    await (Platform.isWindows
+    await (isPcDesktop
         ? themeProvider.windowsSettingsReady
         : themeProvider.amStylePlayerReady);
     if (!mounted) return;
@@ -1102,7 +1102,7 @@ class _SettingsPageState extends State<SettingsPage>
     final viperTapeQualityEnabled = await _settingsRepository
         .getViperTapeQualityEnabled();
 
-    if (Platform.isWindows &&
+    if (isPcDesktop &&
         (!mounted || loadVersion != _windowsSettingsLoadVersion)) {
       return;
     }
@@ -1494,7 +1494,7 @@ class _SettingsPageState extends State<SettingsPage>
 
   @override
   Widget build(BuildContext context) {
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       _syncWindowsThemeSettings(context.watch<ThemeProvider>());
     }
     final colorScheme = Theme.of(context).colorScheme;
@@ -1654,9 +1654,9 @@ class _SettingsPageState extends State<SettingsPage>
       //
       // 大屏由 ContentWidth 按局部面板宽度自适应留白；手机（含横屏）沿用原限宽。
       body: bodyOverride ??
-          (Platform.isWindows && _windowsSettingsLoading
+          (isPcDesktop && _windowsSettingsLoading
               ? const Center(child: CircularProgressIndicator())
-              : Platform.isWindows && _windowsSettingsReadFailed
+              : isPcDesktop && _windowsSettingsReadFailed
               ? Center(
                   child: TextButton(
                     onPressed: _loadSettings,
@@ -2266,10 +2266,10 @@ class _SettingsPageState extends State<SettingsPage>
     SettingsCategory(
       title: '歌词',
       icon: Icons.lyrics_outlined,
-      description: Platform.isWindows ? '设备歌词显示' : '歌词推送与设备显示',
+      description: isPcDesktop ? '设备歌词显示' : '歌词推送与设备显示',
       group: SettingsGroup.interface,
       subpages: [
-        if (!kTvBuild && !Platform.isWindows) ...[
+        if (!kTvBuild && !isPcDesktop) ...[
           SettingsSubpage(
             title: '歌词推送',
             icon: Icons.push_pin_outlined,
@@ -2720,7 +2720,7 @@ class _SettingsPageState extends State<SettingsPage>
     if (!carWithEntryAllowed(e, carWithSupported: _carWithUiSupported)) {
       return false;
     }
-    if (Platform.isWindows && e.label == '歌词推送') return false;
+    if (isPcDesktop && e.label == '歌词推送') return false;
     return true;
   }
 
@@ -3177,11 +3177,11 @@ class _SettingsPageState extends State<SettingsPage>
         // search: 蓝牙
         AppSwitchTile(
           title: const Text('蓝牙歌词'),
-          subtitle: Platform.isWindows
+          subtitle: isPcDesktop
               ? const Text('当前 Windows 版本暂不支持蓝牙歌词')
               : null,
-          value: Platform.isWindows ? false : _bluetoothLyricEnabled,
-          onChanged: Platform.isWindows
+          value: isPcDesktop ? false : _bluetoothLyricEnabled,
+          onChanged: isPcDesktop
               ? null
               : (value) async {
                   setState(() => _bluetoothLyricEnabled = value);
@@ -3195,11 +3195,11 @@ class _SettingsPageState extends State<SettingsPage>
         // search: 蓝牙 封面 压缩
         AppSwitchTile(
           title: const Text('压缩封面图'),
-          subtitle: Platform.isWindows
+          subtitle: isPcDesktop
               ? const Text('当前 Windows 版本暂不支持蓝牙歌词')
               : null,
-          value: Platform.isWindows ? false : _bluetoothLyricCompressArt,
-          onChanged: Platform.isWindows
+          value: isPcDesktop ? false : _bluetoothLyricCompressArt,
+          onChanged: isPcDesktop
               ? null
               : (value) async {
                   setState(() => _bluetoothLyricCompressArt = value);
@@ -3211,11 +3211,11 @@ class _SettingsPageState extends State<SettingsPage>
         AppSwitchTile(
           title: const Text('锁屏歌词（实验性）'),
           // 缺权限就完全不生效，属于必要前提；其余行为说明删除
-          subtitle: Platform.isWindows
+          subtitle: isPcDesktop
               ? const Text('当前 Windows 版本暂不支持锁屏歌词')
               : const Text('需开启悬浮窗、后台弹出界面与锁屏通知权限'),
-          value: Platform.isWindows ? false : _lockScreenLyricEnabled,
-          onChanged: Platform.isWindows
+          value: isPcDesktop ? false : _lockScreenLyricEnabled,
+          onChanged: isPcDesktop
               ? null
               : (value) async {
                   setState(() => _lockScreenLyricEnabled = value);
@@ -6961,12 +6961,14 @@ class _SettingsPageState extends State<SettingsPage>
           title: const Text('32bit 播放支持'),
           // 只保留可能出问题的风险提醒，实现细节说明删除
           subtitle: Text(
-            Platform.isWindows
-                ? '当前 Windows 播放引擎不支持此 Android 原生输出选项'
+            isPcDesktop
+                ? (isLinuxDesktop
+                    ? '当前 Linux 桌面播放引擎不支持此 Android 原生输出选项'
+                    : '当前 Windows 播放引擎不支持此 Android 原生输出选项')
                 : '部分设备开启后可能出现变调/变速',
           ),
-          value: Platform.isWindows ? false : _enable32bitOutput,
-          onChanged: Platform.isWindows
+          value: isPcDesktop ? false : _enable32bitOutput,
+          onChanged: isPcDesktop
               ? null
               : (value) => _setEnable32bitOutput(value),
         ),
@@ -7744,11 +7746,11 @@ class _SettingsPageState extends State<SettingsPage>
         // search: 屏幕常亮 常亮 息屏
         AppSwitchTile(
                     title: const Text('播放时保持屏幕常亮'),
-          subtitle: Platform.isWindows
+          subtitle: isPcDesktop
               ? const Text('当前 Windows 版本尚未支持此原生选项')
               : null,
-          value: Platform.isWindows ? false : _keepScreenOn,
-          onChanged: Platform.isWindows
+          value: isPcDesktop ? false : _keepScreenOn,
+          onChanged: isPcDesktop
               ? null
               : (value) {
                   setState(() {
@@ -7771,11 +7773,11 @@ class _SettingsPageState extends State<SettingsPage>
                 color: colorScheme.primary,
               ),
               title: const Text('播放 MV 时自动画中画'),
-              subtitle: Platform.isWindows
+              subtitle: isPcDesktop
                   ? const Text('当前 Windows 版本暂不支持画中画')
                   : null,
-              value: Platform.isWindows ? false : enabled,
-              onChanged: Platform.isWindows
+              value: isPcDesktop ? false : enabled,
+              onChanged: isPcDesktop
                   ? null
                   : (v) async {
                       await SettingsRepository().setAutoPipEnabled(v);
@@ -8716,7 +8718,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
     if (confirmed != true || !mounted) return;
     setState(() => _isResettingSettings = true);
-    final windowsRuntime = Platform.isWindows
+    final windowsRuntime = isPcDesktop
         ? WindowsSettingsRuntime.capture(context)
         : null;
     try {

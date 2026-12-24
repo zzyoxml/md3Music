@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Directory, Platform;
+import 'dart:io' show Directory;
 
 import 'package:chewie/chewie.dart';
 // chewie 未公开导出 PlayerNotifier（只在内部子树提供）。页面按钮组要与进度条
@@ -49,6 +49,7 @@ import '../../widgets/danmaku/mv_danmaku_layer.dart';
 import 'widgets/mv_danmaku_input_bar.dart';
 import 'widgets/mv_glass_video_controls.dart';
 import 'widgets/video_frost_glass.dart';
+import '../../core/platform_capabilities.dart';
 
 /// MV 播放页：展示歌曲 MV 视频，支持清晰度切换。
 ///
@@ -172,7 +173,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
   @override
   void initState() {
     super.initState();
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsLiveSettingsRevision.addListener(
         _reloadWindowsDanmakuSettings,
       );
@@ -198,7 +199,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     // 读取「自动画中画」开关：决定按 Home 是否自动进入（默认关闭）
     SettingsRepository().getAutoPipEnabled().then((enabled) {
       if (!mounted) return;
-      setState(() => _autoPipEnabled = Platform.isWindows ? false : enabled);
+      setState(() => _autoPipEnabled = !isAndroidPlatform && enabled);
       _syncPipActive();
     });
     // USB 独占开启时 MV 无系统音频：若开启「播放 MV 时自动关闭独占」则进入即关闭
@@ -247,7 +248,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
 
   @override
   void dispose() {
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsLiveSettingsRevision.removeListener(
         _reloadWindowsDanmakuSettings,
       );
@@ -323,7 +324,7 @@ class _MvPlayerPageState extends State<MvPlayerPage> {
     final playing = controller?.value.isPlaying ?? false;
     final aspectRatio = controller?.value.aspectRatio;
     PipService.instance.setVideoActive(
-      !Platform.isWindows && _autoPipEnabled && playing,
+      isAndroidPlatform && _autoPipEnabled && playing,
       aspectRatio: (aspectRatio != null && aspectRatio > 0)
           ? aspectRatio
           : null,

@@ -1,7 +1,6 @@
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import '../../core/services/secure_store.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,6 +13,7 @@ import '../../core/services/spectrum_service.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../modules/player/car_mode_layout.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
+import '../../core/platform_capabilities.dart';
 
 class SettingsRepository {
   /// 只删除用户设置；不能用 prefs.clear() 或 secureStorage.deleteAll()，
@@ -86,7 +86,7 @@ class SettingsRepository {
       }
     }
     artwork400OnlyEnabled.value = false;
-    if (Platform.isWindows) windowsSettingsResetRevision.value++;
+    if (isPcDesktop) windowsSettingsResetRevision.value++;
   }
 
   // Windows 的播放/MV 页面可能被桌面标签页保活，设置变更后通知已挂载页面刷新。
@@ -797,7 +797,7 @@ class SettingsRepository {
   Future<void> setMvDanmakuEnabled(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyMvDanmakuEnabled, value);
-    if (Platform.isWindows) windowsLiveSettingsRevision.value++;
+    if (isPcDesktop) windowsLiveSettingsRevision.value++;
   }
 
   /// MV 弹幕总透明度（PiliPlus `danmakuOpacity` 的对应物）。
@@ -810,7 +810,7 @@ class SettingsRepository {
   Future<void> setMvDanmakuOpacity(double value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyMvDanmakuOpacity, value.clamp(0.1, 1.0));
-    if (Platform.isWindows) windowsLiveSettingsRevision.value++;
+    if (isPcDesktop) windowsLiveSettingsRevision.value++;
   }
 
   /// 歌曲弹幕开关。默认关闭 —— 与 MV 弹幕同一口径。
@@ -1183,7 +1183,7 @@ class SettingsRepository {
   Future<double> getDesktopLyricFontSize() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getDouble('settings_dl_font_size') ??
-        (Platform.isWindows ? 40.0 : 18.0);
+        (isPcDesktop ? 40.0 : 18.0);
   }
 
   Future<void> setDesktopLyricFontSize(double size) async {
@@ -2509,7 +2509,7 @@ class SettingsRepository {
   Future<void> setZenCoverLongPress(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyZenCoverLongPress, value);
-    if (Platform.isWindows) windowsLiveSettingsRevision.value++;
+    if (isPcDesktop) windowsLiveSettingsRevision.value++;
   }
 
   /// 全屏播放器横屏自动沉浸（隐藏状态栏/导航栏）开关，默认开启。
@@ -2684,7 +2684,7 @@ class SettingsRepository {
   Future<void> setDynamicAlbumCover(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyDynamicAlbumCover, value);
-    if (Platform.isWindows) windowsLiveSettingsRevision.value++;
+    if (isPcDesktop) windowsLiveSettingsRevision.value++;
   }
 
   /// 移动网络下是否也加载动态封面，默认关闭（单首视频约 9.5MB；
@@ -2824,7 +2824,7 @@ class SettingsRepository {
   static const String _keyMcpRequireConfirm = 'settings_mcp_require_confirm';
   static const String _keyMcpNotifyOnCall = 'settings_mcp_notify_on_call';
   static const String _keyMcpTokenSecure = 'settings_mcp_token_secure';
-  static const FlutterSecureStorage _mcpSecureStorage = FlutterSecureStorage();
+  static final SecureStore _mcpSecureStorage = SecureStore.instance;
 
   /// 是否启用内置 MCP 服务端，默认 false（不监听任何端口）。
   Future<bool> getMcpEnabled() async {

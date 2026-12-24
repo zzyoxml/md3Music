@@ -226,7 +226,7 @@ class _DesktopPlaybackKeysState extends State<DesktopPlaybackKeys>
   Widget build(BuildContext context) {
     // 门控与 [DesktopInputLayer] 同源：只有 Windows 桌面走这套键位。
     // TV（`kTvBuild`）的方向键是遥控焦点导航，Android 触摸端没有方向键入口。
-    if (!isWindowsDesktop) return widget.child;
+    if (!isPcDesktop) return widget.child;
     return Focus(
       // 不参与遍历、不抢焦点：本层只做「祖先按键拦截」。
       canRequestFocus: false,

@@ -27,7 +27,10 @@ class FolderPickerService {
       // 按**目标平台**判断，不用 Platform.isWindows：后者在 Windows 宿主上跑
       // `flutter test` 时也为 true（测试目标其实是 android），会把测试里的选择器
       // 短路成桌面实现，MethodChannel 一次都不走。
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      if (!kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.windows ||
+              defaultTargetPlatform == TargetPlatform.linux)) {
+        // 桌面端（Windows / Linux）：走 file_selector 的 GTK 目录选择器。
         final path = await getDirectoryPath();
         return path;
       }

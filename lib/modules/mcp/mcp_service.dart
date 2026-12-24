@@ -14,6 +14,7 @@ import 'mcp_resources_md3.dart';
 import 'mcp_settings.dart';
 import 'mcp_tool.dart';
 import 'mcp_tools_library.dart';
+import '../../core/platform_capabilities.dart';
 
 enum McpStatus { stopped, starting, running, error }
 
@@ -69,7 +70,7 @@ class McpService extends ChangeNotifier {
 
   /// Windows 重置后关闭旧服务并读取默认配置，不能只清除磁盘值。
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await settingsReady;
     await stop();
     final settings = await _store.load();

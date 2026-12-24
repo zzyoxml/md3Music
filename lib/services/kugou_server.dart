@@ -219,8 +219,24 @@ class KugouApiServer {
     return 'libkugou_server.so'; // Android
   }
 
+  /// 解析动态库的实际加载路径。
+  ///
+  /// Linux 桌面构建把 `libkugou_server.so` 随包放在 `<exe目录>/lib/` 下；
+  /// 裸文件名依赖 dlopen 的搜索路径（DT_RUNPATH 不覆盖 Dart VM 内部的 dlopen
+  /// 调用方），因此先按可执行文件位置拼绝对路径，找不到再退回裸名交给系统加载器。
+  static String _resolveLibraryPath() {
+    final name = _libraryName();
+    if (Platform.isLinux || Platform.isWindows) {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final sep = Platform.pathSeparator;
+      final bundled = '$exeDir${sep}lib$sep$name';
+      if (File(bundled).existsSync()) return bundled;
+    }
+    return name;
+  }
+
   static DynamicLibrary _loadLib() {
-    _lib ??= DynamicLibrary.open(_libraryName());
+    _lib ??= DynamicLibrary.open(_resolveLibraryPath());
     return _lib!;
   }
 

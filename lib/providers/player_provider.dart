@@ -37,6 +37,7 @@ import '../core/services/listen_report_service.dart';
 import '../core/services/listen_stats_record_service.dart';
 import '../core/services/playback_duration_tracker.dart';
 import '../core/services/media_notification_service.dart';
+import '../core/services/mpris_service.dart';
 import '../core/services/windows_audio_output_device_service.dart';
 import '../core/services/play_history_sync_service.dart';
 import '../core/services/wakelock_service.dart';
@@ -84,6 +85,7 @@ import 'playlist_prefetch_ticket.dart';
 import 'song_metadata_change.dart';
 import '../services/kugou_api/kugou_api_client.dart';
 import '../services/kugou_api/kugou_models.dart';
+import '../core/platform_capabilities.dart';
 
 enum AppLoopMode { off, one, all }
 
@@ -1874,6 +1876,41 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         if (_isDisposed) return;
         cyclePlayMode();
       };
+      // Linux 桌面移植：注册 MPRIS2 服务（KDE 媒体小组件 / playerctl / 媒体键）。
+      if (isLinuxDesktop) {
+        final mpris = MprisService.instance;
+        mpris.onPrevious = () {
+          if (!_isDisposed) previous();
+        };
+        mpris.onNext = () {
+          if (!_isDisposed) next();
+        };
+        mpris.onTogglePlayPause = () {
+          if (_isDisposed) return;
+          if (_isPlaying) {
+            pause();
+          } else {
+            resume();
+          }
+        };
+        mpris.onPlay = () {
+          if (!_isDisposed) resume();
+        };
+        mpris.onPause = () {
+          if (!_isDisposed) pause();
+        };
+        mpris.onStop = () {
+          if (!_isDisposed) pause();
+        };
+        mpris.onSeekTo = (pos) {
+          if (!_isDisposed) seek(pos);
+        };
+        mpris.onSetVolume = (v) {
+          if (!_isDisposed) setVolume(v);
+        };
+        mpris.positionProvider = () => _position;
+        unawaited(mpris.init());
+      }
       final audioServiceModule = await _loadAudioService();
       _ensureNotDisposed();
       _audioService = audioServiceModule;
@@ -3902,7 +3939,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 设置页修改 crossfade 设置后调用，刷新字段缓存。
   /// 仅刷新 Windows 的偏好缓存，不恢复队列、不重新加载当前歌曲。
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await audioReady;
     _ensureNotDisposed();
     final repo = SettingsRepository();
@@ -4107,7 +4144,13 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   Future<AutomixAnalyzer> _automixAnalyzerFor() async {
     final existing = _automixAnalyzer;
     if (existing != null) return existing;
-    final dir = await getApplicationDocumentsDirectory();
+    Directory dir;
+    try {
+      dir = await getApplicationDocumentsDirectory();
+    } on Exception {
+      // Linux 移植：无 XDG Documents 目录时退回应用支持目录。
+      dir = await getApplicationSupportDirectory();
+    }
     final analyzer = AutomixAnalyzer(
       store: AutomixAnalysisStore(
         directory: Directory('${dir.path}${Platform.pathSeparator}automix'),
@@ -8469,6 +8512,22 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
       // 实际倍速：不发时外部工具一律按 1.0x 外推时间轴，倍速播放歌词会漂移。
       playbackRate: _speed,
     );
+    // Linux 桌面移植：同一状态镜像到 MPRIS2（org.mpris.MediaPlayer2.md3music）。
+    if (isLinuxDesktop) {
+      MprisService.instance.update(
+        songId: song.id,
+        title: song.displayName,
+        artist: song.artist,
+        album: song.album,
+        artUrl: artUrl,
+        isPlaying: _isPlaying,
+        duration: _duration ?? song.duration,
+        loopModeName: _loopMode.name,
+        shuffleEnabled: _shuffleEnabled,
+        playbackRate: _speed,
+        volume: _volume,
+      );
+    }
   }
 
   /// Public method to refresh notification (called when favorite state changes)

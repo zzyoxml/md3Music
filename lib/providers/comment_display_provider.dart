@@ -1,7 +1,7 @@
-import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/platform_capabilities.dart';
 
 /// 评论显示设置 Provider。
 ///
@@ -40,7 +40,7 @@ class CommentDisplayProvider extends ChangeNotifier {
   }
 
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await settingsReady;
     final prefs = await SharedPreferences.getInstance();
     _commentFontSize = (prefs.getDouble(_keyCommentFontSize) ?? 17.0)

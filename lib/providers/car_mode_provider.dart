@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 
 import '../data/repositories/settings_repository.dart';
 import '../modules/player/car_mode_layout.dart';
+import '../core/platform_capabilities.dart';
 
 /// 车机模式状态（设置 → 车机模式）。
 ///
@@ -85,7 +85,7 @@ class CarModeProvider extends ChangeNotifier {
     _dockClearanceTouched = true;
     final changed = clamped != _dockClearanceDp;
     // Windows 滑块先以 persist:false 预览，松手传入同值也必须写盘。
-    if (!changed && !(Platform.isWindows && persist)) return;
+    if (!changed && !(isPcDesktop && persist)) return;
     if (changed) {
       _dockClearanceDp = clamped;
       _notifySafely();
@@ -155,7 +155,7 @@ class CarModeProvider extends ChangeNotifier {
 
   /// Windows 还原设置后同步运行值，先等待启动读取完成以免旧值晚到。
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await settingsReady;
     _enabledTouched = false;
     _autoScreenTouched = false;

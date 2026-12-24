@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -13,6 +12,7 @@ import '../navigation/back_target_registry.dart';
 import '../utils/app_text_context_menu.dart';
 import 'adaptive_navigator.dart';
 import 'page_layout.dart';
+import '../platform_capabilities.dart';
 
 /// 桌面音乐软件式外壳（横屏平板，见横屏平板重设计计划 4.1）。
 ///
@@ -122,7 +122,7 @@ class DesktopShellState extends State<DesktopShell> {
   void initState() {
     super.initState();
     _markVisited();
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsSettingsResetRevision.addListener(
         _onWindowsSettingsReset,
       );
@@ -132,7 +132,7 @@ class DesktopShellState extends State<DesktopShell> {
 
   @override
   void dispose() {
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsSettingsResetRevision.removeListener(
         _onWindowsSettingsReset,
       );

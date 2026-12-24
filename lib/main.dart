@@ -1,10 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, exit;
 import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:video_player_media_kit/video_player_media_kit.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
 import 'package:quick_actions/quick_actions.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,6 +38,7 @@ import 'core/services/play_history_sync_service.dart';
 import 'core/services/usb_audio_service.dart';
 import 'core/services/wakelock_service.dart';
 import 'data/repositories/settings_repository.dart';
+import 'providers/player_provider.dart';
 import 'providers/theme_provider.dart';
 import 'modules/update/update_check_service.dart';
 import 'modules/onboarding/onboarding_content.dart' show kOnboardingCompletedKey;
@@ -60,6 +64,8 @@ String? pendingShortcutType;
 final ValueNotifier<String?> shortcutTabRequest = ValueNotifier<String?>(null);
 
 const MethodChannel _windowsTrayChannel = MethodChannel('md3music/window_tray');
+const MethodChannel _linuxTrayChannel =
+    MethodChannel('com.md3music.md3music/linux_tray');
 bool _windowsExitInProgress = false;
 
 Future<void> finishWindowsAppExit() =>
@@ -111,6 +117,42 @@ Future<void> _main() async {
 /// 主题模式为 null 时表示从未持久化，由 ThemeProvider 保持初值 ThemeMode.system。
 Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Linux 移植：为 just_audio 注册 media_kit（libmpv）播放后端；其他平台为空操作。
+  JustAudioMediaKit.ensureInitialized(linux: true, windows: false);
+  // Linux 移植：video_player（MV / 动态封面 / 视频壁纸）同样接到 media_kit（libmpv）。
+  VideoPlayerMediaKit.ensureInitialized(linux: true);
+  // Linux 移植：接收原生 AppIndicator 托盘的菜单命令（显示窗口由原生直接处理）。
+  if (Platform.isLinux) {
+    _linuxTrayChannel.setMethodCallHandler((call) async {
+      if (call.method != 'onTrayCommand') return null;
+      final command = call.arguments is String ? call.arguments as String : '';
+      if (command == 'quit') {
+        try {
+          await KugouApiServer.stop();
+        } catch (_) {}
+        exit(0);
+      }
+      final context = appNavigatorKey.currentContext;
+      if (context == null) return null;
+      final player = Provider.of<PlayerProvider>(context, listen: false);
+      switch (command) {
+        case 'play_pause':
+          if (player.isPlaying) {
+            await player.pause();
+          } else {
+            await player.resume();
+          }
+          break;
+        case 'next':
+          await player.next();
+          break;
+        case 'previous':
+          await player.previous();
+          break;
+      }
+      return null;
+    });
+  }
   final windowsFontFuture = WindowsDefaultFont.load();
   if (Platform.isWindows) {
     _windowsTrayChannel.setMethodCallHandler((call) async {
@@ -374,7 +416,7 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
         : prefs.getBool(
               SettingsRepository.windowsTwoPaneEnabledPreferenceKey,
             ) ??
-            !Platform.isWindows;
+            !isPcDesktop;
   } catch (_) {}
   markStartup('onboarding_state_ready');
 

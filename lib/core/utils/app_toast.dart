@@ -54,5 +54,7 @@ Stream<DesktopSnackMessage> get desktopSnackMessages =>
 /// 真机 Windows 桌面才是 windows，与"按运行平台分流"的语义一致。
 bool get _useDesktopSnack {
   if (kIsWeb) return false;
-  return defaultTargetPlatform == TargetPlatform.windows;
+  // Linux 移植：fluttertoast 同样没有 Linux 实现，复用桌面 SnackBar 宿主。
+  return defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux;
 }

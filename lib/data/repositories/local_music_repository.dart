@@ -483,7 +483,7 @@ class LocalMusicRepository {
     // MediaStore 是 Android 专属能力（依赖 android/app 的 MediaStore 桥）。
     // Windows 上调用只会拿到 MissingPluginException 白跑一趟并打一条
     // 误导性日志，直接跳过，扫描全部走文件系统源。
-    if (!scanOnlySelectedFolders && !Platform.isWindows) {
+    if (!scanOnlySelectedFolders && Platform.isAndroid) {
       await _collectFromMediaStore(songs, seenPaths, seenStorageKeys, excluded);
     }
 

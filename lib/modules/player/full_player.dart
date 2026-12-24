@@ -517,7 +517,7 @@ class _FullPlayerState extends State<FullPlayer>
 
   /// Windows 桌面禁用**顶栏**下拉收起：顶栏是窗口拖动区，下拉手势会与拖动
   /// 窗口冲突，收起入口保留左上箭头 / Esc。Android / TV 行为不变。
-  bool get _pullToCollapseEnabled => !widget.dockMode && !isWindowsDesktop;
+  bool get _pullToCollapseEnabled => !widget.dockMode && !isPcDesktop;
 
   /// 封面（含竖屏封面 tab）向下拖拽收起：保留原来「拖封面回迷你条」的全平台行为。
   ///
@@ -901,7 +901,7 @@ class _FullPlayerState extends State<FullPlayer>
     // 后注册实例的注销挤掉，重放"进了但停的不是歌词页"即不会在拖拽
     // 路径复活）。
     registerPlayerLyricsCommand(_goDockLyrics);
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsLiveSettingsRevision.addListener(
         _reloadWindowsPlayerSettings,
       );
@@ -1431,7 +1431,7 @@ class _FullPlayerState extends State<FullPlayer>
     // 与 initState 的命令口注册成对：只摘除自己的撕取（集合 remove），
     // 存活实例（路由/面板）不受影响。
     unregisterPlayerLyricsCommand(_goDockLyrics);
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       SettingsRepository.windowsLiveSettingsRevision.removeListener(
         _reloadWindowsPlayerSettings,
       );
@@ -1905,7 +1905,7 @@ class _FullPlayerState extends State<FullPlayer>
     // 收 buttons 位：它比外层封面的 GestureDetector 更**深**，指针抬起时 arena
     // sweep 取 members.first —— 正好补上「次键没有 no-op onTap 顶着，右键会掉进
     // 外层竖向拖拽的零位移分支、表现为播放页闪回收起」这个洞。
-    if (isWindowsDesktop && !widget.dockMode) {
+    if (isPcDesktop && !widget.dockMode) {
       result = GestureDetector(
         behavior: HitTestBehavior.opaque,
         onSecondaryTap: _toggleZenBySecondaryClick,

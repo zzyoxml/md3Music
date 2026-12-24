@@ -54,7 +54,15 @@ class DepthCoverCache {
     } on UnimplementedError {
       // Windows 的 path_provider 没有外部存储目录，沿用下面的应用文档目录回退。
     }
-    base ??= await getApplicationDocumentsDirectory();
+    if (base == null) {
+      // Linux 移植：精简会话可能没有 XDG Documents 目录（path_provider_linux
+      // 会抛 MissingPlatformDirectoryException），退回应用支持目录。
+      try {
+        base = await getApplicationDocumentsDirectory();
+      } on Exception {
+        base = await getApplicationSupportDirectory();
+      }
+    }
     return '${base.path}${Platform.pathSeparator}stream_cache'
         '${Platform.pathSeparator}depth_cover';
   }

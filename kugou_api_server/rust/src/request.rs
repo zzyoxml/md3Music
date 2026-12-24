@@ -328,11 +328,40 @@ fn agent() -> ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT
         .get_or_init(|| {
-            ureq::AgentBuilder::new()
+            desktop_agent_builder()
                 .timeout(Duration::from_secs(20))
                 .build()
         })
         .clone()
+}
+
+/// Linux 桌面：允许读取 HTTPS_PROXY 等环境代理，并注入带附加系统信任根的
+/// TLS 配置（Android 构建不受影响：不读代理环境变量、沿用 webpki-roots）。
+fn desktop_agent_builder() -> ureq::AgentBuilder {
+    let builder = ureq::AgentBuilder::new();
+    #[cfg(not(target_os = "android"))]
+    let builder = {
+        let mut builder = builder;
+        // 注意：环境里可能定义了变量但值为空串（如 https_proxy=""），ureq 自带
+        // 的 try_proxy_from_env 会把空串当代理地址导致 ":80 DNS 失败"，
+        // 因此这里只接受非空值。
+        let proxy_value = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy"]
+            .iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|value| !value.trim().is_empty());
+        if let Some(value) = proxy_value {
+            match ureq::Proxy::new(&value) {
+                Ok(proxy) => builder = builder.proxy(proxy),
+                Err(err) => log::warn!("[tls] proxy env ignored: {err}"),
+            }
+        }
+        match crate::tls_roots::client_config() {
+            Ok(config) => builder = builder.tls_config(config),
+            Err(err) => log::warn!("[tls] custom config failed, using defaults: {err}"),
+        }
+        builder
+    };
+    builder
 }
 
 struct RawResponse {
@@ -820,7 +849,7 @@ fn agent_no_redirect() -> ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT
         .get_or_init(|| {
-            ureq::AgentBuilder::new()
+            desktop_agent_builder()
                 .timeout(Duration::from_secs(20))
                 .redirects(0)
                 .build()

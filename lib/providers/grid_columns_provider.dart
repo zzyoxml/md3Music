@@ -1,8 +1,8 @@
-import 'dart:io' show Platform;
 
 import 'package:material_ui/material_ui.dart';
 
 import '../data/repositories/settings_repository.dart';
+import '../core/platform_capabilities.dart';
 
 /// Pad 端网格页面列数偏好的 Provider。
 ///
@@ -28,7 +28,7 @@ class GridColumnsProvider extends ChangeNotifier {
   }
 
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     await settingsReady;
     await loadFromSettings();
   }

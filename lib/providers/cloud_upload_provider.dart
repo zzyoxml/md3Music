@@ -7,6 +7,7 @@ import '../core/services/media_store_service.dart';
 import '../data/models/song.dart';
 import '../data/repositories/settings_repository.dart';
 import '../services/kugou_api/kugou_api_client.dart';
+import '../core/platform_capabilities.dart';
 
 /// 云盘上传任务状态。
 enum CloudUploadStatus { waiting, uploading, success, failed }
@@ -143,20 +144,20 @@ class CloudUploadProvider extends ChangeNotifier {
 
   /// Windows 重置后废弃在途读取，再从同一设置存储刷新匹配偏好。
   void prepareWindowsSettingsReset() {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     ++_matchLoadGeneration;
     _matchLoaded = false;
   }
 
   Future<void> reloadWindowsSettings() async {
-    if (!Platform.isWindows) return;
+    if (!isPcDesktop) return;
     prepareWindowsSettingsReset();
     await ensureMatchLoaded();
   }
 
   Future<void> setMatchEnabled(bool enabled) async {
     if (_matchEnabled == enabled) return;
-    if (Platform.isWindows) {
+    if (isPcDesktop) {
       ++_matchLoadGeneration;
       _matchLoaded = true;
     }

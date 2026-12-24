@@ -9,6 +9,7 @@ import '../../../core/services/windows_default_font.dart';
 import '../../flowing_background_style.dart';
 import 'lyric_aux_animation.dart';
 import 'lyric_aux_scope.dart';
+import '../../../core/platform_capabilities.dart';
 
 /// 歌词字体来源枚举（与全局 [FontSource] 解耦，允许歌词使用与 UI 不同的字体）。
 ///
@@ -366,11 +367,11 @@ class LyricPreferences extends ChangeNotifier {
   /// 旧上限恰好就是 50，等于「默认值贴死右端」；这里上沿放到 88，
   /// 让 50 落在正中，两侧各留 38 的可调行程。
   static double get minFontSizeForCurrentPlatform =>
-      Platform.isWindows ? 12 : minFontSize;
+      isPcDesktop ? 12 : minFontSize;
   static double get maxFontSizeForCurrentPlatform =>
-      Platform.isWindows ? 88 : maxFontSize;
+      isPcDesktop ? 88 : maxFontSize;
   static double get defaultFontSizeForCurrentPlatform =>
-      Platform.isWindows ? 50 : _deviceDefaultFontSize;
+      isPcDesktop ? 50 : _deviceDefaultFontSize;
 
   /// 字重（默认 900 黑体，范围 300~900）。
   ///
@@ -378,96 +379,96 @@ class LyricPreferences extends ChangeNotifier {
   /// 观感失真），同时 9 档步进决定滑块只能离散取值，故无法做数学居中；
   /// 用户可选范围仍是完整 300~900 全档。
   static int get minFontWeightForCurrentPlatform =>
-      Platform.isWindows ? 300 : minFontWeight;
+      isPcDesktop ? 300 : minFontWeight;
   static int get maxFontWeightForCurrentPlatform =>
-      Platform.isWindows ? 900 : maxFontWeight;
+      isPcDesktop ? 900 : maxFontWeight;
   static int get defaultFontWeightForCurrentPlatform =>
-      Platform.isWindows ? 900 : _deviceDefaultFontWeight;
+      isPcDesktop ? 900 : _deviceDefaultFontWeight;
 
   /// 行间距（默认 0.8×，范围 0.4~1.2 关于 0.8 对称）。
   ///
   /// 旧下限 0.5，且用户取 0.8 时同样贴边；这里把上下放宽到 0.4~1.2，
   /// 0.8 正好落在正中。下沿仍留 0.4，避免行高小到文字互相压叠。
   static double get minLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 0.4 : minLineSpacing;
+      isPcDesktop ? 0.4 : minLineSpacing;
   static double get maxLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 1.2 : maxLineSpacing;
+      isPcDesktop ? 1.2 : maxLineSpacing;
   static double get defaultLineSpacingForCurrentPlatform =>
-      Platform.isWindows ? 0.8 : _deviceDefaultLineSpacing;
+      isPcDesktop ? 0.8 : _deviceDefaultLineSpacing;
 
   /// 非当前行缩放（Windows 默认 0.60；安卓默认 0.850，只比当前行小一号）。
   /// 上沿 1.00 是物理边界：非当前行不可大于当前行（activeScale=1.0）。
   /// 下沿放到 0 让左侧行程充足；渲染侧对 <0.01 的值做极小平滑钳制，
   /// 避免 canvas.scale(0) 导致离屏模糊矩阵退化。
   static double get minInactiveScaleForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.0 : minInactiveScale;
+      isPcDesktop || Platform.isAndroid ? 0.0 : minInactiveScale;
   static double get maxInactiveScaleForCurrentPlatform => maxInactiveScale;
   static double get defaultInactiveScaleForCurrentPlatform =>
-      Platform.isWindows ? 0.60 : defaultInactiveScale;
+      isPcDesktop ? 0.60 : defaultInactiveScale;
 
   /// 当前行垂直锚位（默认 0.35，范围 0.05~0.65 关于 0.35 对称）。
   ///
   /// 上沿保留原全局上限 0.65（当前行偏下），下沿由 0.15 放宽到 0.05
   /// （当前行更贴近顶部），使 0.35 正好落在正中、两侧各 0.30 行程。
   static double get minAlignPositionForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.05 : minAlignPosition;
+      isPcDesktop || Platform.isAndroid ? 0.05 : minAlignPosition;
   static double get maxAlignPositionForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.65 : maxAlignPosition;
+      isPcDesktop || Platform.isAndroid ? 0.65 : maxAlignPosition;
   static double get defaultAlignPositionForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.35 : defaultAlignPosition;
+      isPcDesktop || Platform.isAndroid ? 0.35 : defaultAlignPosition;
 
   /// 已播字上浮高度（默认 1.7px，范围 0.0~3.4 关于 1.7 对称）。
   static double get minLiftHeightPxForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.0 : minLiftHeightPx;
+      isPcDesktop || Platform.isAndroid ? 0.0 : minLiftHeightPx;
   static double get maxLiftHeightPxForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 3.4 : maxLiftHeightPx;
+      isPcDesktop || Platform.isAndroid ? 3.4 : maxLiftHeightPx;
   static double get defaultLiftHeightPxForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1.7 : defaultLiftHeightPx;
+      isPcDesktop || Platform.isAndroid ? 1.7 : defaultLiftHeightPx;
 
   /// 间奏点水平起点（默认 1.5×字号，范围 0.0~3.0 关于 1.5 对称）。
   static double get minInterludeDotsStartXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.0 : minInterludeDotsStartX;
+      isPcDesktop || Platform.isAndroid ? 0.0 : minInterludeDotsStartX;
   static double get maxInterludeDotsStartXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 3.0 : maxInterludeDotsStartX;
+      isPcDesktop || Platform.isAndroid ? 3.0 : maxInterludeDotsStartX;
   static double get defaultInterludeDotsStartXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1.5 : defaultInterludeDotsStartX;
+      isPcDesktop || Platform.isAndroid ? 1.5 : defaultInterludeDotsStartX;
 
   /// 间奏点半径（默认 0.18×字号，范围 0.04~0.32 关于 0.18 对称）。
   static double get minInterludeDotRadiusForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.04 : minInterludeDotRadius;
+      isPcDesktop || Platform.isAndroid ? 0.04 : minInterludeDotRadius;
   static double get maxInterludeDotRadiusForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.32 : maxInterludeDotRadius;
+      isPcDesktop || Platform.isAndroid ? 0.32 : maxInterludeDotRadius;
   static double get defaultInterludeDotRadiusForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.18 : defaultInterludeDotRadius;
+      isPcDesktop || Platform.isAndroid ? 0.18 : defaultInterludeDotRadius;
 
   /// 间奏点间距（默认 0.90×字号，范围 0.30~1.50 关于 0.90 对称）。
   static double get minInterludeDotSpacingForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.30 : minInterludeDotSpacing;
+      isPcDesktop || Platform.isAndroid ? 0.30 : minInterludeDotSpacing;
   static double get maxInterludeDotSpacingForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1.50 : maxInterludeDotSpacing;
+      isPcDesktop || Platform.isAndroid ? 1.50 : maxInterludeDotSpacing;
   static double get defaultInterludeDotSpacingForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.90 : defaultInterludeDotSpacing;
+      isPcDesktop || Platform.isAndroid ? 0.90 : defaultInterludeDotSpacing;
 
   /// 错峰上限（默认 990ms，范围 0~1980 关于 990 对称）。
   ///
   /// 左端 0 = 完全不粘滞（负延迟与 0 语义相同，均立即释放，故无需再下探）；
   /// 右端 1980 贴近原全局上限 2000，保证两侧各 990ms 的等长行程。
   static double get minCascadeMaxDelayMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0 : minCascadeMaxDelayMs;
+      isPcDesktop || Platform.isAndroid ? 0 : minCascadeMaxDelayMs;
   static double get maxCascadeMaxDelayMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1980 : maxCascadeMaxDelayMs;
+      isPcDesktop || Platform.isAndroid ? 1980 : maxCascadeMaxDelayMs;
   static double get defaultCascadeMaxDelayMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 990 : defaultCascadeMaxDelayMs;
+      isPcDesktop || Platform.isAndroid ? 990 : defaultCascadeMaxDelayMs;
 
   /// 错峰步长（默认 80ms，范围 0~160 关于 80 对称）。
   ///
   /// 左端 0 = 无逐行错峰；右端 160 为加快错峰保留行程。
   static double get minCascadeBaseStepMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0 : minCascadeBaseStepMs;
+      isPcDesktop || Platform.isAndroid ? 0 : minCascadeBaseStepMs;
   static double get maxCascadeBaseStepMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 160 : maxCascadeBaseStepMs;
+      isPcDesktop || Platform.isAndroid ? 160 : maxCascadeBaseStepMs;
   static double get defaultCascadeBaseStepMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 80 : defaultCascadeBaseStepMs;
+      isPcDesktop || Platform.isAndroid ? 80 : defaultCascadeBaseStepMs;
 
   /// 错峰衰减（默认 1.00，范围 0.50~1.50 关于 1.00 对称）。
   ///
@@ -475,16 +476,16 @@ class LyricPreferences extends ChangeNotifier {
   /// cascadeMaxDelay 裁剪，不会发散）；x>1 时衰减更快。
   /// 下沿取 0.50 而非 0，避免 1/x 在 x→0 时趋于无穷。
   static double get minCascadeDecayXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 0.50 : minCascadeDecayX;
+      isPcDesktop || Platform.isAndroid ? 0.50 : minCascadeDecayX;
   static double get maxCascadeDecayXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1.50 : maxCascadeDecayX;
+      isPcDesktop || Platform.isAndroid ? 1.50 : maxCascadeDecayX;
   static double get defaultCascadeDecayXForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 1.00 : defaultCascadeDecayX;
+      isPcDesktop || Platform.isAndroid ? 1.00 : defaultCascadeDecayX;
 
   /// 辉光固定时长（默认 1000ms，Android/Windows 范围 100~2000ms）。
   /// 下沿从原来的 500 放宽到 100，上沿拓展到 2000ms 以覆盖慢歌长音。
   static double get minGlowFixedThresholdMsForCurrentPlatform =>
-      Platform.isWindows || Platform.isAndroid ? 100 : minGlowFixedThresholdMs;
+      isPcDesktop || Platform.isAndroid ? 100 : minGlowFixedThresholdMs;
   static double get maxGlowFixedThresholdMsForCurrentPlatform =>
       maxGlowFixedThresholdMs;
   static double get defaultGlowFixedThresholdMsForCurrentPlatform =>
@@ -494,16 +495,16 @@ class LyricPreferences extends ChangeNotifier {
   /// 下沿保留 0.5（再小等于关闭模糊的死档）；上沿由 2.0 收到 1.5，
   /// 让默认值居中后两侧对称。
   static double get minBlurIntensityForCurrentPlatform =>
-      Platform.isWindows ? 0.5 : minBlurIntensity;
+      isPcDesktop ? 0.5 : minBlurIntensity;
   static double get maxBlurIntensityForCurrentPlatform =>
-      Platform.isWindows ? 1.5 : maxBlurIntensity;
+      isPcDesktop ? 1.5 : maxBlurIntensity;
   static double get defaultBlurIntensityForCurrentPlatform => defaultBlurIntensity;
 
   /// 动态颜色混色比例（默认 0.15，范围 0.00~0.30 关于 0.15 对称）。
   /// 0.00 是物理下限（纯白），左侧无法再扩，故上沿收到 0.30 换取居中。
   static double get minDynamicColorMixRatioForCurrentPlatform => minDynamicColorMixRatio;
   static double get maxDynamicColorMixRatioForCurrentPlatform =>
-      Platform.isWindows ? 0.30 : maxDynamicColorMixRatio;
+      isPcDesktop ? 0.30 : maxDynamicColorMixRatio;
   static double get defaultDynamicColorMixRatioForCurrentPlatform =>
       defaultDynamicColorMixRatio;
 
@@ -511,15 +512,15 @@ class LyricPreferences extends ChangeNotifier {
   /// 下沿保留 0.2（再小等于关掉辉光的死档）；上沿由 2.0 收到 1.8。
   static double get minGlowIntensityForCurrentPlatform => minGlowIntensity;
   static double get maxGlowIntensityForCurrentPlatform =>
-      Platform.isWindows ? 1.8 : maxGlowIntensity;
+      isPcDesktop ? 1.8 : maxGlowIntensity;
   static double get defaultGlowIntensityForCurrentPlatform => defaultGlowIntensity;
 
   /// 辉光触发阈值系数（默认 1.2，范围 0.6~1.8 关于 1.2 对称）。
   /// 仅自适应判定模式显示；下沿放宽到 0.6（更易触发），上沿由 2.0 收到 1.8。
   static double get minGlowThresholdFactorForCurrentPlatform =>
-      Platform.isWindows ? 0.6 : minGlowThresholdFactor;
+      isPcDesktop ? 0.6 : minGlowThresholdFactor;
   static double get maxGlowThresholdFactorForCurrentPlatform =>
-      Platform.isWindows ? 1.8 : maxGlowThresholdFactor;
+      isPcDesktop ? 1.8 : maxGlowThresholdFactor;
   static double get defaultGlowThresholdFactorForCurrentPlatform =>
       defaultGlowThresholdFactor;
 
@@ -699,17 +700,17 @@ class LyricPreferences extends ChangeNotifier {
   /// 按设备类型的字号默认：手机 29px，Pad 40px。
   /// Windows AM 播放页默认 50px（见 [defaultFontSizeForCurrentPlatform]）。
   static double get _deviceDefaultFontSize =>
-      Platform.isWindows ? 50 : (_isPadDevice() ? 40 : 29);
+      isPcDesktop ? 50 : (_isPadDevice() ? 40 : 29);
 
   /// 按设备类型的字重默认：手机半粗(w600)，Pad 黑体(w900)。
   /// Windows AM 播放页默认特粗(w900)。
   static int get _deviceDefaultFontWeight =>
-      Platform.isWindows ? 900 : (_isPadDevice() ? 900 : 600);
+      isPcDesktop ? 900 : (_isPadDevice() ? 900 : 600);
 
   /// 按设备类型的行间距默认：手机 1.4x，Pad 0.9x。
   /// Windows AM 播放页默认 0.8x（见 [defaultLineSpacingForCurrentPlatform]）。
   static double get _deviceDefaultLineSpacing =>
-      Platform.isWindows ? 0.8 : (_isPadDevice() ? 0.9 : 1.4);
+      isPcDesktop ? 0.8 : (_isPadDevice() ? 0.9 : 1.4);
 
   /// 是否 Pad 设备（物理屏幕最短边 >= 600dp），与 DeviceProvider 判断一致。
   /// 用于首次使用 / 重置时按设备类型提供差异化歌词默认值。

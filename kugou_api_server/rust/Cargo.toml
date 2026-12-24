@@ -26,6 +26,8 @@ libc = "0.2"
 # rustls 装配完全同版本/同特性（ring + webpki-roots），保证信任源一致
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 webpki-roots = "0.26"
+# Linux 桌面：解析 SSL_CERT_FILE 附加信任根
+rustls-pemfile = "2"
 qrcode = { version = "0.14.0", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # log 为日志门面：Android 由 android_logger 输出到 logcat；桌面未接 logger 时宏为 no-op

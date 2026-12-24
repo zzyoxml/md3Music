@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/ink/long_press_ripple.dart';
+import '../../core/platform_capabilities.dart';
 
 /// LaunchPad 网格卡片：图标 + 名称。
 ///
@@ -92,7 +93,7 @@ class LaunchPadCard extends StatelessWidget {
     // 图标倍数按平台：Android 1.25x、Windows 2x，其余 1x（仅壁纸模式生效）。
     final iconFactor = Platform.isAndroid
         ? 1.25
-        : (Platform.isWindows ? 2.0 : 1.0);
+        : (isPcDesktop ? 2.0 : 1.0);
 
     return LayoutBuilder(
       builder: (context, constraints) {
