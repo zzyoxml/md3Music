@@ -45,12 +45,14 @@ bash linux/fix_bundle_runtime.sh
 - 系统托盘：`linux/runner/my_application.cc` 动态加载 `libayatana-appindicator3.so.1`，托盘菜单支持显示主窗口、播放/暂停、上一首、下一首、退出；托盘可用时关闭窗口改为隐藏到托盘。
 - 修复 Flutter embedder `delete-event` 处理器先于应用连接导致关闭即退出的问题：在 `fl_view` realize 之前连接 `main_window_delete_event`。
 - `linux/fix_bundle_runtime.sh`：将插件 RUNPATH 改为 `$ORIGIN`，并在 bundle 内创建 `libmpv.so.1 -> /usr/lib/libmpv.so.2` 兼容链接，兼容 CachyOS/Arch 的 libmpv 0.42。
+- 修复 Linux 播放崩溃：`libflutter_linux_gtk.so` 导出了无版本号的 `_Unwind_*` 符号，而系统 libmpv 使用的 LuaJIT 导入版本化的 `_Unwind_RaiseException@GCC_3.0`。原可执行文件的 `DT_NEEDED` 中 Flutter 排在系统 `libgcc_s.so.1` 之前，导致 LuaJIT 的异常展开错误绑定到 Flutter 私有实现，mpv 加载 Lua 脚本（`console.lua`）并抛错时触发 SIGSEGV。`linux/runner/CMakeLists.txt` 通过临时 `--no-as-needed` 提前链接 `libgcc_s`（`DT_NEEDED` 第 1 项，位于 Flutter 之前），使动态加载器优先解析到系统符号。
 
 ## 已验证范围（2026-12-24，x86_64）
 
 - 构建：`flutter build linux --release` 通过；`flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings` 退出码 0（仅 info 级提示）。
 - 真实桌面（CachyOS，KDE Plasma 6 Wayland + XWayland）：启动到主界面、登录态资料加载、发现页/搜索真实在线数据、本地扫描与播放（ALSA null 设备）、MPRIS2 属性/控制、AppIndicator 托盘注册、关闭到托盘、托盘退出均验证通过。
-- 边界：仅 x86_64；在线歌曲播放、歌词与 MV 的界面点击出帧未自动化验证；桌面歌词浮窗未实现；托盘“显示主窗口”菜单项未实际点击验证。
+- 在线播放与崩溃回归（CachyOS，mpv 0.42 / LuaJIT 2.1）：修复前通过 MPRIS `PlayPause` 恢复在线歌曲后约 6 秒内 SIGSEGV，崩溃线程为 mpv 的 `lua/console`；修复后 `LD_DEBUG=bindings` 确认 `libluajit-5.1.so.2` 的 `_Unwind_RaiseException [GCC_3.0]` 绑定到 `/usr/lib/libgcc_s.so.1`，在线歌曲持续播放约 27 秒并连续切歌两次均无新 coredump。
+- 边界：仅 x86_64；MV 出帧、界面内歌词出帧未自动化验证；桌面歌词浮窗未实现；托盘“显示主窗口”菜单项未实际点击验证。
 
 ## 已知限制
 
