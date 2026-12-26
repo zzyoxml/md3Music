@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 桌面图标背景层：左上→右下两段线性渐变。色标与
+     assets/images/app_icon_*.webp、drawable-nodpi/ic_launcher_*.webp
+     的预览图同源，改色请三处同步（或直接重跑脚本）。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:startColor="#222733"
+        android:endColor="#0B0E14"
+        android:angle="315" />
+</shape>
