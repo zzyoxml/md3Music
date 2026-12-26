@@ -15,11 +15,28 @@ const int kStaggerCompWindowSteps = 3;
 Spring createLineStaggerSpring() =>
     Spring(mass: 1.0, damping: 15.0, stiffness: 100.0, initialPosition: 0);
 
+/// 等待期开始：该行不再跟随滚动，但要把上一段没走完的路走完。
+///
+/// 连续快速切行时，下方的行往往还在路上；就地按住会让它们突然停住，等轮到
+/// 自己再起步（观感一顿一顿）。因此把上一段剩余的滚动距离 [remaining]
+/// （当前滚动位置 − 上一段目标）与滚动速度交给弹簧，等待期内弹簧照常推进，
+/// 抵消量以上一段目标为基准。本来就静止的行两者都为 0，保持不动。
+void holdStaggeredLine(Spring spring, double remaining, double scrollVel) {
+  spring.setPosition(
+    spring.position + remaining,
+    spring.velocity + scrollVel,
+  );
+  spring.setTarget(0);
+}
+
 /// 等待期结束：从当前抵消量接着弹回 0。
 ///
-/// 等待期内该行在屏幕上静止，注入 `-滚动速度` 才能让屏幕速度从 0 连续过渡。
+/// 等待期内该行不随滚动移动，注入 `-滚动速度` 才能让屏幕速度连续过渡。
 void releaseStaggeredLine(Spring spring, double holdOffset, double scrollVel) {
-  spring.setPosition(spring.position + holdOffset, -scrollVel);
+  spring.setPosition(
+    spring.position + holdOffset,
+    spring.velocity - scrollVel,
+  );
   spring.setTarget(0);
 }
 

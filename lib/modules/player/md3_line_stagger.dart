@@ -11,12 +11,19 @@ import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 ///
 /// 位移 = 弹簧残留 + 等待期内的滚动抵消量（该行停在切行前的位置）。
 class Md3LineStagger extends ChangeNotifier {
-  Md3LineStagger(TickerProvider vsync, {required this.scrollOffset}) {
+  Md3LineStagger(
+    TickerProvider vsync, {
+    required this.scrollOffset,
+    required this.scrollTarget,
+  }) {
     _ticker = vsync.createTicker(_onTick);
   }
 
   /// 列表当前滚动位置。
   final double Function() scrollOffset;
+
+  /// 自动滚动正要到达的位置；没有在自动滚动时为 null。
+  final double? Function() scrollTarget;
 
   late final Ticker _ticker;
   final Map<int, Spring> _springs = <int, Spring>{};
@@ -26,7 +33,10 @@ class Md3LineStagger extends ChangeNotifier {
   double _scale = 1;
   double _holdScroll = 0;
   double _lastScroll = 0;
-  Duration _lastElapsed = Duration.zero;
+  double _velocity = 0;
+
+  /// 上一次推进所在帧的时间戳。
+  Duration _lastStamp = Duration.zero;
 
   /// 每次开始 / 归位 / 销毁递增，作废尚未执行的启动。
   int _generation = 0;
@@ -45,7 +55,8 @@ class Md3LineStagger extends ChangeNotifier {
     required double Function(int line) layoutShift,
   }) {
     final bool fromCurrent = LyricPreferences.instance.staggerFromCurrentLine;
-    release();
+    if (!_ticker.isActive) _velocity = 0;
+    _releaseHeld(-_velocity);
     _anchorLine = anchor;
     _startLine = fromCurrent
         ? math.max(0, anchor - 1)
@@ -58,22 +69,29 @@ class Md3LineStagger extends ChangeNotifier {
             rawNeed,
             math.min(rawNeed, kStaggerCompWindowSteps * step),
           );
-    _holdScroll = _lastScroll = scrollOffset();
+    final double scroll = scrollOffset();
+    // 抵消基准是上一段滚动的终点：还没走完的部分由各行弹簧接着走完
+    _holdScroll = scrollTarget() ?? scroll;
+    _lastScroll = scroll;
     _springs.removeWhere((line, spring) => spring.isSettled || line >= end);
     final LineStaggerCursor cursor = _cursor();
     for (int i = _startLine; i < end; i++) {
       final double shift = layoutShift(i);
       if (shift != 0) {
         final Spring spring = _springOf(i);
-        spring.setPosition(spring.position + shift, 0);
+        spring.setPosition(spring.position + shift, spring.velocity);
         spring.setTarget(0);
       }
       cursor.enter(i);
       // 不用等的行直接随列表滚动，按住一帧再放会凭空弹一下
-      if (cursor.delayOf(i) > 0.01) _held.add(i);
+      if (cursor.delayOf(i) > 0.01) {
+        holdStaggeredLine(_springOf(i), _holdScroll - scroll, -_velocity);
+        _held.add(i);
+      }
       cursor.leave(i);
     }
-    _lastElapsed = Duration.zero;
+    // 重启计时不能丢掉一帧，否则还在移动的行会停顿一下
+    _lastStamp = SchedulerBinding.instance.currentFrameTimeStamp;
     if (_ticker.isActive) _ticker.stop();
     // 必须排在列表滚动动画之后启动：每帧先滚动、再推进位移，松开的那一帧
     // 才不会少算一帧滚动量（表现为顿一下）。滚动动画在本帧末启动。
@@ -84,11 +102,13 @@ class Md3LineStagger extends ChangeNotifier {
   }
 
   /// 松开所有等待中的行，从当前位置平顺归位（用户按住列表、跳转时）。
-  void release() {
+  void release() => _releaseHeld(0);
+
+  void _releaseHeld(double scrollVel) {
     if (_held.isEmpty) return;
     final double hold = scrollOffset() - _holdScroll;
     for (final int line in _held) {
-      releaseStaggeredLine(_springOf(line), hold, 0);
+      releaseStaggeredLine(_springOf(line), hold, scrollVel);
     }
     _held.clear();
   }
@@ -114,16 +134,17 @@ class Md3LineStagger extends ChangeNotifier {
       _springs.putIfAbsent(line, createLineStaggerSpring);
 
   void _onTick(Duration elapsed) {
-    final double dt = (elapsed - _lastElapsed).inMicroseconds / 1e6;
-    _lastElapsed = elapsed;
+    final Duration stamp = SchedulerBinding.instance.currentFrameTimeStamp;
+    final double dt = (stamp - _lastStamp).inMicroseconds / 1e6;
+    _lastStamp = stamp;
     final double scroll = scrollOffset();
-    final double velocity = dt <= 0
+    _velocity = dt <= 0
         ? 0
         : ((scroll - _lastScroll) / dt).clamp(-4000.0, 4000.0);
     _lastScroll = scroll;
 
-    for (final MapEntry<int, Spring> e in _springs.entries) {
-      if (!_held.contains(e.key)) e.value.tick(dt);
+    for (final Spring spring in _springs.values) {
+      spring.tick(dt);
     }
     if (_held.isNotEmpty && dt > 0) {
       final double elapsedMs = elapsed.inMicroseconds / 1000;
@@ -132,7 +153,7 @@ class Md3LineStagger extends ChangeNotifier {
       for (int i = _startLine; i <= last; i++) {
         cursor.enter(i);
         if (_held.contains(i) && elapsedMs >= cursor.delayOf(i)) {
-          releaseStaggeredLine(_springOf(i), scroll - _holdScroll, -velocity);
+          releaseStaggeredLine(_springOf(i), scroll - _holdScroll, -_velocity);
           _held.remove(i);
         }
         cursor.leave(i);

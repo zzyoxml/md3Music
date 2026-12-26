@@ -1317,6 +1317,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 切换帧两者相等 → 偏移为 0，结构上不存在瞬时位移（这是消除瞬移的关键）。
   double _cascadePosY = 0;
 
+  /// 上一帧的滚动速度（px/s，向上为负），供按住 / 放开错峰行时保持速度连续。
+  double _lastScrollVel = 0;
+
   /// 上一帧的 posY，仅用于检测单帧不连续跳变（seek / 拖动）。
   /// null 表示首帧尚未取样，不参与判定。
   double? _lastFramePosY;
@@ -3299,9 +3302,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// - [preStarted] = false：切行帧调用，[leadMs] 忽略，锚行延迟钉在
   ///   `K×步长` 预算内。
   ///
-  /// 接管旧轮次时只对「仍按住」的行结算抵消量（视觉位置不变）。预启动接管
-  /// 不重按正在回弹途中的行（冻结在半空会「一阵一顿」）；回落路径在切行帧
-  /// 建立，所有行都按新时间线重新按住（与历史行为一致）。
+  /// 接管旧轮次时先结算「仍按住」的行（视觉位置与速度不变），再把所有行按
+  /// 新时间线重新按住；途中的行在等待期内继续走完上一段。
   void _startCascadeRound({
     required int anchorLine,
     required bool preStarted,
@@ -3321,17 +3323,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final double scale = staggerScale(rawNeed, desired);
     // 抵消基准：新时间线从当前 posY 起算，先按旧基准结算等待行残留，
     // 保证接管瞬间有效偏移连续（不产生瞬时位移）。
-    final double pendingHold = _cascadePosY - _scrollController.posY;
-    if (pendingHold.abs() > 0.01) {
-      for (final k in _delayStartTimes.keys) {
-        if ((_delayStartTimes[k] ?? -1) >= 0) {
-          final s = _perLineSpringFor(k);
-          s.setPosition(s.position + pendingHold, 0);
-          s.setTarget(0);
-        }
+    final double pendingHold = _cascadePosY - _shownPosY;
+    for (final k in _delayStartTimes.keys) {
+      if ((_delayStartTimes[k] ?? -1) >= 0) {
+        releaseStaggeredLine(_perLineSpringFor(k), pendingHold, _lastScrollVel);
       }
     }
-    _cascadePosY = _scrollController.posY;
+    _cascadePosY = _previousScrollTarget;
     final double now = _frameClockMs;
     final int end = math.min(_cleanedLines.length, anchorLine + _overscan);
     for (int i = start; i < end; i++) {
@@ -3340,9 +3338,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 跟着预滚上移——行距被压扁/重叠，且每轮被跳过的行不同，观感即
       // 「上拉起始位置异常、每次不一致」（真机日志实证：start 行自身
       // held=false 而相邻行 held=true）。
-      // 冻结正在回弹的行不会产生跳变：按住前后有效偏移都等于该行当前的
-      // 屏幕位置，释放时再从这里继续弹回；速度归零只表现为随大部队一起
-      // 停在原处等待，与其它等待行一致。
+      // 还在路上的行按住后照原速走完上一段，不会突然停住
+      // （见 [holdStaggeredLine]）。
+      _holdLine(i);
       _delayStartTimes[i] = now;
     }
     _delayStartTimes.removeWhere((k, _) => k < start);
@@ -3360,25 +3358,41 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 用于 seek / 用户拖动 / 快连切 / 开关切回开启：这些场景的时间线已不可信，
   /// 必须显式释放，避免「永不释放」的残留。
   ///
-  /// [posY] 为结算抵消量所用的滚动位置，默认当前值；用户刚按住拖动时传上一帧
-  /// 的位置，本帧的手指位移才不会被算进残留偏移。
-  void _endCascadeRound({required bool releaseHeld, double? posY}) {
+  /// 抵消量按上一帧的滚动位置结算，本帧的手指位移 / 跳变不会被算进残留偏移。
+  /// [keepVelocity] 为 false：滚动已被手指或跳转接管，不再补偿滚动速度。
+  void _endCascadeRound({
+    required bool releaseHeld,
+    bool keepVelocity = true,
+  }) {
+    final double scrollVel = keepVelocity ? _lastScrollVel : 0;
     if (_cascadeRound == null && _delayStartTimes.isEmpty) return;
     frameWorkCounters?.countCascadeRelease();
     if (releaseHeld) {
-      final double holdOffset =
-          _cascadePosY - (posY ?? _scrollController.posY);
+      final double holdOffset = _cascadePosY - _shownPosY;
       for (final k in _delayStartTimes.keys) {
         if ((_delayStartTimes[k] ?? -1) >= 0) {
-          final s = _perLineSpringFor(k);
-          s.setPosition(s.position + holdOffset, 0);
-          s.setTarget(0);
+          releaseStaggeredLine(_perLineSpringFor(k), holdOffset, scrollVel);
           _delayStartTimes[k] = -1;
         }
       }
     }
     _cascadeRound = null;
   }
+
+  /// 上一段滚动的终点（本帧可能已换成新目标，故取上一帧记录的值）。
+  double get _previousScrollTarget =>
+      _lastFrameTargetY ?? _scrollController.posY;
+
+  /// 屏幕上已显示的滚动位置（上一帧）。登记发生在本帧滚动之后时，按它结算
+  /// 才不会让所有行先跟着走一帧再停住。
+  double get _shownPosY => _lastFramePosY ?? _scrollController.posY;
+
+  /// 开始等待：抵消基准必须已设为 [_previousScrollTarget]。
+  void _holdLine(int i) => holdStaggeredLine(
+    _perLineSpringFor(i),
+    _shownPosY - _cascadePosY,
+    _lastScrollVel,
+  );
 
   /// 所有行立即回到各自位置，作废等待中的错峰（轮次一并作废）。
   void _resetLineStagger() {
@@ -3387,6 +3401,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       s.setPosition(0, 0);
     }
     _cascadePosY = _scrollController.posY;
+    _lastScrollVel = 0;
     _cascadeRound = null;
   }
 
@@ -4138,7 +4153,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _scrollController.isUserScrolling ||
         _scrollController.isWaitingForAutoReturn;
     if (scrollHeldByUser) {
-      _endCascadeRound(releaseHeld: true, posY: _lastFramePosY);
+      _endCascadeRound(releaseHeld: true, keepVelocity: false);
     }
     if (initialPlacement) {
       _resetLineStagger();
@@ -4186,8 +4201,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // 「错峰从当前行上方开始」开启：旧轮次口径不适用，先结算释放，
         // 再沿用历史登记（起点 = 当前行上一行领头）。
         _endCascadeRound(releaseHeld: true);
-        // 抵消基准对齐切换帧：开启模式的登记不带压缩，基准必须为当前 posY。
-        _cascadePosY = _scrollController.posY;
+        // 抵消基准 = 上一段滚动的终点，途中的行由弹簧接着走完。
+        _cascadePosY = _previousScrollTarget;
         _cascadeTopLine = _computeCascadeTopLine();
         final double now = _frameClockMs;
         final int startI = _cascadeTopLine;
@@ -4197,7 +4212,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         );
         final int staggerStartLine = math.max(0, _currentLineIndex - 1);
         for (int i = startI; i < endI; i++) {
-          _delayStartTimes[i] = i < staggerStartLine ? -1 : now;
+          if (i < staggerStartLine) {
+            _delayStartTimes[i] = -1;
+          } else {
+            _holdLine(i);
+            _delayStartTimes[i] = now;
+          }
         }
         _delayStartTimes.removeWhere((k, _) => k < startI);
       } else if (_cascadeRound?.anchorLine == _currentLineIndex) {
@@ -4293,28 +4313,25 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         final bool held = start != null && start >= 0;
         if (held) {
           anyHeldInWindow = true;
+          // 等待期内继续走完上一段；静止的行弹簧已收敛，推进无效果。
+          _perLineSprings[i]?.tick(dt);
           // 惰性求值：延迟只有等待期行会消费，不为已释放行白算。
           if ((nowMs - start) >= cursor.delayOf(i)) {
             // 延迟到期 → 释放：弹簧起点 = 残留值 + 当前抵消量，目标 0。
             // 从抵消量接着弹回，而不是从 0 重新跳过去，保证整条曲线连续。
             // 初速注入 -滚动速度：等待期行屏幕速度恒 0，释放瞬间若从静止
             // 起飞会「速度突变」，这样做屏幕速度连续（见 scrollVel 注释）。
-            // 本帧才登记、延迟为 0 的行没有真正停过，补初速等于凭空推它
-            // 一把（上一行向下弹）：直接放行，弹簧保持原状。
-            if (start < nowMs) {
-              releaseStaggeredLine(
-                _perLineSpringFor(i),
-                holdOffset,
-                scrollVel,
-              );
-            } else {
-              _perLineSprings[i]?.tick(dt);
-            }
+            // 本帧才登记、延迟为 0 的行没有真正停过：用登记时的同一位置与
+            // 速度抵消，弹簧恢复原状，否则等于凭空推它一把（上一行向下弹）。
+            releaseStaggeredLine(
+              _perLineSpringFor(i),
+              start < nowMs ? holdOffset : _cascadePosY - _shownPosY,
+              start < nowMs ? scrollVel : _lastScrollVel,
+            );
             _delayStartTimes[i] = -1;
           }
         } else {
           // 已释放（或从未参与级联）：正常推进弹簧直到收敛。
-          // 等待期内刻意不 tick —— 弹簧冻结在残留基数上，作为释放时的起点。
           _perLineSprings[i]?.tick(dt);
         }
         if (i < _reusedPerLineOffsets.length &&
@@ -4361,14 +4378,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final bool posJumped =
         prevPosY != null && (posYNow - prevPosY).abs() > linePitch * 2;
     if (targetJumped || posJumped) {
+      // 按上一帧位置结算：本帧的跳变随滚动直接到位，不算进残留偏移
+      _endCascadeRound(releaseHeld: true, keepVelocity: false);
       _cascadePosY = posYNow;
-      _endCascadeRound(releaseHeld: true);
     }
     // 用户拖动 / 等待回弹期间不做抵消：手动滚动没有"切换前位置"可言，
     // 抵消会让手指下的歌词出现橡皮筋拖尾。
     if (userBusy) {
       _cascadePosY = posYNow;
     }
+    _lastScrollVel = scrollVel;
     _lastFramePosY = posYNow;
     _lastFrameTargetY = targetYNow;
 

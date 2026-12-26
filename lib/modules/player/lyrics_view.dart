@@ -107,7 +107,12 @@ class LyricsViewState extends State<LyricsView>
     this,
     scrollOffset: () =>
         _scrollController.hasClients ? _scrollController.offset : 0,
+    scrollTarget: () => _autoScrollTarget,
   );
+
+  /// 切行滚动正要到达的位置；滚动结束或被用户打断后为 null。
+  double? _autoScrollTarget;
+  int _autoScrollToken = 0;
 
   /// 切行前的行位置；非空表示下一次排版后开始错峰。
   List<double>? _topsBeforeSwitch;
@@ -963,13 +968,20 @@ class LyricsViewState extends State<LyricsView>
 
     if (jump) {
       _stagger.reset();
+      _autoScrollTarget = null;
       _scrollController.jumpTo(clampedOffset);
     } else {
-      _scrollController.animateTo(
-        clampedOffset,
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-      );
+      _autoScrollTarget = clampedOffset;
+      final int token = ++_autoScrollToken;
+      _scrollController
+          .animateTo(
+            clampedOffset,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          )
+          .whenComplete(() {
+            if (token == _autoScrollToken) _autoScrollTarget = null;
+          });
     }
     // 首次定位已完成，后续行进中的行切换保持 300ms 平滑滚动
     _initialJumpDone = true;
