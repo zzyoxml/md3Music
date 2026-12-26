@@ -1,5 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kupod_musicdisk/core/layout/adaptive_navigator.dart';
 import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
+import 'package:kupod_musicdisk/core/layout/ui_density.dart';
+import 'package:kupod_musicdisk/core/widgets/safe_insets_guard.dart';
 import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/theme_provider.dart';
 import 'package:kupod_musicdisk/modules/settings/settings_two_pane.dart';
@@ -12,15 +15,23 @@ void main() {
   const double statusBar = 32;
   final bodyKey = GlobalKey();
 
-  Widget wrap(Widget home) => MultiProvider(
+  Widget wrap(Widget home, {double scale = 1}) => MultiProvider(
     providers: [
       ChangeNotifierProvider<DeviceProvider>(create: (_) => DeviceProvider()),
       ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
     ],
-    child: MaterialApp(home: home),
+    // 与 app.dart 的 MaterialApp.builder 同一套外层。
+    child: MaterialApp(
+      builder: (_, child) => DisplayScaleScope(
+        scale: scale,
+        child: SafeInsetsGuard(child: child!),
+      ),
+      home: home,
+    ),
   );
 
-  Widget shell() => wrap(
+  Widget shell({Widget? body, double scale = 1}) => wrap(
+    scale: scale,
     ResponsiveScaffold(
       destinations: const [
         NavigationDestination(icon: Icon(Icons.explore), label: '发现'),
@@ -41,7 +52,7 @@ void main() {
       ],
       selectedIndex: 0,
       onDestinationSelected: (_) {},
-      body: SizedBox.expand(key: bodyKey),
+      body: body ?? SizedBox.expand(key: bodyKey),
     ),
   );
 
@@ -99,4 +110,38 @@ void main() {
     expect(tester.getRect(find.byType(VerticalDivider)).top, statusBar);
     expect(tester.getRect(find.byKey(bodyKey)).top, 0);
   });
+
+  // 用户平板截图的实际形态：约 1407×880dp、状态栏 35dp，侧栏 + 双栏同屏，
+  // 外层带上 App 真实的显示缩放与安全区守卫。
+  for (final scale in const [0.9, 1.0]) {
+    testWidgets('整机形态（显示大小 $scale）：侧栏线与双栏线都避开状态栏', (tester) async {
+      useView(tester, const Size(1407, 880));
+      final twoPane = kWindowsTwoPaneEnabled.value;
+      kWindowsTwoPaneEnabled.value = true;
+      addTearDown(() => kWindowsTwoPaneEnabled.value = twoPane);
+      await tester.pumpWidget(
+        shell(
+          scale: scale,
+          body: DesktopTwoPane(
+            responsive: true,
+            master: SizedBox.expand(key: bodyKey),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      final splitterLine = find.descendant(
+        of: find.byType(ResizableSplitter),
+        matching: find.byType(ColoredBox),
+      );
+      expect(
+        tester.getRect(find.byType(VerticalDivider)).top,
+        moreOrLessEquals(statusBar, epsilon: 0.01),
+      );
+      expect(
+        tester.getRect(splitterLine).top,
+        moreOrLessEquals(statusBar, epsilon: 0.01),
+      );
+      expect(tester.getRect(find.byKey(bodyKey)).top, 0);
+    });
+  }
 }
