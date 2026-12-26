@@ -256,9 +256,16 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
               const Divider(height: 24),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('切行错峰（下方行滞后跟随）',
+                child: Text('歌词异步移动（下方行滞后跟随）',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
+              ),
+              AppSwitchTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                title: const Text('歌词异步移动'),
+                subtitle: const Text('换行时各行依次跟上；关闭后整体同步移动，以下参数不生效'),
+                value: prefs.lineStagger,
+                onChanged: (v) => prefs.setLineStagger(v),
               ),
               _buildSliderTile<double>(
                 prefs: prefs,
@@ -624,6 +631,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
         LyricPreferences.defaultCascadeBaseStepMsForCurrentPlatform);
     await prefs.setCascadeDecayX(
         LyricPreferences.defaultCascadeDecayXForCurrentPlatform);
+    await prefs.setLineStagger(LyricPreferences.defaultLineStagger);
     await prefs
         .setStaggerFromCurrentLine(LyricPreferences.defaultStaggerFromCurrentLine);
     await prefs.setBlurIntensity(

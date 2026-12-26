@@ -279,6 +279,7 @@ class _SettingsPageState extends State<SettingsPage>
   LyricPosition _lyricPosition = LyricPosition.left;
   LyricPosition _md3LyricPosition = Md3LyricPreferences.defaultPosition;
   bool _lyricEcoMode = false;
+  bool _lyricLineStagger = LyricPreferences.defaultLineStagger;
   bool _lyricDynamicColor = false;
   // 当前行以上的行是否跟随已播颜色（独立开关，默认关闭）
   bool _lyricAboveLinesPlayedColor = false;
@@ -1171,6 +1172,7 @@ class _SettingsPageState extends State<SettingsPage>
       _lyricPosition = LyricPreferences.instance.lyricPosition;
       _md3LyricPosition = Md3LyricPreferences.instance.position;
       _lyricEcoMode = LyricPreferences.instance.ecoMode;
+      _lyricLineStagger = LyricPreferences.instance.lineStagger;
       _lyricDynamicColor = LyricPreferences.instance.useDynamicLyricColor;
       _lyricAboveLinesPlayedColor =
           LyricPreferences.instance.useAboveLinesPlayedColor;
@@ -5963,6 +5965,17 @@ class _SettingsPageState extends State<SettingsPage>
           onChanged: (v) {
             setState(() => _lyricAutoSpace = v);
             LyricPreferences.instance.setAutoSpace(v);
+          },
+        ),
+        // 切行时各行先后跟上（AM 与 M3E 共用）；步长等参数在「歌词动画」页调节。
+        // search: 异步 异步移动 错峰 切行 滞后 跟随 滚动 级联
+        AppSwitchTile(
+          title: const Text('歌词异步移动'),
+          subtitle: const Text('换行时各行依次跟上；关闭后整体同步移动'),
+          value: _lyricLineStagger,
+          onChanged: (v) {
+            setState(() => _lyricLineStagger = v);
+            LyricPreferences.instance.setLineStagger(v);
           },
         ),
         // 歌词省电模式：逐字歌词锁定 60fps；AM 上下滑动歌词时临时解锁

@@ -519,6 +519,9 @@ class LyricPreferences extends ChangeNotifier {
   ///   预测失效（快歌/seek/暂停）时回落为固定窗口压缩（滞后恒 3×步长）。
   static const bool defaultStaggerFromCurrentLine = true;
 
+  /// 「歌词异步移动」默认开启（= 引入开关前 AM 的行为）。
+  static const bool defaultLineStagger = true;
+
   /// 已播 / 未播歌词透明度：alpha 物理上限为 1.0，各平台同值，
   /// 不套用「默认值居中」约定（见 docs/lyric-animation-params.md 物理边界优先）。
   static double get minPlayedOpacityForCurrentPlatform => minPlayedOpacity;
@@ -772,6 +775,7 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyCascadeDecayX = 'lyric_cascade_decay_x';
   static const String _keyPreStartBiasMs = 'lyric_prestart_bias_ms';
   static const String _keyLiftHeightPx = 'lyric_lift_height_px';
+  static const String _keyLineStagger = 'lyric_line_stagger';
   static const String _keyStaggerFromCurrentLine =
       'lyric_stagger_from_current';
   static const String _keyFillMode = 'lyric_fill_mode';
@@ -861,6 +865,7 @@ class LyricPreferences extends ChangeNotifier {
   double _liftHeightPx = defaultLiftHeightPxForCurrentPlatform;
   // 级联错峰起点：true = 从当前行开始（默认），false = 从视口顶部开始（历史行为）
   bool _staggerFromCurrentLine = defaultStaggerFromCurrentLine;
+  bool _lineStagger = defaultLineStagger;
   // 字内渐变模型：默认 sweep（myune 扫光移植），classic 为本仓原有观感
   LyricFillMode _fillMode = LyricFillMode.sweep;
   /// 「渐变赋色」过曝轨迹使用的取色混白比例（0~1）。
@@ -1099,6 +1104,9 @@ class LyricPreferences extends ChangeNotifier {
   /// 当前行中"已唱过"的字（word 索引小于当前演唱字）稳定停留在这个上浮量上，
   /// 未唱字保持 0；渲染侧使用的 Y 偏移为其负值。
   double get liftHeightPx => _liftHeightPx;
+
+  /// 切行时各行是否先后错开移动（AM 与 MD3 共用）；false = 整体同步移动。
+  bool get lineStagger => _lineStagger;
 
   /// 级联错峰是否从当前行开始（默认 true）。
   bool get staggerFromCurrentLine => _staggerFromCurrentLine;
@@ -1347,6 +1355,7 @@ class LyricPreferences extends ChangeNotifier {
                 defaultLiftHeightPxForCurrentPlatform)
             .clamp(minLiftHeightPxForCurrentPlatform,
                 maxLiftHeightPxForCurrentPlatform);
+    _lineStagger = prefs.getBool(_keyLineStagger) ?? defaultLineStagger;
     _staggerFromCurrentLine =
         prefs.getBool(_keyStaggerFromCurrentLine) ??
             defaultStaggerFromCurrentLine;
@@ -1847,6 +1856,15 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyAuxUnplayedOpacity, _auxUnplayedOpacity);
+  }
+
+  /// 设置「歌词异步移动」并持久化。
+  Future<void> setLineStagger(bool enabled) async {
+    if (_lineStagger == enabled) return;
+    _lineStagger = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLineStagger, enabled);
   }
 
   /// 设置级联错峰起点（从当前行开始）并持久化。
@@ -2361,6 +2379,7 @@ class LyricPreferences extends ChangeNotifier {
     _preStartBiasMs = defaultPreStartBiasMs;
     _liftHeightPx = defaultLiftHeightPxForCurrentPlatform;
     _staggerFromCurrentLine = defaultStaggerFromCurrentLine;
+    _lineStagger = defaultLineStagger;
     _fillMode = LyricFillMode.sweep;
     _fillStyle = LyricFillStyle.lineUniform;
     _gradientFillRatio = defaultGradientFillRatio;
@@ -2414,6 +2433,7 @@ class LyricPreferences extends ChangeNotifier {
     await prefs.remove(_keyPreStartBiasMs);
     await prefs.remove(_keyLiftHeightPx);
     await prefs.remove(_keyStaggerFromCurrentLine);
+    await prefs.remove(_keyLineStagger);
     await prefs.remove(_keyFillMode);
     await prefs.remove(_keyFillStyle);
     await prefs.remove(_keyGradientFillRatio);

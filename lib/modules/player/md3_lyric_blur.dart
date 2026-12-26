@@ -83,16 +83,40 @@ class Md3LyricBlurState extends State<Md3LyricBlur>
   @override
   Widget build(BuildContext context) {
     // 四周留白，避免模糊边缘被快照裁掉；负边距抵消，不影响行内布局
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double ratio = MediaQuery.devicePixelRatioOf(context);
+        final Size size = constraints.biggest;
+        // 快照的宽高是整数像素：尺寸不取整就会被轻微拉伸，实时画面换成快照的
+        // 那一帧文字会晃一下。多出的不足一像素补在右下，不影响行内布局。
+        final Size padded = Size(
+          ((size.width + _bleed * 2) * ratio).ceil() / ratio,
+          ((size.height + _bleed * 2) * ratio).ceil() / ratio,
+        );
+        return _buildLayer(
+          padded,
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              _bleed,
+              _bleed,
+              padded.width - size.width - _bleed,
+              padded.height - size.height - _bleed,
+            ),
+            child: widget.child,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildLayer(Size size, Widget child) {
     return AnimatedBuilder(
       animation: _animation,
-      child: Padding(
-        padding: const EdgeInsets.all(_bleed),
-        child: widget.child,
-      ),
+      child: child,
       builder: (context, child) {
         final double sigma = _sigma;
         return CustomSingleChildLayout(
-          delegate: const _BleedDelegate(_bleed),
+          delegate: _BleedDelegate(_bleed, size),
           child: SnapshotWidget(
             controller: _snapshot,
             mode: SnapshotMode.permissive,
@@ -116,23 +140,22 @@ class Md3LyricBlurState extends State<Md3LyricBlur>
 }
 
 class _BleedDelegate extends SingleChildLayoutDelegate {
-  const _BleedDelegate(this.bleed);
+  const _BleedDelegate(this.bleed, this.size);
 
   final double bleed;
 
+  /// 含留白的总尺寸。
+  final Size size;
+
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
-      BoxConstraints.tight(
-        Size(
-          constraints.maxWidth + bleed * 2,
-          constraints.maxHeight + bleed * 2,
-        ),
-      );
+      BoxConstraints.tight(size);
 
   @override
   Offset getPositionForChild(Size size, Size childSize) =>
       Offset(-bleed, -bleed);
 
   @override
-  bool shouldRelayout(_BleedDelegate oldDelegate) => oldDelegate.bleed != bleed;
+  bool shouldRelayout(_BleedDelegate oldDelegate) =>
+      oldDelegate.bleed != bleed || oldDelegate.size != size;
 }

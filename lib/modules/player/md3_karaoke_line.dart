@@ -83,17 +83,24 @@ class KaraokeColors {
   int get hashCode => Object.hash(sung, unsung, accent, glow);
 }
 
-/// 两次权威位置（约 200ms 一次）之间的平滑播放时钟，规则与 AppleLyricsView 一致：
-/// 大跳变直接吸附，向前平滑追赶，200ms 内的小幅回退忽略。
+/// 两次权威位置（约 200ms 一次）之间的平滑播放时钟。
+///
+/// 大跳变直接吸附；其余误差摊到后续每一帧里按比例收敛，时钟只会略快或略慢，
+/// 不会停顿或倒退——停一帧、追一帧在缓慢的辉光上看起来就是抖动。
 class KaraokeClock {
   KaraokeClock(int positionMs) : _ms = positionMs.toDouble(), _last = positionMs;
 
   static const int _seekJumpMs = 500;
-  static const double _toleranceMs = 200;
-  static const double _correctionRate = 20;
+
+  /// 权威位置停更（缓冲等）时最多外推这么久。
+  static const double _maxExtrapolationMs = 400;
+
+  /// 误差收敛速率（1/秒）。
+  static const double _correctionRate = 3;
 
   double _ms;
   int _last;
+  double _sinceLastMs = 0;
 
   double get ms => _ms;
 
@@ -103,21 +110,27 @@ class KaraokeClock {
         _ms = authorityMs.toDouble();
       }
       _last = authorityMs;
+      _sinceLastMs = 0;
       return;
     }
-    _ms += dtSeconds * 1000;
+    final double step = dtSeconds * 1000;
     if (authorityMs != _last) {
-      final int jump = (authorityMs - _last).abs();
+      final bool jumped = (authorityMs - _last).abs() > _seekJumpMs;
       _last = authorityMs;
-      if (jump > _seekJumpMs) {
+      _sinceLastMs = 0;
+      if (jumped) {
         _ms = authorityMs.toDouble();
-      } else if (authorityMs >= _ms || _ms - authorityMs > _toleranceMs) {
-        _ms += (authorityMs - _ms) * (1 - math.exp(-_correctionRate * dtSeconds));
+        return;
       }
-    } else if (_ms - _last > _toleranceMs) {
-      // 权威位置停更（缓冲等）时不无限外推
-      _ms = _last + _toleranceMs;
+    } else {
+      _sinceLastMs = math.min(_sinceLastMs + step, _maxExtrapolationMs);
+      if (_sinceLastMs >= _maxExtrapolationMs) return;
     }
+    final double error = authorityMs + _sinceLastMs - (_ms + step);
+    final double correction =
+        error * (1 - math.exp(-_correctionRate * dtSeconds));
+    // 速度限制在 0.5~1.5 倍之间，保证始终向前
+    _ms += step + correction.clamp(-step * 0.5, step * 0.5);
   }
 }
 
@@ -328,6 +341,15 @@ class _CharBox {
   final Rect rect;
 }
 
+/// 单字图：[box] 为字符盒在图内的位置（逻辑像素），[ratio] 为烘焙像素密度。
+class _CharSprite {
+  _CharSprite(this.image, this.box, this.ratio);
+
+  final ui.Image image;
+  final Rect box;
+  final double ratio;
+}
+
 /// 一个视觉行：字符盒 + 用于推进光前沿的时间节点。
 class _Row {
   final List<_CharBox> boxes = <_CharBox>[];
@@ -383,6 +405,7 @@ class RenderKaraokeLine extends RenderProxyBox {
         !identical(old.words, value.words) ||
         old.glowThresholdMs != value.glowThresholdMs ||
         (old.colors.glow == null) != (value.colors.glow == null) ||
+        old.fontSize != value.fontSize ||
         old.devicePixelRatio != value.devicePixelRatio) {
       _invalidate();
     }
@@ -393,13 +416,23 @@ class RenderKaraokeLine extends RenderProxyBox {
   List<_Row>? _rows;
   List<int> _charCounts = const <int>[];
   Set<int> _emphasized = const <int>{};
-  final Map<int, ({ui.Image image, Offset origin})> _glowSprites = {};
+
+  /// 强调字的字形图与光晕图（按字符起点索引）。
+  ///
+  /// 按 [KaraokePaint.fontSize] 烘焙、绘制时缩放到实际字符盒，因此切行时的
+  /// 字号动画（每帧重排版）不需要重新烘焙。
+  final Map<int, _CharSprite> _glyphSprites = {};
+  final Map<int, _CharSprite> _glowSprites = {};
 
   void _invalidate() {
     _rows = null;
-    for (final sprite in _glowSprites.values) {
+    for (final sprite in <_CharSprite>[
+      ..._glyphSprites.values,
+      ..._glowSprites.values,
+    ]) {
       sprite.image.dispose();
     }
+    _glyphSprites.clear();
     _glowSprites.clear();
   }
 
@@ -409,7 +442,7 @@ class RenderKaraokeLine extends RenderProxyBox {
   @override
   void performLayout() {
     super.performLayout();
-    _invalidate();
+    _rows = null;
   }
 
   @override
@@ -541,18 +574,26 @@ class RenderKaraokeLine extends RenderProxyBox {
       context.paintChild(child!, offset);
       context.canvas.restore();
       for (final (box, state) in lifted) {
-        context.canvas.save();
-        _applyLift(context.canvas, box.rect.shift(offset), state);
-        context.canvas.clipRect(box.rect.shift(offset));
-        context.paintChild(child!, offset);
-        context.canvas.restore();
+        _paintSprite(
+          context.canvas,
+          offset,
+          box,
+          state,
+          _glyphSprites[box.char.start] ??= _bake(paragraph, box, glow: false),
+          _spritePaint,
+        );
       }
     }
     context.canvas.restore();
     context.canvas.restore();
   }
 
-  /// 此刻需要单独变换的强调字符。
+  final Paint _spritePaint = Paint()..filterQuality = FilterQuality.medium;
+
+  /// 需要单独绘制的强调字符。
+  ///
+  /// 整行期间都走字形图，包括还没唱到、已经唱完的时候：字形引擎会把文字贴齐
+  /// 像素，若只在上浮时换成图片，开始与结束各会跳一下。
   List<(_CharBox, EmphasizeState)> _liftedChars(List<_Row> rows, double time) {
     if (_emphasized.isEmpty) return const [];
     final List<(_CharBox, EmphasizeState)> out = [];
@@ -560,15 +601,17 @@ class RenderKaraokeLine extends RenderProxyBox {
       for (final _CharBox box in row.boxes) {
         final int w = box.char.wordIndex;
         if (!_emphasized.contains(w)) continue;
-        final EmphasizeState state = _effect.computeState(
-          word: _config.words[w],
-          currentTimeMs: time.round(),
-          isLastWord: w == _config.words.length - 1,
-          wordIndex: box.char.indexInWord,
-          anchorCharCount: _charCounts[w],
-          charScaleEnabled: _config.charScale,
-        );
-        if (state != EmphasizeState.idle) out.add((box, state));
+        out.add((
+          box,
+          _effect.computeState(
+            word: _config.words[w],
+            currentTimeMs: time.round(),
+            isLastWord: w == _config.words.length - 1,
+            wordIndex: box.char.indexInWord,
+            anchorCharCount: _charCounts[w],
+            charScaleEnabled: _config.charScale,
+          ),
+        ));
       }
     }
     return out;
@@ -691,18 +734,13 @@ class RenderKaraokeLine extends RenderProxyBox {
       1.0,
     );
     if (alpha <= 0.01) return;
-    final sprite = _glowSprites[box.char.start] ??= _bakeGlow(paragraph, box);
-    final double ratio = _spriteRatio;
-    final Rect rect = box.rect.shift(offset);
     final Color glow = _config.colors.glow!;
-    canvas.save();
-    _applyLift(canvas, rect, state);
-    canvas.drawImageRect(
-      sprite.image,
-      Offset.zero &
-          Size(sprite.image.width.toDouble(), sprite.image.height.toDouble()),
-      (rect.topLeft - sprite.origin) &
-          Size(sprite.image.width / ratio, sprite.image.height / ratio),
+    _paintSprite(
+      canvas,
+      offset,
+      box,
+      state,
+      _glowSprites[box.char.start] ??= _bake(paragraph, box, glow: true),
       Paint()
         ..filterQuality = FilterQuality.medium
         ..colorFilter = ColorFilter.mode(
@@ -710,56 +748,95 @@ class RenderKaraokeLine extends RenderProxyBox {
           BlendMode.srcIn,
         ),
     );
+  }
+
+  /// 把图贴到字符盒上：图内 [_CharSprite.box] 对齐字符盒，再套用上浮变换。
+  void _paintSprite(
+    Canvas canvas,
+    Offset offset,
+    _CharBox box,
+    EmphasizeState state,
+    _CharSprite sprite,
+    Paint paint,
+  ) {
+    final Rect rect = box.rect.shift(offset);
+    final double scale = sprite.box.height <= 0
+        ? 1
+        : rect.height / sprite.box.height;
+    canvas.save();
+    _applyLift(canvas, rect, state);
+    canvas.drawImageRect(
+      sprite.image,
+      Offset.zero &
+          Size(sprite.image.width.toDouble(), sprite.image.height.toDouble()),
+      (rect.topLeft - sprite.box.topLeft * scale) &
+          Size(
+            sprite.image.width / sprite.ratio * scale,
+            sprite.image.height / sprite.ratio * scale,
+          ),
+      paint,
+    );
     canvas.restore();
   }
 
-  double get _spriteRatio => _config.devicePixelRatio.clamp(1.0, 2.0);
-
-  /// 烘焙单字光晕：每字只模糊一次，之后每帧只改颜色与透明度。
-  ({ui.Image image, Offset origin}) _bakeGlow(
+  /// 烘焙单字：[glow] 为光晕（只模糊一次，之后每帧只改颜色与透明度），否则为
+  /// 清晰字形（按屏幕像素密度烘焙，并为最大 1.2 倍缩放留余量）。
+  _CharSprite _bake(
     RenderParagraph paragraph,
-    _CharBox box,
-  ) {
+    _CharBox box, {
+    required bool glow,
+  }) {
     final double em = _config.fontSize;
-    final double pad = em * _glowProfile.first.$1 * 3;
-    final double ratio = _spriteRatio;
+    final double pad = em * (glow ? _glowProfile.first.$1 * 3 : 0.4);
+    final double ratio = glow
+        ? _config.devicePixelRatio.clamp(1.0, 2.0)
+        : _config.devicePixelRatio.clamp(1.0, 4.0) * 1.2;
     final String text = paragraph.text.toPlainText().substring(
       box.char.start,
       box.char.end,
     );
-    final TextStyle style = (paragraph.text.style ?? const TextStyle())
-        .copyWith(color: const Color(0xFFFFFFFF));
     final TextPainter painter = TextPainter(
-      text: TextSpan(text: text, style: style),
+      text: TextSpan(
+        text: text,
+        style: (paragraph.text.style ?? const TextStyle()).copyWith(
+          color: const Color(0xFFFFFFFF),
+          fontSize: em,
+        ),
+      ),
       textDirection: TextDirection.ltr,
       textScaler: paragraph.textScaler,
     )..layout();
-    // 与段落里的字符盒同口径（tight），两者左上角对齐即字形重合
+    // 与段落里的字符盒同口径（tight），两者对齐即字形重合
     final List<TextBox> own = painter.getBoxesForSelection(
       TextSelection(baseOffset: 0, extentOffset: text.length),
     );
-    final Offset glyph = own.isEmpty
-        ? Offset.zero
-        : own.first.toRect().topLeft;
+    final Rect glyph = own.isEmpty
+        ? Offset.zero & painter.size
+        : own.first.toRect();
     final Size spriteSize = Size(
-      box.rect.width + pad * 2,
-      box.rect.height + pad * 2,
+      glyph.width + pad * 2,
+      glyph.height + pad * 2,
     );
+    final Offset origin = Offset(pad, pad) - glyph.topLeft;
     final ui.PictureRecorder recorder = ui.PictureRecorder();
     final Canvas canvas = Canvas(recorder)..scale(ratio);
-    for (final (double sigma, double weight) in _glowProfile) {
-      canvas.saveLayer(
-        Offset.zero & spriteSize,
-        Paint()
-          ..color = Color.fromRGBO(255, 255, 255, weight)
-          ..imageFilter = ui.ImageFilter.blur(
-            sigmaX: sigma * em,
-            sigmaY: sigma * em,
-            tileMode: TileMode.decal,
-          ),
-      );
-      painter.paint(canvas, Offset(pad, pad) - glyph);
-      canvas.restore();
+    if (!glow) {
+      painter.paint(canvas, origin);
+    } else {
+      for (final (double sigma, double weight) in _glowProfile) {
+        canvas.saveLayer(
+          Offset.zero & spriteSize,
+          Paint()
+            ..color = Color.fromRGBO(255, 255, 255, weight)
+            ..imageFilter = ui.ImageFilter.blur(
+              sigmaX: sigma * em,
+              sigmaY: sigma * em,
+              tileMode: TileMode.decal,
+            ),
+        );
+        painter.paint(canvas, origin);
+        canvas.restore();
+      }
     }
     final ui.Picture picture = recorder.endRecording();
     final ui.Image image = picture.toImageSync(
@@ -768,6 +845,6 @@ class RenderKaraokeLine extends RenderProxyBox {
     );
     picture.dispose();
     painter.dispose();
-    return (image: image, origin: Offset(pad, pad));
+    return _CharSprite(image, Offset(pad, pad) & glyph.size, ratio);
   }
 }

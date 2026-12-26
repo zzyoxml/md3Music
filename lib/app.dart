@@ -56,7 +56,7 @@ import 'core/services/wallpaper_video.dart';
 import 'core/services/startup_auto_play.dart';
 import 'core/services/windows_fullscreen.dart';
 import 'core/services/windows_taskbar_sync.dart';
-import 'core/theme/app_theme.dart';
+import 'core/theme/app_theme_builder.dart';
 import 'core/theme/motion_constants.dart';
 import 'core/utils/artwork_color_extractor.dart';
 import 'core/utils/app_toast.dart';
@@ -831,9 +831,6 @@ class _AppViewState extends State<_AppView> {
   @override
   Widget build(BuildContext context) {
     final themeProvider = context.watch<ThemeProvider>();
-    // 当前生效的 fontFamily：system 模式为 null（让 Flutter 走系统字体链），
-    // bundled/custom 模式为对应字体名。加载失败时降级为 null。
-    final fontFamily = themeProvider.effectiveFontFamily;
 
     return BackCoordinatorScope(
       coordinator: _backCoordinator,
@@ -855,31 +852,10 @@ class _AppViewState extends State<_AppView> {
       // 动态生成（支持「莫奈色」开关切换系统主色）。
       // darkTheme 额外接收 useOledBlack 开关，开启时 surface 系列覆盖为纯黑。
       // fontFamily 透传给 ThemeData，影响所有 Material Widget 的默认字体。
-      // 启用自定义背景图时，通过 _applyBackgroundOverrides 把主要表面改为透明，
+      // 启用自定义背景图时，通过 [buildAppTheme] 把主要表面改为透明，
       // 让底层 AppBackgroundLayer 的模糊背景图透出。
-      theme: _applyBackgroundOverrides(
-        AppTheme.lightThemeFromSeed(
-          themeProvider.effectiveSeedColor,
-          fontFamily: fontFamily,
-          textColor: themeProvider.customTextColor,
-          emphasized: themeProvider.emphasizedTypographyEnabled,
-          labelBehavior: themeProvider.navLabelBehavior,
-          schemeVariant: themeProvider.colorSchemeVariant,
-        ),
-        themeProvider,
-      ),
-      darkTheme: _applyBackgroundOverrides(
-        AppTheme.darkThemeFromSeed(
-          themeProvider.effectiveSeedColor,
-          useOledBlack: themeProvider.useOledBlack,
-          fontFamily: fontFamily,
-          textColor: themeProvider.customTextColor,
-          emphasized: themeProvider.emphasizedTypographyEnabled,
-          labelBehavior: themeProvider.navLabelBehavior,
-          schemeVariant: themeProvider.colorSchemeVariant,
-        ),
-        themeProvider,
-      ),
+      theme: buildAppTheme(themeProvider, Brightness.light),
+      darkTheme: buildAppTheme(themeProvider, Brightness.dark),
       themeMode: _effectiveThemeMode(context, themeProvider),
       // 封面取色驱动的主题切换（切歌 → 封面主色 → ThemeProvider → 这里）在
       // 视频观感里明显慢于封面滑动：封面先滑到位、标题随后、背景色最后收敛。
@@ -888,8 +864,8 @@ class _AppViewState extends State<_AppView> {
       //
       // **这是全局改动**：手动切深色模式、换主题色等也会走 520ms。若验收时
       // 觉得其它入口变拖沓，把它调回 300ms 左右即可（只影响观感，不影响正确性）。
-      themeAnimationDuration: const Duration(milliseconds: 520),
-      themeAnimationCurve: Curves.easeInOut,
+      themeAnimationDuration: kAppThemeAnimationDuration,
+      themeAnimationCurve: kAppThemeAnimationCurve,
       // 根据主题设置系统导航栏颜色
       builder: (context, child) {
         // 全局「显示大小」：整个 App 唯一的缩放点，页面侧一律直接写 dp。
@@ -1108,87 +1084,6 @@ class _AppViewState extends State<_AppView> {
         return null;
       },
     ),
-    );
-  }
-
-  /// 背景图启用时，把主要页面表面（Scaffold/AppBar/导航栏等）改为透明或半透明，
-  /// 让底层 [AppBackgroundLayer] 的模糊背景图从间隙透出。关闭时原样返回。
-  ///
-  /// 卡片（CardTheme）等保持不透明，保证内容可读性；导航栏/抽屉/底部弹层
-  /// 保留高透明度背景以维持层级感。
-  ///
-  /// 「文字阴影」开关开启时，同时给全局 textTheme / AppBar 标题附加阴影
-  /// （见 [AppTheme.textShadowsFor]）；因为整个方法在未启用背景图时提前返回，
-  /// 阴影天然只在背景图模式下生效。
-  ///
-  /// 背景是实色的组件（对话框 / 菜单 / SnackBar / Tooltip）反过来要显式钉住
-  /// 不带阴影的文字样式：它们默认从 textTheme 兜底取样式，否则会连阴影一起
-  /// 继承过去，而壁纸根本透不到它们后面。页面自绘的实色容器用
-  /// `NoTextShadow` 包一层。
-  ThemeData _applyBackgroundOverrides(
-    ThemeData base,
-    ThemeProvider themeProvider,
-  ) {
-    if (!themeProvider.useBackgroundImage) return base;
-    final cs = base.colorScheme;
-    final withTransparentSurfaces = base.copyWith(
-      scaffoldBackgroundColor: Colors.transparent,
-      appBarTheme: base.appBarTheme.copyWith(
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-      ),
-      // 公开版偏好：背景模式下底部导航栏/侧栏用很低透明度 surface，
-      // 让核心的模糊背景图清晰透出（用户要求更透明）；
-      // 同时隐藏选中指示器（胶囊/药丸），避免实色胶囊在壁纸上突兀。
-      navigationBarTheme: base.navigationBarTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.2),
-        indicatorColor: Colors.transparent,
-      ),
-      navigationRailTheme: base.navigationRailTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.2),
-        indicatorColor: Colors.transparent,
-      ),
-      drawerTheme: base.drawerTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.96),
-      ),
-      bottomSheetTheme: base.bottomSheetTheme.copyWith(
-        backgroundColor: cs.surfaceContainerHigh.withValues(alpha: 0.97),
-      ),
-    );
-    if (!themeProvider.useTextShadowEffective) return withTransparentSurfaces;
-
-    final shadows = AppTheme.textShadowsFor(
-      base.brightness,
-      blurRadius: themeProvider.textShadowBlur,
-    );
-    return withTransparentSurfaces.copyWith(
-      appBarTheme: withTransparentSurfaces.appBarTheme.copyWith(
-        titleTextStyle:
-            withTransparentSurfaces.appBarTheme.titleTextStyle?.copyWith(
-          shadows: shadows,
-        ),
-      ),
-      textTheme: AppTheme.applyTextShadows(base.textTheme, shadows),
-      primaryTextTheme: AppTheme.applyTextShadows(base.primaryTextTheme, shadows),
-      // 实色表面：把 Flutter 的 M3 默认值（都从 textTheme 兜底取）在这里钉死，
-      // 取的是 base 里还没加阴影的那份文字层级。
-      dialogTheme: base.dialogTheme.copyWith(
-        titleTextStyle:
-            base.dialogTheme.titleTextStyle ?? base.textTheme.headlineSmall,
-        contentTextStyle:
-            base.dialogTheme.contentTextStyle ?? base.textTheme.bodyMedium,
-      ),
-      popupMenuTheme: base.popupMenuTheme.copyWith(
-        textStyle: base.popupMenuTheme.textStyle ?? base.textTheme.labelLarge,
-      ),
-      snackBarTheme: base.snackBarTheme.copyWith(
-        contentTextStyle: base.snackBarTheme.contentTextStyle ??
-            base.textTheme.bodyMedium?.copyWith(color: cs.onInverseSurface),
-      ),
-      tooltipTheme: base.tooltipTheme.copyWith(
-        textStyle: base.tooltipTheme.textStyle ??
-            base.textTheme.bodySmall?.copyWith(color: cs.onInverseSurface),
-      ),
     );
   }
 }

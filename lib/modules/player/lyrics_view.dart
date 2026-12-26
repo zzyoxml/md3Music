@@ -16,9 +16,11 @@ import 'package:kupod_musicdisk/widgets/apple_lyrics/renderers/emphasize_effect.
 import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_bg_bloom.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_line_color.dart';
 import 'md3_karaoke_line.dart';
+import 'md3_line_stagger.dart';
 import 'md3_lyric_blur.dart';
 import '../../widgets/md3_lyric_preferences.dart';
 import '../../providers/theme_provider.dart';
+import '../../widgets/theme_transition_scope.dart';
 import '../../core/build_flags.dart';
 import '../../core/remote/tv_hint_bar.dart';
 import '../../core/remote/tv_lyrics_focus.dart';
@@ -76,7 +78,8 @@ class LyricsView extends StatefulWidget {
   State<LyricsView> createState() => LyricsViewState();
 }
 
-class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
+class LyricsViewState extends State<LyricsView>
+    with WidgetsBindingObserver, TickerProviderStateMixin {
   final ScrollController _scrollController = ScrollController();
   List<_LyricLine> _parsedLyrics = [];
   bool _hasTranslation = false;
@@ -98,6 +101,16 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
   /// 用户正在翻看歌词：此时取消模糊，否则看不清要找的行。
   bool _browsing = false;
   Timer? _browseTimer;
+
+  /// 切行错峰（「歌词异步移动」）。
+  late final Md3LineStagger _stagger = Md3LineStagger(
+    this,
+    scrollOffset: () =>
+        _scrollController.hasClients ? _scrollController.offset : 0,
+  );
+
+  /// 切行前的行位置；非空表示下一次排版后开始错峰。
+  List<double>? _topsBeforeSwitch;
 
   /// 排版或环境变化计数：作为模糊快照的失效依据之一。
   int _blurGeneration = 0;
@@ -250,6 +263,8 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
   }
 
   void _onPointerDown(PointerDownEvent _) {
+    _topsBeforeSwitch = null;
+    _stagger.release();
     _cancelResumeTimer();
     _userTouching = true;
   }
@@ -327,6 +342,7 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
     _backgroundTimer?.cancel();
     _backgroundColor.dispose();
     _positionMs.dispose();
+    _stagger.dispose();
     _cancelResumeTimer();
     // tv: 状态机只持有 4s 恢复跟随的 Timer，页面销毁时必须取消
     // （AGENTS §10.4 第 7 条）；逐行 FocusNode 由各行 State 自行释放。
@@ -479,6 +495,7 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
         lineBalance != _cachedLineBalance || autoSpace != _cachedAutoSpace;
     final bool duetChanged =
         LyricPreferences.instance.useDuetLayout != _cachedDuet;
+    if (!LyricPreferences.instance.lineStagger) _stagger.release();
     final Object colorPrefs = _colorPrefs();
     final bool colorChanged = colorPrefs != _cachedColorPrefs;
     _cachedColorPrefs = colorPrefs;
@@ -712,7 +729,9 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
   /// 「歌词动态颜色」的当前行颜色；null = 不生效，用主题色。
   ///
   /// 仅在动态流光背景显示时可用：没有封面色背景衬托时，封面色会与主题色打架。
-  Color? _dynamicColor(Brightness brightness) {
+  ///
+  /// [darkness] 见 [ThemeTransitionScope.darkness]：深浅两套颜色之间连续过渡。
+  Color? _dynamicColor(double darkness) {
     final LyricPreferences prefs = LyricPreferences.instance;
     final Color? accent = widget.accentColor;
     if (!prefs.useDynamicLyricColor ||
@@ -720,14 +739,14 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
         accent == null) {
       return null;
     }
-    if (brightness == Brightness.light) return activeLineColorOnLight(accent);
     final int? value = resolveActiveLineColorValue(
       useDynamicColor: true,
       accentColor: accent,
       customTextColor: null,
       mixRatio: prefs.dynamicColorMixRatio,
     );
-    return value == null ? null : Color(value);
+    if (value == null) return null;
+    return Color.lerp(activeLineColorOnLight(accent), Color(value), darkness);
   }
 
   int get _glowThreshold =>
@@ -759,30 +778,34 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
     int index,
     Color highlight,
     Color inactive,
-    Brightness brightness,
+    double darkness,
   ) {
     final LyricPreferences prefs = LyricPreferences.instance;
-    final bool light = brightness == Brightness.light;
     final Color? custom = _prefs.customTextColor;
     final bool dynamicColor =
-        custom == null && _dynamicColor(brightness) != null;
+        custom == null && _dynamicColor(darkness) != null;
     Color sung = highlight;
     Color? accent;
     if (dynamicColor && prefs.fillStyle != LyricFillStyle.lineUniform) {
       final bool bloom = prefs.fillStyle == LyricFillStyle.backgroundBloom;
       final Color source =
           (bloom ? _backgroundColor.value : null) ?? widget.accentColor!;
-      if (light) {
-        accent = gradientAccentOnLight(source);
-      } else {
-        sung = const Color(0xFFFFFFFF);
-        final Color raw = bloom
-            ? Color(
-                0xFF000000 | processBgBloomColor(source.toARGB32() & 0xFFFFFF),
-              )
-            : source;
-        accent = Color.lerp(sung, raw, prefs.gradientFillRatio.clamp(0.0, 1.0));
-      }
+      const Color white = Color(0xFFFFFFFF);
+      final Color raw = bloom
+          ? Color(
+              0xFF000000 | processBgBloomColor(source.toARGB32() & 0xFFFFFF),
+            )
+          : source;
+      accent = Color.lerp(
+        gradientAccentOnLight(source),
+        Color.lerp(white, raw, prefs.gradientFillRatio.clamp(0.0, 1.0)),
+        darkness,
+      );
+      sung = Color.lerp(
+        activeLineColorOnLight(widget.accentColor!),
+        white,
+        darkness,
+      )!;
     }
     final bool glows =
         prefs.useGlowEffect &&
@@ -904,6 +927,7 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
     final newIndex = _findLineIndex(_effPosition);
     final lineChanged = newIndex != _currentLineIndex;
     final scrollNeeded = _forceScroll || lineChanged;
+    final int previousIndex = _currentLineIndex;
     // P0 优化：父组件经 positionNotifier 每 ~200ms 以新 position 重建本 Widget，
     // 行未变化时跳过 setState，避免播放中每 200ms 重建 ListView 可见行；
     // 仅在行切换或显式强制滚动（切歌定位/松手回弹）时才刷新。
@@ -922,6 +946,14 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
       // following == false 期间只更新高亮，不回滚视图。
       final bool followPlayback = _tvFocus == null || _tvFocus!.following;
       if (scrollNeeded && !_userTouching && followPlayback && newIndex >= 0) {
+        // 只有顺着唱到下一行才错峰；跳转、回弹仍整体移动
+        if (_initialJumpDone &&
+            newIndex == previousIndex + 1 &&
+            previousIndex >= 0 &&
+            LyricPreferences.instance.lineStagger &&
+            !MediaQuery.disableAnimationsOf(context)) {
+          _topsBeforeSwitch = _lineTopOffsets;
+        }
         _forceScroll = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _scrollToLine(newIndex, jump: !_initialJumpDone);
@@ -947,6 +979,7 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
         targetOffset.clamp(0.0, _scrollController.position.maxScrollExtent);
 
     if (jump) {
+      _stagger.reset();
       _scrollController.jumpTo(clampedOffset);
     } else {
       _scrollController.animateTo(
@@ -976,12 +1009,42 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
   void _ensureLayout(double width, double fontSize, String? fontFamily) {
     final bool needMeasure = _layoutDirty || _lastLayoutWidth != width;
     if (!needMeasure && !_heightsDirty) return;
+    final List<double>? before = _topsBeforeSwitch;
+    _topsBeforeSwitch = null;
     if (needMeasure) {
       _layoutDirty = false;
       _lastLayoutWidth = width;
       _measureLayout(width, fontSize, fontFamily);
     }
     _recomposeHeights();
+    if (needMeasure) {
+      _stagger.reset();
+    } else if (before != null && before.length == _lineTopOffsets.length) {
+      _beginStagger(before);
+    }
+  }
+
+  void _beginStagger(List<double> before) {
+    final int anchor = _currentLineIndex;
+    if (anchor < 0 || !_scrollController.hasClients) return;
+    final double viewport = _scrollController.position.viewportDimension;
+    final double target = _lineTopOffsets[anchor] - viewport * 0.4;
+    int first = anchor;
+    while (first > 0 && _lineTopOffsets[first] > target) {
+      first--;
+    }
+    int end = anchor + 1;
+    final double bottom =
+        _lineTopOffsets[anchor] + viewport + _lineHeights[anchor];
+    while (end < _lineTopOffsets.length && _lineTopOffsets[end] < bottom) {
+      end++;
+    }
+    _stagger.begin(
+      anchor: anchor,
+      firstVisible: first,
+      end: end,
+      layoutShift: (line) => before[line] - _lineTopOffsets[line],
+    );
   }
 
   /// 全量重测：换行文本 + 逐行主行块高 + 逐行副行块高（不含范围判定）。
@@ -1311,12 +1374,15 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
     final defaultInactiveColor = themeProvider?.customTextColor == null
         ? colorScheme.onSurfaceVariant
         : ColorScheme.fromSeed(
-            seedColor: themeProvider!.effectiveSeedColor,
+            seedColor:
+                ThemeTransitionScope.maybeOf(context)?.seed ??
+                themeProvider!.effectiveSeedColor,
             brightness: Theme.of(context).brightness,
           ).onSurfaceVariant;
+    final double darkness = ThemeTransitionScope.darknessOf(context);
     // 高亮色：自定义歌词色 > 封面动态色 > 主题主色
     final highlightColor = lyricTextColor ??
-        _dynamicColor(Theme.of(context).brightness) ??
+        _dynamicColor(darkness) ??
         colorScheme.primary;
     final inactiveColor =
         lyricTextColor?.withValues(alpha: 0.7) ?? defaultInactiveColor;
@@ -1324,7 +1390,6 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
     final bool useBlur =
         LyricPreferences.instance.useGaussianBlur ||
         LyricPreferences.instance.softEdgeAntiAlias;
-    final Brightness brightness = Theme.of(context).brightness;
     final fontSize = prefs.fontSize;
     // 非当前行仍是歌词内容，下限取 12（与 LyricLayout 的可读下限一致）
     final otherFontSize = (fontSize - 3).clamp(12.0, fontSize);
@@ -1460,7 +1525,7 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
                                           index,
                                           highlightColor,
                                           inactiveColor,
-                                          brightness,
+                                          darkness,
                                         ),
                                         positionMs: _positionMs,
                                         playing: widget.isPlaying,
@@ -1532,12 +1597,20 @@ class LyricsViewState extends State<LyricsView> with WidgetsBindingObserver {
 
                 // tv: 每行一个遥控停点（上/下移行、OK 跳到该行时间戳）。
                 // 非 TV 构建原样返回上面那棵树，触屏路径逐像素不变。
-                if (!kTvBuild) return row;
+                final Widget shifted = AnimatedBuilder(
+                  animation: _stagger,
+                  child: row,
+                  builder: (context, child) => Transform.translate(
+                    offset: Offset(0, _stagger.offsetOf(index)),
+                    child: child,
+                  ),
+                );
+                if (!kTvBuild) return shifted;
                 return _TvLyricLineRow(
                   key: ValueKey<int>(index),
                   index: index,
                   host: this,
-                  child: row,
+                  child: shifted,
                 );
               },
               ),

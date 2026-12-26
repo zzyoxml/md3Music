@@ -14,6 +14,7 @@ import '../../providers/favorites_provider.dart';
 import '../../providers/player_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
+import 'player_cover_theme.dart';
 
 /// 全宽底部播放栏（桌面音乐软件式，见横屏平板重设计计划 4.6）。
 ///
@@ -239,7 +240,8 @@ class _NowPlayingControls extends StatelessWidget {
           ],
         ),
         // 进度条：只订阅 positionNotifier，避免整栏随进度高频重建。
-        ValueListenableBuilder<Duration>(
+        PlayerCoverTheme(
+          child: ValueListenableBuilder<Duration>(
           valueListenable: player.positionNotifier,
           builder: (context, pos, _) {
             final dur = player.duration ?? Duration.zero;
@@ -308,6 +310,7 @@ class _NowPlayingControls extends StatelessWidget {
               ],
             );
           },
+          ),
         ),
       ],
     );

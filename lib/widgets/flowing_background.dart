@@ -11,7 +11,9 @@ import 'flowing_background_palette.dart';
 import 'flowing_background_style.dart';
 import 'flowing_background_uniforms.dart';
 import 'flowing_gradient_painter.dart';
+import '../core/theme/app_theme_builder.dart' show kAppThemeAnimationDuration;
 import 'flowing_palette_transition.dart';
+import 'theme_transition_scope.dart';
 import 'pear_mesh_background.dart';
 import 'pear_mesh_background_uniforms.dart';
 import 'pear_mesh_field.dart';
@@ -1086,11 +1088,14 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   ///
   /// [rebuild] 为 false 时只更新过渡器、不 `setState`（供 [didChangeDependencies]
   /// 使用：那之后紧接着就会 build，读到的是最新快照）。
-  void _retargetPalette({bool rebuild = true}) {
+  void _retargetPalette({bool rebuild = true, Duration? duration}) {
     final target = _resolveTargetPalette(_tone);
     if (identical(target, _visibleTarget)) return;
     _visibleTarget = target;
-    final bool animating = _paletteCrossfade.retarget(target);
+    final bool animating = _paletteCrossfade.retarget(
+      target,
+      duration: duration,
+    );
     if (rebuild && mounted && !_disposed) setState(() {});
     // 回退路径靠这个信号重建基底渐变与光斑配色（shader 路径只当重绘用）。
     // 即使 `animating == false`（时长为 0 的即时生效）也要发一次，保证当帧可见。
@@ -1104,7 +1109,11 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// 同步明暗档位（首帧只定位不淡化，之后变化走交叉淡化）。
   void _syncTone() {
     final _FlowingTone tone;
-    if (Theme.of(context).brightness == Brightness.dark) {
+    // 播放页内与主题同时开始、同时结束，否则文字已变色而背景还没跟上
+    final ThemeTransitionScope? scope = widget.followTheme
+        ? ThemeTransitionScope.maybeOf(context)
+        : null;
+    if ((scope?.target ?? Theme.of(context).brightness) == Brightness.dark) {
       tone = _FlowingTone.deep;
     } else {
       tone = widget.followTheme ? _FlowingTone.light : _FlowingTone.original;
@@ -1119,7 +1128,10 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     }
     if (_tone == tone) return;
     _tone = tone;
-    _retargetPalette(rebuild: false);
+    _retargetPalette(
+      rebuild: false,
+      duration: scope == null ? null : kAppThemeAnimationDuration,
+    );
   }
 
   @override
@@ -1178,10 +1190,11 @@ class _FlowingBackgroundState extends State<FlowingBackground>
         background,
         ColoredBox(
           color: theme.colorScheme.surface.withValues(
-            alpha: FlowingBackground.themeVeilAlpha(
-              theme.brightness,
-              widget.style,
-            ),
+            alpha: ui.lerpDouble(
+              FlowingBackground.themeVeilAlpha(Brightness.light, widget.style),
+              FlowingBackground.themeVeilAlpha(Brightness.dark, widget.style),
+              ThemeTransitionScope.darknessOf(context),
+            )!,
           ),
         ),
       ],

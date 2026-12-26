@@ -34,6 +34,7 @@ import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
+import 'player_cover_theme.dart';
 import 'player_bar_progress_painter.dart';
 import 'player_bar_widgets.dart';
 import 'player_cover_morph.dart';
@@ -1544,7 +1545,12 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               child: IgnorePointer(
                 child: Opacity(
                   opacity: chrome,
-                  child: CustomPaint(
+                  // 流光背景开启时进度用封面取色（见 [PlayerCoverTheme]）
+                  child: PlayerCoverTheme(
+                    child: Builder(
+                      builder: (context) {
+                        final cs = Theme.of(context).colorScheme;
+                        return CustomPaint(
                     key: const ValueKey('secondary-player-progress'),
                     painter: PlayerRingProgressPainter(
                       progress: _progress,
@@ -1554,6 +1560,9 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
                       // 再重就把胶囊读成"描边卡片"了（渲染对比后定值）。
                       trackColor: cs.onSurfaceVariant.withValues(alpha: 0.16),
                       activeColor: cs.primary,
+                    ),
+                        );
+                      },
                     ),
                   ),
                 ),

@@ -191,14 +191,23 @@ void main() {
     expect(clock.ms, closeTo(1100, 0.01));
     clock.advance(0.016, 1050, playing: true);
     expect(clock.ms, greaterThan(1100));
+    // 权威位置按 200ms 粒度跳动且带偏差：每帧步幅始终接近帧长，不停顿不倒退
+    final steady = KaraokeClock(0);
+    int authority = 0;
+    for (int i = 1; i <= 120; i++) {
+      if (i % 12 == 0) authority = i * 16 - (i % 24 == 0 ? 60 : 0);
+      final double before = steady.ms;
+      steady.advance(0.016, authority, playing: true);
+      expect(steady.ms - before, inInclusiveRange(12, 20));
+    }
     clock.advance(0.016, 9000, playing: true);
     expect(clock.ms, 9000);
     for (int i = 0; i < 100; i++) {
       clock.advance(0.1, 9000, playing: true);
     }
-    expect(clock.ms, 9200);
+    expect(clock.ms, closeTo(9400, 101));
     clock.advance(1, 9000, playing: false);
-    expect(clock.ms, 9200);
+    expect(clock.ms, closeTo(9400, 101));
   });
 
   testWidgets('唱过的字用高亮色，未唱的字与其他行同色；无逐字信息时整行高亮', (tester) async {
@@ -379,6 +388,51 @@ void main() {
 
     await pumpView(tester, ms: 1500, disableAnimations: true);
     expect(await litOutside(), 0);
+  });
+
+  testWidgets('辉光：上浮与缩放逐帧连续，不贴齐像素跳动；未唱时字形位置不变', (tester) async {
+    await shared.setGlowFixedThresholdMs(800);
+    await shared.setUseGlowEffect(true);
+
+    /// 第一个字的上下边缘（按覆盖率取亚像素位置）。
+    Future<(double, double)> edges() async {
+      final (data, width) = await pixels(tester);
+      final Rect rect = tester.getRect(find.text('abcd'));
+      final int x = (rect.left + rect.width / 8).floor();
+      double alphaAt(int y) => data.getUint8((y * width + x) * 4 + 3) / 255;
+      final int mid = rect.center.dy.floor();
+      final double inside = alphaAt(mid);
+      double up = 0;
+      double down = 0;
+      for (int k = 0; k < 40; k++) {
+        up += alphaAt(mid - k) / inside;
+        down += alphaAt(mid + k) / inside;
+      }
+      return (mid - up, mid + down);
+    }
+
+    await shared.setGlowIntensity(0);
+    await pumpView(tester);
+    final (idleTop, idleBottom) = await edges();
+    await shared.setUseGlowEffect(false);
+    await tester.pump();
+    final (plainTop, plainBottom) = await edges();
+    expect(idleTop, closeTo(plainTop, 0.6));
+    expect(idleBottom, closeTo(plainBottom, 0.6));
+
+    await shared.setUseGlowEffect(true);
+    await tester.pump();
+    final List<double> tops = [];
+    for (int ms = 100; ms <= 900; ms += 16) {
+      position.value = Duration(milliseconds: ms);
+      await tester.pump(const Duration(milliseconds: 16));
+      tops.add((await edges()).$1);
+    }
+    expect(tops.first - tops.reduce((a, b) => a < b ? a : b), greaterThan(0.5));
+    for (int i = 2; i < tops.length; i++) {
+      final double jerk = tops[i] - 2 * tops[i - 1] + tops[i - 2];
+      expect(jerk.abs(), lessThan(0.35), reason: 'frame $i: $tops');
+    }
   });
 
   testWidgets('高斯模糊：越远越模糊，稳定后用缓存；翻看歌词时变清晰，之后恢复', (tester) async {

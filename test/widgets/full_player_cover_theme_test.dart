@@ -1,0 +1,267 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' as services;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kupod_musicdisk/data/models/song.dart';
+import 'package:kupod_musicdisk/core/theme/app_theme_builder.dart';
+import 'package:kupod_musicdisk/modules/player/full_player.dart';
+import 'package:kupod_musicdisk/modules/player/player_cover_theme.dart';
+import 'package:kupod_musicdisk/providers/comment_display_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
+import 'package:kupod_musicdisk/providers/favorites_provider.dart';
+import 'package:kupod_musicdisk/providers/kugou_provider.dart';
+import 'package:kupod_musicdisk/providers/listen_together_provider.dart';
+import 'package:kupod_musicdisk/providers/local_favorites_provider.dart';
+import 'package:kupod_musicdisk/providers/player_provider.dart';
+import 'package:kupod_musicdisk/providers/theme_provider.dart';
+import 'package:kupod_musicdisk/services/kugou_api/kugou_models.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
+import 'package:kupod_musicdisk/widgets/flowing_background.dart';
+import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/controlled_audio_service.dart';
+
+Song _song({
+  String? artworkUri,
+  String id = 'narrow-page-target',
+  String? albumAudioId,
+}) => Song(
+  id: id,
+  title: id == 'narrow-page-target'
+      ? 'Narrow Layout Playback Target'
+      : 'Narrow Layout Playback Target $id',
+  artist: 'Layout Artist',
+  album: 'Layout Album',
+  duration: const Duration(minutes: 3),
+  url: 'https://audio.invalid/track.mp3',
+  artworkUri: artworkUri,
+  albumAudioId: albumAudioId,
+  isOnline: true,
+);
+
+void _mockPlatformChannels() {
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockStreamHandler(
+    const services.EventChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    ),
+    MockStreamHandler.inline(
+      onListen: (_, events) => events.success(<String>['wifi']),
+    ),
+  );
+  messenger.setMockMethodCallHandler(
+    const services.MethodChannel('com.kupod.musicdisk/home_widget'),
+    (_) async => null,
+  );
+  messenger.setMockMethodCallHandler(
+    services.SystemChannels.platform,
+    (_) async => null,
+  );
+  messenger.setMockMethodCallHandler(
+    const services.MethodChannel('plugins.flutter.io/path_provider'),
+    (call) async => switch (call.method) {
+      'getTemporaryDirectory' ||
+      'getApplicationSupportDirectory' ||
+      'getApplicationDocumentsDirectory' ||
+      'getDownloadsDirectory' => Directory.systemTemp.path,
+      _ => null,
+    },
+  );
+}
+
+Widget _host(PlayerProvider player, KugouProvider kugou, Widget page) =>
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider<PlayerProvider>.value(value: player),
+        ChangeNotifierProvider<KugouProvider>.value(value: kugou),
+        ChangeNotifierProvider(create: (_) => DeviceProvider()),
+        ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ChangeNotifierProvider(
+          create: (_) => FavoritesProvider(syncOnStart: false),
+        ),
+        ChangeNotifierProvider(create: (_) => LocalFavoritesProvider()),
+        ChangeNotifierProvider(create: (_) => CommentDisplayProvider()),
+        ChangeNotifierProvider(create: (_) => ListenTogetherProvider()),
+      ],
+      child: Consumer<ThemeProvider>(
+        builder: (context, theme, _) => MaterialApp(
+          theme: buildAppTheme(theme, Brightness.light),
+          darkTheme: buildAppTheme(theme, Brightness.dark),
+          themeMode: theme.themeMode,
+          themeAnimationDuration: kAppThemeAnimationDuration,
+          themeAnimationCurve: kAppThemeAnimationCurve,
+          home: page,
+        ),
+      ),
+    );
+
+const Color _seed = Color(0xFFE0457B);
+
+/// MD3 播放页的封面取色主题与深浅切换（流光背景开启时）。
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  Future<void> run(
+    WidgetTester tester,
+    Future<void> Function(ThemeProvider theme) body,
+  ) async {
+    tester.view.physicalSize = const Size(400, 860);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'use_am_style_player': false});
+    _mockPlatformChannels();
+    const lyric = '[00:00.00]alpha line\n[00:30.00]bravo line\n'
+        '[00:40.00]charlie line\n[00:50.00]delta line';
+    KugouProvider.restoreLyric = (_) async =>
+        const KugouLyric(content: lyric, decodedContent: lyric);
+    FlowingBackground.debugResetShaderState();
+    FlowingBackground.debugMarkShaderUnavailable();
+    PlayerCoverSeed.instance.debugReset();
+    PlayerCoverSeed.debugExtract = (_) async => _seed;
+    final audio = ControlledAudioService();
+    AudioServiceLoader.setTestOverride(() async => audio);
+    final kugou = KugouProvider(registerDeviceOnStart: false);
+    late PlayerProvider player;
+    await tester.runAsync(() async {
+      player = PlayerProvider();
+      await player.audioReady.timeout(const Duration(seconds: 10));
+      final load = player.playPlaylist([
+        _song(artworkUri: 'file:///missing-cover.jpg'),
+      ], 0);
+      await audio.waitForPlaylistLoads(1);
+      await audio.completeSourceLoad(0);
+      await load;
+    });
+    try {
+      await tester.pumpWidget(_host(player, kugou, const FullPlayer()));
+      final theme = Provider.of<ThemeProvider>(
+        tester.element(find.byType(FullPlayer)),
+        listen: false,
+      );
+      await theme.setThemeMode(ThemeMode.light);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await body(theme);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await LyricPreferences.instance.setUseFlowingBackground(false);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 9));
+      player.dispose();
+      kugou.dispose();
+      AudioServiceLoader.setTestOverride(null);
+      KugouProvider.restoreLyric = null;
+      PlayerCoverSeed.debugExtract = null;
+      PlayerCoverSeed.instance.debugReset();
+      FlowingBackground.debugResetShaderState();
+    }
+  }
+
+  BuildContext page(WidgetTester tester) =>
+      tester.element(find.byType(Scaffold).first);
+  Color primary(WidgetTester tester) =>
+      Theme.of(page(tester)).colorScheme.primary;
+
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  testWidgets('开启流光背景后整页改用封面取色，关闭后还原，页面不重建', (tester) async {
+    await run(tester, (theme) async {
+      final Color original = primary(tester);
+      expect(
+        original,
+        buildAppTheme(theme, Brightness.light).colorScheme.primary,
+      );
+      final state = tester.state(find.byType(Scaffold).first);
+
+      await LyricPreferences.instance.setUseFlowingBackground(true);
+      await settle(tester);
+      final ThemeData cover = buildAppTheme(
+        theme,
+        Brightness.light,
+        seed: _seed,
+      );
+      expect(primary(tester), cover.colorScheme.primary);
+      expect(primary(tester), isNot(original));
+
+      await LyricPreferences.instance.setUseFlowingBackground(false);
+      await settle(tester);
+      expect(primary(tester), original);
+      expect(tester.state(find.byType(Scaffold).first), same(state));
+    });
+  });
+
+  testWidgets('深浅切换：背景与文字同时开始、同时结束，薄罩不跳变', (tester) async {
+    await run(tester, (theme) async {
+      await LyricPreferences.instance.setUseFlowingBackground(true);
+      await settle(tester);
+      Future<void> check(ThemeMode mode) async {
+        await theme.setThemeMode(mode);
+        final List<double> darkness = [];
+        for (var i = 0; i <= 38; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          darkness.add(ThemeTransitionScope.maybeOf(page(tester))!.darkness);
+        }
+        for (var i = 1; i < darkness.length; i++) {
+          expect((darkness[i] - darkness[i - 1]).abs(), lessThan(0.08));
+        }
+        final Brightness target = mode == ThemeMode.dark
+            ? Brightness.dark
+            : Brightness.light;
+        expect(darkness.last, mode == ThemeMode.dark ? 1 : 0);
+        expect(
+          primary(tester),
+          buildAppTheme(theme, target, seed: _seed).colorScheme.primary,
+        );
+      }
+
+      await check(ThemeMode.dark);
+      await check(ThemeMode.light);
+    });
+  });
+
+  testWidgets('AM 样式或未开流光时，沿用全局主题色', (tester) async {
+    SharedPreferences.setMockInitialValues({'use_am_style_player': false});
+    PlayerCoverSeed.debugExtract = (_) async => _seed;
+    addTearDown(() {
+      PlayerCoverSeed.debugExtract = null;
+      PlayerCoverSeed.instance.debugReset();
+    });
+    final theme = ThemeProvider();
+    addTearDown(theme.dispose);
+    await PlayerCoverSeed.instance.request('cover');
+    final key = GlobalKey();
+    Color colorNow() => Theme.of(key.currentContext!).colorScheme.primary;
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: theme,
+        child: MaterialApp(
+          theme: buildAppTheme(theme, Brightness.light),
+          home: PlayerCoverTheme(child: SizedBox(key: key)),
+        ),
+      ),
+    );
+    await settle(tester);
+    final Color original = colorNow();
+
+    await LyricPreferences.instance.setUseFlowingBackground(true);
+    await settle(tester);
+    expect(
+      colorNow(),
+      buildAppTheme(theme, Brightness.light, seed: _seed).colorScheme.primary,
+    );
+
+    await theme.setUseAmStylePlayer(true);
+    await settle(tester);
+    expect(colorNow(), original);
+    await LyricPreferences.instance.setUseFlowingBackground(false);
+  });
+}
