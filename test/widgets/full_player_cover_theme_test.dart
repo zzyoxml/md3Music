@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' as services;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/core/theme/app_theme_builder.dart';
+import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
 import 'package:kupod_musicdisk/modules/player/full_player.dart';
 import 'package:kupod_musicdisk/modules/player/full_player_am.dart';
 import 'package:kupod_musicdisk/modules/player/player_cover_morph_layer.dart';
@@ -109,6 +110,9 @@ const Color _seed = Color(0xFFE0457B);
 /// MD3 播放页的封面取色主题与深浅切换（流光背景开启时）。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // 进程级单例自带周期定时器：在测试体内首次创建会被判为残留 Timer
+  setUpAll(() => DesktopLyricService.instance);
 
   Future<void> run(
     WidgetTester tester,
