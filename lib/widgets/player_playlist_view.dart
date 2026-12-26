@@ -17,6 +17,7 @@ import 'm3e_undo_pill_host.dart';
 import 'glass/glass_dialog.dart';
 import 'player_artwork_image.dart';
 import 'playing_spectrum_indicator.dart';
+import 'theme_transition_scope.dart';
 
 /// 播放器内嵌的播放列表（队列）面板。
 ///
@@ -72,26 +73,28 @@ class PlayerPlaylistView extends StatefulWidget {
 
 /// 面板配色：AM 皮肤（深色背景上的白色系）与 MD3 皮肤（主题莫奈色）两套。
 class _PanelColors {
-  _PanelColors(ColorScheme cs, bool useAm)
-    : title = useAm ? Colors.white : cs.onSurface,
-      secondary = useAm ? const Color(0xB3FFFFFF) : cs.onSurfaceVariant,
-      action = useAm ? Colors.white : cs.primary,
+  _PanelColors(ColorScheme cs, bool useAm, Color fg)
+    : title = useAm ? fg : cs.onSurface,
+      secondary = useAm ? fg.withValues(alpha: 0xB3 / 255) : cs.onSurfaceVariant,
+      action = useAm ? fg : cs.primary,
       disabled = useAm
-          ? const Color(0x40FFFFFF)
+          ? fg.withValues(alpha: 0x40 / 255)
           : cs.onSurface.withValues(alpha: 0.38),
       danger = useAm ? Colors.redAccent : cs.error,
       selectedRow = useAm
-          ? Colors.white.withValues(alpha: 0.12)
+          ? fg.withValues(alpha: 0.12)
           : cs.primaryContainer.withValues(alpha: 0.3),
-      checkFill = useAm ? Colors.white : cs.primary,
-      checkMark = useAm ? Colors.black : cs.onPrimary,
+      checkFill = useAm ? fg : cs.primary,
+      checkMark = useAm
+          ? (fg.computeLuminance() > 0.5 ? Colors.black : Colors.white)
+          : cs.onPrimary,
       checkBorder = useAm
-          ? const Color(0x73FFFFFF)
+          ? fg.withValues(alpha: 0x73 / 255)
           : cs.outline.withValues(alpha: 0.5),
-      artworkBg = useAm ? Colors.white12 : cs.surfaceContainerHighest,
-      artworkIcon = useAm ? Colors.white54 : cs.onSurfaceVariant,
-      spectrum = useAm ? Colors.white : cs.primary,
-      handle = useAm ? const Color(0x73FFFFFF) : cs.onSurfaceVariant;
+      artworkBg = useAm ? fg.withValues(alpha: 0.12) : cs.surfaceContainerHighest,
+      artworkIcon = useAm ? fg.withValues(alpha: 0.54) : cs.onSurfaceVariant,
+      spectrum = useAm ? fg : cs.primary,
+      handle = useAm ? fg.withValues(alpha: 0x73 / 255) : cs.onSurfaceVariant;
 
   final Color title;
   final Color secondary;
@@ -499,6 +502,7 @@ class PlayerPlaylistViewState extends State<PlayerPlaylistView> {
         final colors = _PanelColors(
           Theme.of(context).colorScheme,
           widget.useAmColors,
+          amForegroundOf(context),
         );
         // 队列被清空后自动退出编辑模式，避免顶栏停留在「已选 N 首」
         if (_editMode && playlist.isEmpty) {

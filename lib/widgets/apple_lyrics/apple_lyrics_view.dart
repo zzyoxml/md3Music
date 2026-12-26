@@ -34,6 +34,7 @@ import '../../core/services/player_frame_driver.dart';
 import '../../core/utils/lyric_wrap_plan.dart';
 import 'controllers/lyric_frame_work_counters.dart';
 import 'controllers/lyric_scroll_controller.dart';
+import 'animation/line_stagger.dart';
 import 'animation/spring.dart';
 import 'layout/duet_layout.dart';
 import 'layout/lyric_aux_scope.dart';
@@ -51,6 +52,7 @@ import 'utils/lyric_line_color.dart';
 import 'utils/lyric_semantics.dart';
 import 'selection/lyric_selection_state.dart';
 import 'lyric_selection_back_hold.dart';
+import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
 double _minLegibleLineScale(double fontSize) {
@@ -1315,6 +1317,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 切换帧两者相等 → 偏移为 0，结构上不存在瞬时位移（这是消除瞬移的关键）。
   double _cascadePosY = 0;
 
+  /// 上一帧的滚动速度（px/s，向上为负），供按住 / 放开错峰行时保持速度连续。
+  double _lastScrollVel = 0;
+
   /// 上一帧的 posY，仅用于检测单帧不连续跳变（seek / 拖动）。
   /// null 表示首帧尚未取样，不参与判定。
   double? _lastFramePosY;
@@ -1341,14 +1346,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 级联瀑布向上覆盖的可见行上限：起点不低于 currentLineIndex - K，
   /// 避免极端滚动/切歌跳变时起点过低拖出全屏。
   static const int _cascadeTopLimit = 8;
-
-  /// 关闭「错峰从当前行上方开始」时的回落预算（步长倍数 K）。
-  ///
-  /// 只服务**回落路径**：预启动未建立（短行间隔 / seek / 暂停 / 快连切）
-  /// 时，把锚行滞后钉在 K×步长以内、锚行以上行等比压进 `[0, K×步长]`
-  /// 窗口（保持自上而下剥离顺序）。预启动成功时由剩余提前量推出更小的
-  /// 压缩系数，不用此固定预算。
-  static const double _staggerCompWindowSteps = 3.0;
 
   // ============== 关闭模式的级联轮次（预启动 / 回落共用一条时间线） ==============
 
@@ -1987,6 +1984,66 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final int last = _auxTopsPrefix.length - 1;
     if (last <= 0) return 0;
     return _auxTopsPrefix[i < last ? i : last];
+  }
+
+  /// 第 i 行副行动画**收敛后**的额外高度（[_transExtraHeightFor] 的终值）。
+  double _transExtraTargetFor(int i, {int? nextFocus}) =>
+      _auxSubHeightOf(i) * _settledAuxAt(i, nextFocus) +
+      _pronSubHeightOf(i) * _settledPronAt(i, nextFocus);
+
+  /// 第 i 行上方副行动画**收敛后**的高度之和（[_transDeltaBefore] 的终值）。
+  ///
+  /// 滚动目标必须用终值：切行时上一行副行正在收起，若目标跟着当前进度走，
+  /// 会先按「上一行仍展开」滚过头、再随收起往回退，上一行看起来就弹了一下。
+  /// [nextFocus] 非空时按「焦点已切到该行」推算，供预启动提前滚动使用。
+  double _transDeltaTargetBefore(int i, {int? nextFocus}) {
+    double delta = _transDeltaBefore(i);
+    void settle(int k) {
+      if (k < i) {
+        delta +=
+            _transExtraTargetFor(k, nextFocus: nextFocus) -
+            _transExtraHeightFor(k);
+      }
+    }
+
+    if (nextFocus != null) {
+      // 切到下一行只会改变原焦点行的副行；其余行保持原目标
+      settle(nextFocus - 1);
+      for (final int k in <int>{..._auxAnimating, ..._pronAnimating}) {
+        if (k != nextFocus - 1) settle(k);
+      }
+      return delta;
+    }
+    if (_auxAnimating.isEmpty && _pronAnimating.isEmpty) return delta;
+    <int>{..._auxAnimating, ..._pronAnimating}.forEach(settle);
+    return delta;
+  }
+
+  double _settledAuxAt(int i, int? nextFocus) {
+    if (nextFocus == null || (i != nextFocus && i != nextFocus - 1)) {
+      return _auxTargetAt(i);
+    }
+    final LyricPreferences prefs = LyricPreferences.instance;
+    return resolveAuxTarget(
+      scope: _selection.isActive ? LyricAuxScope.allLines : prefs.auxScope,
+      enabled: prefs.showTranslation,
+      hasAuxText: _lineHasAuxText(i),
+      lineIndex: i,
+      currentLineIndex: nextFocus,
+    );
+  }
+
+  double _settledPronAt(int i, int? nextFocus) {
+    if (nextFocus == null || (i != nextFocus && i != nextFocus - 1)) {
+      return i >= 0 && i < _pronTargets.length ? _pronTargets[i] : 0.0;
+    }
+    final LyricPreferences prefs = LyricPreferences.instance;
+    return i == nextFocus &&
+            prefs.showTranslation &&
+            prefs.displayMode == LyricDisplayMode.roma &&
+            _cleanedLines[i].hasWordPronunciation
+        ? 1.0
+        : 0.0;
   }
 
   /// 惰性重建副行高度前缀和（O(N)，仅在进度/副行高度变化后首次查询时执行）。
@@ -3234,11 +3291,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   }
 
   /// 获取或创建指定行的偏移弹簧。
-  Spring _perLineSpringFor(int index) => _perLineSprings.putIfAbsent(
-    index,
-    () =>
-        Spring(mass: 1.0, damping: 15.0, stiffness: 100.0, initialPosition: 0),
-  );
+  Spring _perLineSpringFor(int index) =>
+      _perLineSprings.putIfAbsent(index, createLineStaggerSpring);
 
   /// 建立（或接管）一轮级联错峰。
   ///
@@ -3248,9 +3302,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// - [preStarted] = false：切行帧调用，[leadMs] 忽略，锚行延迟钉在
   ///   `K×步长` 预算内。
   ///
-  /// 接管旧轮次时只对「仍按住」的行结算抵消量（视觉位置不变）。预启动接管
-  /// 不重按正在回弹途中的行（冻结在半空会「一阵一顿」）；回落路径在切行帧
-  /// 建立，所有行都按新时间线重新按住（与历史行为一致）。
+  /// 接管旧轮次时先结算「仍按住」的行（视觉位置与速度不变），再把所有行按
+  /// 新时间线重新按住；途中的行在等待期内继续走完上一段。
   void _startCascadeRound({
     required int anchorLine,
     required bool preStarted,
@@ -3266,23 +3319,17 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 期望锚行延迟：预启动 = 剩余提前量；回落 = K×步长预算。
     final double desired = preStarted
         ? leadMs.clamp(0.0, rawNeed)
-        : math.min(rawNeed, _staggerCompWindowSteps * step);
-    final double scale = rawNeed > 0.01
-        ? (desired / rawNeed).clamp(0.0, 1.0)
-        : 1.0;
+        : math.min(rawNeed, kStaggerCompWindowSteps * step);
+    final double scale = staggerScale(rawNeed, desired);
     // 抵消基准：新时间线从当前 posY 起算，先按旧基准结算等待行残留，
     // 保证接管瞬间有效偏移连续（不产生瞬时位移）。
-    final double pendingHold = _cascadePosY - _scrollController.posY;
-    if (pendingHold.abs() > 0.01) {
-      for (final k in _delayStartTimes.keys) {
-        if ((_delayStartTimes[k] ?? -1) >= 0) {
-          final s = _perLineSpringFor(k);
-          s.setPosition(s.position + pendingHold, 0);
-          s.setTarget(0);
-        }
+    final double pendingHold = _cascadePosY - _shownPosY;
+    for (final k in _delayStartTimes.keys) {
+      if ((_delayStartTimes[k] ?? -1) >= 0) {
+        releaseStaggeredLine(_perLineSpringFor(k), pendingHold, _lastScrollVel);
       }
     }
-    _cascadePosY = _scrollController.posY;
+    _cascadePosY = _previousScrollTarget;
     final double now = _frameClockMs;
     final int end = math.min(_cleanedLines.length, anchorLine + _overscan);
     for (int i = start; i < end; i++) {
@@ -3291,9 +3338,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 跟着预滚上移——行距被压扁/重叠，且每轮被跳过的行不同，观感即
       // 「上拉起始位置异常、每次不一致」（真机日志实证：start 行自身
       // held=false 而相邻行 held=true）。
-      // 冻结正在回弹的行不会产生跳变：按住前后有效偏移都等于该行当前的
-      // 屏幕位置，释放时再从这里继续弹回；速度归零只表现为随大部队一起
-      // 停在原处等待，与其它等待行一致。
+      // 还在路上的行按住后照原速走完上一段，不会突然停住
+      // （见 [holdStaggeredLine]）。
+      _holdLine(i);
       _delayStartTimes[i] = now;
     }
     _delayStartTimes.removeWhere((k, _) => k < start);
@@ -3310,20 +3357,51 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   ///
   /// 用于 seek / 用户拖动 / 快连切 / 开关切回开启：这些场景的时间线已不可信，
   /// 必须显式释放，避免「永不释放」的残留。
-  void _endCascadeRound({required bool releaseHeld}) {
+  ///
+  /// 抵消量按上一帧的滚动位置结算，本帧的手指位移 / 跳变不会被算进残留偏移。
+  /// [keepVelocity] 为 false：滚动已被手指或跳转接管，不再补偿滚动速度。
+  void _endCascadeRound({
+    required bool releaseHeld,
+    bool keepVelocity = true,
+  }) {
+    final double scrollVel = keepVelocity ? _lastScrollVel : 0;
     if (_cascadeRound == null && _delayStartTimes.isEmpty) return;
     frameWorkCounters?.countCascadeRelease();
     if (releaseHeld) {
-      final double holdOffset = _cascadePosY - _scrollController.posY;
+      final double holdOffset = _cascadePosY - _shownPosY;
       for (final k in _delayStartTimes.keys) {
         if ((_delayStartTimes[k] ?? -1) >= 0) {
-          final s = _perLineSpringFor(k);
-          s.setPosition(s.position + holdOffset, 0);
-          s.setTarget(0);
+          releaseStaggeredLine(_perLineSpringFor(k), holdOffset, scrollVel);
           _delayStartTimes[k] = -1;
         }
       }
     }
+    _cascadeRound = null;
+  }
+
+  /// 上一段滚动的终点（本帧可能已换成新目标，故取上一帧记录的值）。
+  double get _previousScrollTarget =>
+      _lastFrameTargetY ?? _scrollController.posY;
+
+  /// 屏幕上已显示的滚动位置（上一帧）。登记发生在本帧滚动之后时，按它结算
+  /// 才不会让所有行先跟着走一帧再停住。
+  double get _shownPosY => _lastFramePosY ?? _scrollController.posY;
+
+  /// 开始等待：抵消基准必须已设为 [_previousScrollTarget]。
+  void _holdLine(int i) => holdStaggeredLine(
+    _perLineSpringFor(i),
+    _shownPosY - _cascadePosY,
+    _lastScrollVel,
+  );
+
+  /// 所有行立即回到各自位置，作废等待中的错峰（轮次一并作废）。
+  void _resetLineStagger() {
+    _delayStartTimes.clear();
+    for (final s in _perLineSprings.values) {
+      s.setPosition(0, 0);
+    }
+    _cascadePosY = _scrollController.posY;
+    _lastScrollVel = 0;
     _cascadeRound = null;
   }
 
@@ -3621,6 +3699,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 快速连切由 [_advanceAuxProgress] 直接吸附到目标。
     }
 
+    // 首次定位（打开播放页 / 切歌后歌词才到）是瞬移：本帧不错峰、不算滚动速度，
+    // 否则上一行会被推到当前行下方再弹回来。
+    final bool initialPlacement = !_scrollController.isPositioned;
+
     // 2. 推进滚动控制器（需要 lineHeight 与 intervalMs 计算目标 posY）
     if (_currentLineIndex >= 0) {
       // 不每帧查 MediaQuery：字号在 build 时缓存到 _cachedFontSize，
@@ -3677,9 +3759,18 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           _currentLineIndex,
           // 暂停时视为 seeking 模式（固定弹簧参数），播放时用动态参数
           isSeeking: !widget.isPlaying,
-          lineHeight: currentLineHeight,
+          // 用副行动画的终值算目标，见 [_transDeltaTargetBefore]
+          lineHeight: slotFocus
+              ? currentLineHeight
+              : currentLineHeight -
+                    _transExtraHeightFor(_currentLineIndex) +
+                    _transExtraTargetFor(_currentLineIndex),
           intervalMs: intervalMs,
-          lineTop: currentLineTop,
+          lineTop: slotFocus
+              ? currentLineTop
+              : currentLineTop -
+                    _transDeltaBefore(_currentLineIndex) +
+                    _transDeltaTargetBefore(_currentLineIndex),
           // 间奏激活或占位还在收起时都用柔和 spring（stiffness=40, damping=10），
           // 让歌词跟随占位收起时有阻尼感而非瞬移
           isInterludeActive: _interludeExpandProgress > 0.01,
@@ -3715,6 +3806,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 「向上飞很高才收起」（真机 QQ20261107）。该边界的位移由占位收起动画
       // 主导（~750ms，与圆点消失同步），不需要预滚动补偿。
       if (staggerOff &&
+          LyricPreferences.instance.lineStagger &&
           _interludeExpandProgress <= 0.01 &&
           nextLine < _cleanedLines.length) {
         final int nextStartMs = _cleanedLines[nextLine].startTime;
@@ -3773,14 +3865,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                   (nextLine < _lineHeights.length
                       ? _lineHeights[nextLine]
                       : mainLineHeightPre) +
-                  _transExtraHeightFor(nextLine),
+                  _transExtraTargetFor(nextLine, nextFocus: nextLine),
               intervalMs: nextIntervalMs,
               lineTop:
                   (nextLine < _lineTops.length
                       ? _lineTops[nextLine]
                       : nextLine * mainLineHeightPre) +
                   _interludeOffsetBefore(nextLine) +
-                  _transDeltaBefore(nextLine),
+                  _transDeltaTargetBefore(nextLine, nextFocus: nextLine),
               // 预启动推进不用柔和间奏参数：占位收起期间恰逢预启动时，
               // 用动态参数保证边界时刻弹簧状态与正常切行一致。
               isInterludeActive: false,
@@ -3788,8 +3880,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             );
           }
         }
-      } else if (!staggerOff && _cascadeRound != null) {
-        // 开关切回开启：旧轮次的时间线口径已不适用，立即收口，避免
+      } else if ((!staggerOff || !LyricPreferences.instance.lineStagger) &&
+          _cascadeRound != null) {
+        // 开关切回开启（或整体关闭错峰）：旧轮次的时间线口径已不适用，立即收口，避免
         // 步骤 8 的开启模式登记与残留轮次叠加。
         _endCascadeRound(releaseHeld: true);
       }
@@ -4054,6 +4147,17 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         );
       }
     }
+    // 用户拖动 / 等待回弹期间不做错峰：滚动由手指决定，按住或反向弹开任何
+    // 一行都会让它脱离手指。已按住的行原地松开，残留偏移交给弹簧收掉。
+    final bool scrollHeldByUser =
+        _scrollController.isUserScrolling ||
+        _scrollController.isWaitingForAutoReturn;
+    if (scrollHeldByUser) {
+      _endCascadeRound(releaseHeld: true, keepVelocity: false);
+    }
+    if (initialPlacement) {
+      _resetLineStagger();
+    }
     if (_currentLineIndex >= 0 && _currentLineIndex != _previousLineIndex) {
       // 副行目标依赖当前行索引：**任何**行切换（含 seek / 快连切 / 头部间奏
       // 结束后的焦点接管）都必须作废并重算，不完全依赖逐帧签名比对——
@@ -4085,20 +4189,20 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // 快速连切兜底：跳过级联登记（延迟 60~750ms 永远等不到释放），
         // 直接把全部偏移弹簧归零、抵消基准对齐当前位置。
         _cascadeTopLine = math.max(0, _currentLineIndex - _cascadeTopLimit);
-        _delayStartTimes.clear();
-        for (final s in _perLineSprings.values) {
-          s.setPosition(0, 0);
-        }
-        _cascadePosY = _scrollController.posY;
-        // 轮次一并作废（快连切路径不消费时间线）。
-        _cascadeRound = null;
+        _resetLineStagger();
+      } else if (initialPlacement) {
+        _cascadeTopLine = _computeCascadeTopLine();
+      } else if (scrollHeldByUser || !LyricPreferences.instance.lineStagger) {
+        // 不登记新一轮：所有行随全局滚动一起移动，只把残留偏移收完。
+        _endCascadeRound(releaseHeld: true);
+        _cascadeTopLine = _computeCascadeTopLine();
       } else if (LyricPreferences.instance.staggerFromCurrentLine &&
           !_reduceMotion) {
         // 「错峰从当前行上方开始」开启：旧轮次口径不适用，先结算释放，
         // 再沿用历史登记（起点 = 当前行上一行领头）。
         _endCascadeRound(releaseHeld: true);
-        // 抵消基准对齐切换帧：开启模式的登记不带压缩，基准必须为当前 posY。
-        _cascadePosY = _scrollController.posY;
+        // 抵消基准 = 上一段滚动的终点，途中的行由弹簧接着走完。
+        _cascadePosY = _previousScrollTarget;
         _cascadeTopLine = _computeCascadeTopLine();
         final double now = _frameClockMs;
         final int startI = _cascadeTopLine;
@@ -4108,7 +4212,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         );
         final int staggerStartLine = math.max(0, _currentLineIndex - 1);
         for (int i = startI; i < endI; i++) {
-          _delayStartTimes[i] = i < staggerStartLine ? -1 : now;
+          if (i < staggerStartLine) {
+            _delayStartTimes[i] = -1;
+          } else {
+            _holdLine(i);
+            _delayStartTimes[i] = now;
+          }
         }
         _delayStartTimes.removeWhere((k, _) => k < startI);
       } else if (_cascadeRound?.anchorLine == _currentLineIndex) {
@@ -4147,17 +4256,14 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // ——「上拉到位时速度突变」，有翻译副行（行块更高、目标随副行展开而
     // 持续移动）时更明显。释放时注入 `-滚动速度` 作初速，屏幕速度从 0
     // 连续过渡到弹簧回弹。
-    final double? prevPosYForVel = _lastFramePosY;
+    final double? prevPosYForVel = initialPlacement ? null : _lastFramePosY;
     final double scrollVel = (prevPosYForVel == null || dt <= 0)
         ? 0.0
         : ((posYNow - prevPosYForVel) / dt).clamp(-4000.0, 4000.0);
     if (!fastLineSwitch) {
       // AMLL 风格级联延迟：delayMs 为逐行累积延迟，baseStepMs 为当前错峰步长。
-      // 步长 / 上限 / 衰减均可由用户在设置页"歌词动画"调节（无极）。
-      // 循环外读一次偏好，避免每帧重复访问。
-      final double cascadeMaxDelay = LyricPreferences.instance.cascadeMaxDelayMs;
-      final double cascadeBaseStep = LyricPreferences.instance.cascadeBaseStepMs;
-      final double cascadeDecay = LyricPreferences.instance.cascadeStepDecay;
+      // 步长 / 上限 / 衰减均可由用户在设置页"歌词动画"调节（无极），
+      // 由 [LineStaggerCursor] 在循环外读一次。
       final bool staggerFromCurrent =
           LyricPreferences.instance.staggerFromCurrentLine;
       // 关闭模式下本轮的时间线（预启动 / 回落共用）；开启模式恒为 null。
@@ -4174,8 +4280,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       final int staggerStartLine = staggerFromCurrent
           ? math.max(0, _currentLineIndex - 1)
           : springStartI;
-      double delayMs = 0;
-      double baseStepMs = cascadeBaseStep;
       // —— 关闭模式的延迟压缩（统一口径） ——
       // 轮次已把「预启动」与「回落」合并成一条时间线：`scale` 只压缩锚行
       // 以上的行，锚行延迟 = (anchor−start)×步长×scale。
@@ -4184,17 +4288,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       //   回落路径          → scale 由 K×步长预算推出，滞后恒 ≤ K×步长。
       // 上方行必须一并压缩：等待期行被抵消量钉在切换瞬间位置，若只提前
       // 释放锚行而上方行仍被钉住，锚行回位时会向上叠进上方行（布局重叠）。
-      double currentCompMs = 0;
-      double aboveScale = 1.0;
-      if (round != null) {
-        aboveScale = round.scale;
-        currentCompMs = math.max(
-          0.0,
-          (round.anchorLine - round.startLine) *
-              cascadeBaseStep *
-              (1 - round.scale),
-        );
-      }
+      final LineStaggerCursor cursor = LineStaggerCursor(
+        anchorLine: anchorLine,
+        startLine: springStartI,
+        accumulateFrom: staggerStartLine,
+        scale: round?.scale ?? 1.0,
+      );
       // 时间线用**帧时钟**而非 Ticker 的 `elapsed`：非逐字歌词播放中会「收敛
       // 停帧」省电，Ticker 每次重启都把 elapsed 归零（见 _startTickerIfNeeded），
       // 跨重启用 elapsed 做差会得到负值 → 等待行的延迟永远算不满、被抵消量
@@ -4203,42 +4302,36 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       final double nowMs = _frameClockMs;
       // 抵消量：切换帧为 0，随全局 posY 上移而增大（= 该行"本该已经走掉"的距离）
       final double holdOffset = _cascadePosY - posYNow;
-      // 上方行压缩仅在「关闭模式且补偿生效」（aboveScale != 1.0）时发生，
-      // 折叠成局部布尔：循环内只查局部变量，避免每行重复判断偏好与乘法。
-      final bool scaleAboveLines = aboveScale != 1.0;
       bool anyHeldInWindow = false;
       for (int i = springStartI; i < springEndI; i++) {
-        // 关闭模式补偿：到达锚行时先一次性前移 currentCompMs（使锚行延迟
+        // 关闭模式补偿：到达锚行时先一次性前移补偿量（使锚行延迟
         // 等于 (anchor−start)×步长×scale），再参与本行的释放判定；锚行
         // 以下以补偿后的基准继续累加，相对节奏不变（上限 min(·, maxDelay)
-        // 照常作用于补偿后的值）。开启模式 currentCompMs=0，减法恒等。
-        if (i == anchorLine) {
-          delayMs -= currentCompMs;
-        }
+        // 照常作用于补偿后的值）。开启模式补偿量为 0，减法恒等。
+        cursor.enter(i);
         final double? start = _delayStartTimes[i];
         final bool held = start != null && start >= 0;
         if (held) {
           anyHeldInWindow = true;
-          // 惰性求值：lineDelay（min + 条件乘法）只有等待期行会消费，
-          // 不为已释放行白算——稳态帧（绝大多数帧）整段少一次 min 与
-          // 条件乘法，基准实测比无补偿的原版还快（见 tmp/bench_cascade）。
-          final double effectiveDelayMs =
-              scaleAboveLines && i < anchorLine
-                  ? delayMs * aboveScale
-                  : delayMs;
-          if ((nowMs - start) >= math.min(effectiveDelayMs, cascadeMaxDelay)) {
+          // 等待期内继续走完上一段；静止的行弹簧已收敛，推进无效果。
+          _perLineSprings[i]?.tick(dt);
+          // 惰性求值：延迟只有等待期行会消费，不为已释放行白算。
+          if ((nowMs - start) >= cursor.delayOf(i)) {
             // 延迟到期 → 释放：弹簧起点 = 残留值 + 当前抵消量，目标 0。
             // 从抵消量接着弹回，而不是从 0 重新跳过去，保证整条曲线连续。
             // 初速注入 -滚动速度：等待期行屏幕速度恒 0，释放瞬间若从静止
             // 起飞会「速度突变」，这样做屏幕速度连续（见 scrollVel 注释）。
-            final s = _perLineSpringFor(i);
-            s.setPosition(s.position + holdOffset, -scrollVel);
-            s.setTarget(0);
+            // 本帧才登记、延迟为 0 的行没有真正停过：用登记时的同一位置与
+            // 速度抵消，弹簧恢复原状，否则等于凭空推它一把（上一行向下弹）。
+            releaseStaggeredLine(
+              _perLineSpringFor(i),
+              start < nowMs ? holdOffset : _cascadePosY - _shownPosY,
+              start < nowMs ? scrollVel : _lastScrollVel,
+            );
             _delayStartTimes[i] = -1;
           }
         } else {
           // 已释放（或从未参与级联）：正常推进弹簧直到收敛。
-          // 等待期内刻意不 tick —— 弹簧冻结在残留基数上，作为释放时的起点。
           _perLineSprings[i]?.tick(dt);
         }
         if (i < _reusedPerLineOffsets.length &&
@@ -4251,12 +4344,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // 「错峰从当前行开始」开启时：起点行（当前行-1）之前的行不累加延迟
         // ——起点行 delay=0，当前行带一步延迟，向下逐行递增（上方行即使有
         // 残留登记也早已释放，累加值无效）。
-        if (!staggerFromCurrent || i >= staggerStartLine) {
-          delayMs += baseStepMs;
-        }
-        if (i >= anchorLine) {
-          baseStepMs *= cascadeDecay;
-        }
+        cursor.leave(i);
       }
       // 本轮已无等待行 → 收口。仅在本轮锚行已成为当前行之后判定：预启动
       // 窗口内 loop 上界（当前行 + overscan）可能少覆盖最后一行登记，提前
@@ -4290,14 +4378,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final bool posJumped =
         prevPosY != null && (posYNow - prevPosY).abs() > linePitch * 2;
     if (targetJumped || posJumped) {
+      // 按上一帧位置结算：本帧的跳变随滚动直接到位，不算进残留偏移
+      _endCascadeRound(releaseHeld: true, keepVelocity: false);
       _cascadePosY = posYNow;
-      _endCascadeRound(releaseHeld: true);
     }
     // 用户拖动 / 等待回弹期间不做抵消：手动滚动没有"切换前位置"可言，
     // 抵消会让手指下的歌词出现橡皮筋拖尾。
     if (userBusy) {
       _cascadePosY = posYNow;
     }
+    _lastScrollVel = scrollVel;
     _lastFramePosY = posYNow;
     _lastFrameTargetY = targetYNow;
 
@@ -5224,6 +5314,15 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 优先级更高。混色后再兜底提升明度（≥0.78），保证深色背景上的可读性；
     // 仅抬升明度、保留色相与饱和度，视觉上仍是封面色调的浅色。
     final customTextColor = LyricPreferences.instance.customTextColor;
+    final double darkness = widget.forceDarkBackground
+        ? ThemeTransitionScope.maybeOf(context)?.darkness ?? 1
+        : 1;
+    LyricLayout.backgroundDarkness = darkness;
+    // 深底配色 → 浅底配色的连续过渡；自定义文字色不受影响。
+    int? adapt(int? onDark, Color Function(Color) onLight, Color? source) =>
+        onDark == null || source == null || darkness >= 1
+        ? onDark
+        : Color.lerp(onLight(source), Color(onDark), darkness)!.toARGB32();
     _activeLineColorValue = resolveActiveLineColorValue(
       useDynamicColor: widget.forceDarkBackground &&
           LyricPreferences.instance.useDynamicLyricColor,
@@ -5231,6 +5330,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       customTextColor: customTextColor,
       mixRatio: LyricPreferences.instance.dynamicColorMixRatio,
     );
+    if (customTextColor == null) {
+      _activeLineColorValue = adapt(
+        _activeLineColorValue,
+        activeLineColorOnLight,
+        widget.accentColor,
+      );
+    }
     // 上方行是否跟随已播颜色：独立开关，默认关闭（= 历史白色背景行）。
     _aboveLineColorValue =
         LyricPreferences.instance.useAboveLinesPlayedColor
@@ -5264,18 +5370,23 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       } else {
         _gradientAccentValue = widget.accentColor?.toARGB32();
       }
+      _gradientAccentValue = adapt(
+        _gradientAccentValue,
+        gradientAccentOnLight,
+        _gradientAccentValue == null ? null : Color(_gradientAccentValue!),
+      );
     } else {
       _gradientAccentValue = null;
     }
     // 根据主题亮度设置歌词文字颜色：
-    // - AM 风格（forceDarkBackground=true）→ 始终白色
+    // - AM 风格（forceDarkBackground=true）→ 白色；浅色流光背景上为黑色
     // - 深色主题 → 白色
     // - 浅色主题 → 黑色
     final isLightTheme = Theme.of(context).brightness == Brightness.light;
     LyricLayout.textColorValue = customTextColor?.toARGB32() ??
-        ((widget.forceDarkBackground || !isLightTheme)
-            ? 0xFFFFFFFF
-            : 0xFF000000);
+        (widget.forceDarkBackground
+            ? amForegroundOf(context).toARGB32()
+            : (isLightTheme ? 0xFF000000 : 0xFFFFFFFF));
 
     // 拦截系统返回手势：选择（复制）模式激活时，返回先退出选择模式回到
     // 卡拉OK歌词，而不是直接退出宿主播放页（真机反馈：手势返回直接退出
@@ -6249,8 +6360,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   ///
   /// [top] / [width] / [height] 为视口坐标下的块矩形；[pivotX] / [pivotY] 为
   /// **块内**缩放中心（与旧 `Alignment(alignX, alignY)` 等价）。
-  /// [tint] 非空时用 `srcIn` 换成该颜色（保留模糊 alpha），为空时只按
-  /// [opacity] 调制 alpha（`dstIn`，保留烘焙 RGB）。
+  /// 用 `srcIn` 按 [tint]（为空时取当前歌词文字色）上色，保留模糊 alpha：
+  /// 深浅切换时文字色逐帧变化，不能依赖烘焙进图里的 RGB。
   void _drawBlurImage(
     Canvas canvas, {
     required ui.Image image,
@@ -6279,24 +6390,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       canvas.scale(scale, scale);
       canvas.translate(-pivotX, -pivotY);
     }
-    if (tint != null) {
-      _blurImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(
-          (tint >> 16) & 0xFF,
-          (tint >> 8) & 0xFF,
-          tint & 0xFF,
-          opacity,
-        ),
-        BlendMode.srcIn,
-      );
-    } else if (opacity < 0.999) {
-      _blurImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(255, 255, 255, opacity),
-        BlendMode.dstIn,
-      );
-    } else {
-      _blurImagePaint.colorFilter = null;
-    }
+    final int color = tint ?? LyricLayout.textColorValue;
+    _blurImagePaint.colorFilter = ColorFilter.mode(
+      Color.fromRGBO(
+        (color >> 16) & 0xFF,
+        (color >> 8) & 0xFF,
+        color & 0xFF,
+        opacity,
+      ),
+      BlendMode.srcIn,
+    );
     canvas.drawImageRect(image, src, dst, _blurImagePaint);
     canvas.restore();
   }
@@ -7394,14 +7497,15 @@ class _LyricSelectionPainter extends CustomPainter {
   /// 缓存签名：lines/行高代次、字号、视口宽任一变化即整体重建。
   String _cacheSig = '';
 
-  /// 未选中行块底色：白色 8%（恒深色歌词面上的一层淡框）。
-  static const Color _unselectedBoxColor = Color(0x14FFFFFF);
+  /// 未选中行块底色：歌词文字色 8%（歌词面上的一层淡框）。
+  static Color get _unselectedBoxColor =>
+      Color(LyricLayout.textColorValue).withValues(alpha: 0x14 / 255);
 
   /// 取（或懒建）指定行的行文本 TextPainter 列表。
   List<TextPainter> _textCacheFor(int lineIndex, double fontSize) {
     final s = state;
     final String sig = '${s._linesGeneration}|${s._lineHeightsGeneration}'
-        '|$fontSize|${s._viewportWidth}';
+        '|$fontSize|${s._viewportWidth}|${LyricLayout.textColorValue}';
     if (sig != _cacheSig) {
       _cacheSig = sig;
       _disposeMainCache();
@@ -7466,7 +7570,8 @@ class _LyricSelectionPainter extends CustomPainter {
   TextPainter? _auxPainterFor(int lineIndex, bool useRoma, double fontSize) {
     final s = state;
     final String sig =
-        '${s._linesGeneration}|$fontSize|${s._viewportWidth}|$useRoma';
+        '${s._linesGeneration}|$fontSize|${s._viewportWidth}|$useRoma'
+        '|${LyricLayout.textColorValue}';
     if (sig != _auxCacheSig) {
       _auxCacheSig = sig;
       _disposeAuxCache();
@@ -7491,7 +7596,7 @@ class _LyricSelectionPainter extends CustomPainter {
       text: TextSpan(
         text: aux,
         style: LyricLayout.auxStyle(fontSize).copyWith(
-          color: Colors.white.withValues(alpha: 0.70),
+          color: Color(LyricLayout.textColorValue).withValues(alpha: 0.70),
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -7517,7 +7622,12 @@ class _LyricSelectionPainter extends CustomPainter {
     final Color? accent = s.widget.accentColor;
     final Color selBase = accent == null
         ? const Color(0xFFFFFFFF)
-        : Color.lerp(accent, Colors.white, 0.25)!;
+        // 浅色流光背景上是黑字，底块要更浅才可读
+        : Color.lerp(
+            accent,
+            Colors.white,
+            ui.lerpDouble(0.65, 0.25, LyricLayout.backgroundDarkness)!,
+          )!;
     final Color selStart = selBase.withValues(alpha: 0.80);
     final Color selEnd = selBase.withValues(alpha: 0.60);
 

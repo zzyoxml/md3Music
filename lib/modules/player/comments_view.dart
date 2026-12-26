@@ -29,6 +29,7 @@ import '../../services/kugou_api/comment_thread.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
 import 'comment_sort_filter_bar.dart';
+import '../../widgets/theme_transition_scope.dart';
 
 /// 统一的评论面板入口。
 ///
@@ -875,9 +876,9 @@ class _CommentsViewState extends State<CommentsView> {
     final Color usernameColor;
 
     if (widget.isAmStyle) {
-      primaryTextColor = Colors.white;
-      secondaryTextColor = const Color(0xB3FFFFFF);
-      usernameColor = const Color(0xB3FFFFFF);
+      primaryTextColor = amForegroundOf(context);
+      secondaryTextColor = amForegroundOf(context).withValues(alpha: 0xB3 / 255);
+      usernameColor = amForegroundOf(context).withValues(alpha: 0xB3 / 255);
     } else {
       final colorScheme = Theme.of(context).colorScheme;
       primaryTextColor = colorScheme.onSurface;

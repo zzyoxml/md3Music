@@ -13,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 ///
 /// 背景模式下 `ThemeData` 已把 `scaffoldBackgroundColor` /
 /// `appBarTheme` / `navigationRailTheme` 调成透明或半透明
-/// （见 `app.dart::_applyBackgroundOverrides`），但**桌面壳自建的这层
+/// （见 `app_theme_builder.dart::buildAppTheme`），但**桌面壳自建的这层
 /// Material 不受那些 ThemeData 影响** —— 必须单独处理。
 ///
 /// 这里做**源码级**断言：这类"壳层不透明盖住背景"很难靠行为测试稳定覆盖，

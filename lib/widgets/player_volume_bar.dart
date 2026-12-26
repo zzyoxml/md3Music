@@ -12,6 +12,7 @@ import '../core/services/usb_audio_service.dart';
 import '../core/utils/app_haptics.dart';
 import '../modules/player/player_volume_state.dart';
 import '../providers/player_provider.dart';
+import 'theme_transition_scope.dart';
 
 /// 常驻音量条（横屏控制页用，MD/AM 两版共用）。
 ///
@@ -228,7 +229,7 @@ class _PlayerVolumeBarState extends State<PlayerVolumeBar> {
     final Color inactive = usbExclusive
         ? Colors.green.withValues(alpha: 0.4)
         : (widget.amStyle
-              ? Colors.white38
+              ? amForegroundOf(context).withValues(alpha: 0.38)
               : Color.lerp(cs.surfaceContainerHighest, cs.outlineVariant, 0.75)!);
     // 已设置段：静音时与未设置段同灰（整条读起来是"没有声音"）；
     // 否则 USB 独占绿（与原弹窗模式徽标一致）、按皮肤取主题色/白
@@ -236,10 +237,10 @@ class _PlayerVolumeBarState extends State<PlayerVolumeBar> {
         ? inactive
         : (usbExclusive
               ? Colors.green
-              : (widget.amStyle ? Colors.white : cs.primary));
+              : (widget.amStyle ? amForegroundOf(context) : cs.primary));
     // 喇叭与百分数压灰：它们是标注信息，不该与滑条抢视觉重量
     final Color labelColor = widget.amStyle
-        ? Colors.white70
+        ? amForegroundOf(context).withValues(alpha: 0.7)
         : cs.onSurfaceVariant;
     final track = PlayerVolumeTrackBar(
       value: value,

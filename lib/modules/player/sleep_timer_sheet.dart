@@ -10,6 +10,7 @@ import '../../providers/player_provider.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_sheet.dart';
 import '../../widgets/player_top_bar_actions.dart';
+import '../../widgets/theme_transition_scope.dart';
 
 /// 定时下限（分钟）：钟点制换算出的到点时长不足 1 分钟时按此收口。
 /// （常量随表盘自实现一并移除，从 sleep_timer_dial.dart 迁来。）
@@ -40,9 +41,9 @@ class SleepTimerPillStyle {
   /// **已知对比度欠账（本轮按决定不动配色）**：压在浅色封面或自定义壁纸上约 2.3:1，
   /// 不足图标 3:1 / 文字 4.5:1。保留是因为 AM 顶栏本来就是深色蒙版上的玻璃质感；
   /// 真要修应在文字下再压一层暗底托，单纯提 alpha 会把透底感一起丢掉。
-  static SleepTimerPillStyle amOf() => SleepTimerPillStyle(
-    backgroundColor: Colors.white.withValues(alpha: 0.15),
-    foregroundColor: Colors.white,
+  static SleepTimerPillStyle amOf(BuildContext context) => SleepTimerPillStyle(
+    backgroundColor: amForegroundOf(context).withValues(alpha: 0.15),
+    foregroundColor: amForegroundOf(context),
   );
 }
 

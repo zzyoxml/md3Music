@@ -104,6 +104,7 @@ import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/utils/lyric_credit_filter.dart';
 import '../../widgets/flowing_background_style.dart';
+import '../../widgets/md3_lyric_preferences.dart';
 import 'lyric_animation_settings_page.dart';
 import '../../widgets/seed_color_picker.dart';
 import '../../widgets/settings_preview/shell_layout_preview.dart';
@@ -276,7 +277,9 @@ class _SettingsPageState extends State<SettingsPage>
   bool _useDuetLayout = false;
   // AM 歌词整体水平位置（默认置左）；与 _useDuetLayout 互斥。
   LyricPosition _lyricPosition = LyricPosition.left;
+  LyricPosition _md3LyricPosition = Md3LyricPreferences.defaultPosition;
   bool _lyricEcoMode = false;
+  bool _lyricLineStagger = LyricPreferences.defaultLineStagger;
   bool _lyricDynamicColor = false;
   // 当前行以上的行是否跟随已播颜色（独立开关，默认关闭）
   bool _lyricAboveLinesPlayedColor = false;
@@ -1167,7 +1170,9 @@ class _SettingsPageState extends State<SettingsPage>
       _pearMeshBlurScale = LyricPreferences.instance.pearMeshBlurScale;
       _useDuetLayout = LyricPreferences.instance.useDuetLayout;
       _lyricPosition = LyricPreferences.instance.lyricPosition;
+      _md3LyricPosition = Md3LyricPreferences.instance.position;
       _lyricEcoMode = LyricPreferences.instance.ecoMode;
+      _lyricLineStagger = LyricPreferences.instance.lineStagger;
       _lyricDynamicColor = LyricPreferences.instance.useDynamicLyricColor;
       _lyricAboveLinesPlayedColor =
           LyricPreferences.instance.useAboveLinesPlayedColor;
@@ -3376,11 +3381,20 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   /// 写入 AM 歌词水平位置。对唱开启时下拉已禁用，这里只保留同值守卫。
+  /// 当前播放页风格的歌词位置（两套播放页分别保存）。
+  LyricPosition get _activeLyricPosition =>
+      _useAmStylePlayer ? _lyricPosition : _md3LyricPosition;
+
   void _selectLyricPosition(LyricPosition position) {
-    if (_lyricPosition == position) return;
+    if (_activeLyricPosition == position) return;
     AppHaptics.lightImpact(HapticCategory.control);
-    setState(() => _lyricPosition = position);
-    LyricPreferences.instance.setLyricPosition(position);
+    if (_useAmStylePlayer) {
+      setState(() => _lyricPosition = position);
+      LyricPreferences.instance.setLyricPosition(position);
+    } else {
+      setState(() => _md3LyricPosition = position);
+      Md3LyricPreferences.instance.setPosition(position);
+    }
   }
 
   /// 自定义「歌词作者信息」过滤正则的弹层（参考 EchoMusic 过滤表达式设置）。
@@ -5718,7 +5732,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 「歌词效果」三级子页：AM 歌词的对唱 / 取色 / 模糊 / 辉光 / 省电模式。
+  /// 「歌词效果」三级子页（两套播放页共用）：对唱 / 取色 / 模糊 / 辉光 / 省电模式。
   Widget _buildLyricEffectSubpage(ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5729,14 +5743,12 @@ class _SettingsPageState extends State<SettingsPage>
         AppSwitchTile(
           title: const Text('男女对唱歌词优化'),
           value: _useDuetLayout,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useDuetLayout = v);
-                  LyricPreferences.instance.setUseDuetLayout(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useDuetLayout = v);
+            LyricPreferences.instance.setUseDuetLayout(v);
+          },
         ),
-        // 歌词整体水平位置（仅 AM 播放页）。与「男女对唱歌词优化」互斥：
+        // 歌词整体水平位置（两套播放页分别保存，此处改当前风格的值）。与「男女对唱歌词优化」互斥：
         // 对唱开启时逐行对齐接管，下拉灰显禁用但保留已选值；关闭后恢复可用。
         // M3E 字段式下拉：初始选中值由 M3EDropdownItem.selected 表达，
         // 每次 build 按当前值重建 items；同值必须早退，避免
@@ -5751,17 +5763,18 @@ class _SettingsPageState extends State<SettingsPage>
               Text(
                 _useDuetLayout
                     ? '男女对唱优化已接管对齐（男左 / 女右 / 合居中）'
-                    : 'AM 歌词行的水平对齐方式',
+                    : '歌词行的水平对齐方式，两种播放页风格分别保存',
               ),
               const Gap(AppSpacing.sm),
               TvDropdownMenu<LyricPosition>(
-                enabled: _useAmStylePlayer && !_useDuetLayout,
+                key: ValueKey<bool>(_useAmStylePlayer),
+                enabled: !_useDuetLayout,
                 items: [
                   for (final position in LyricPosition.values)
                     M3EDropdownItem(
                       label: lyricPositionLabel(position),
                       value: position,
-                      selected: _lyricPosition == position,
+                      selected: _activeLyricPosition == position,
                     ),
                 ],
                 singleSelect: true,
@@ -5787,19 +5800,20 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         // 歌词动态字体颜色：当前行按「(1-比例) 白 + 比例 封面提取色」混色
-        // （仅 AM 播放器；比例在「歌词动画」页调节）
+        // （比例在「歌词动画」页调节）。M3E 播放页的主题色也一并取自封面
         // search: 动态颜色 混色
         AppSwitchTile(
           title: const Text('歌词动态颜色'),
+          subtitle: _useAmStylePlayer
+              ? null
+              : const Text('歌词当前行与整个播放页都使用封面颜色'),
           value: _lyricDynamicColor,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricDynamicColor = v);
-                  LyricPreferences.instance.setUseDynamicLyricColor(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricDynamicColor = v);
+            LyricPreferences.instance.setUseDynamicLyricColor(v);
+          },
         ),
-        // 动态赋色方式：仅 AM 播放器且「歌词动态颜色」开启时显示。
+        // 动态赋色方式：「歌词动态颜色」生效时显示（两套播放页共用）。
         // 「整行赋色」= 当前行统一使用封面混色（历史行为）；「渐变赋色」=
         // 扫光带内用封面原色（不混色）向白过曝、已播侧纯白，唱到之处
         // 封面色过曝成白（光学感）；「背景增透」= 条带取当前行背后实拍
@@ -5808,7 +5822,7 @@ class _SettingsPageState extends State<SettingsPage>
         // M3E 字段式下拉：初始选中值由 M3EDropdownItem.selected 表达，
         // 每次 build 按当前值重建 items；同值早退，避免 setItems 回调引发回环。
         // search: 赋色 整行 渐变 过曝 封面色 背景增透 增透
-        if (_lyricDynamicColor && _useAmStylePlayer)
+        if (_lyricDynamicColor)
           ListTile(
             title: const Text('动态赋色方式'),
             subtitle: Column(
@@ -5859,22 +5873,22 @@ class _SettingsPageState extends State<SettingsPage>
             ),
           ),
         // 上方已播行跟随已播颜色：当前行以上的行（清晰层 + 模糊层）改用
-        // 当前行已播字的高亮色。独立开关，颜色来源仍是「歌词动态颜色」
-        // 或自定义歌词文字色；两者都没启用时本开关无视觉变化。
+        // 当前行已播字的高亮色。独立开关，AM 的颜色来源是「歌词动态颜色」
+        // 或自定义歌词文字色，两者都没启用时无视觉变化；M3E 恒有主题高亮色。
         // search: 上方 已播 已唱 模糊层 高亮
         AppSwitchTile(
           title: const Text('上方行使用已播颜色'),
-          subtitle: const Text(
-            '当前行以上的歌词行（含模糊层）使用已播颜色；'
-            '需开启歌词动态颜色或设置歌词文字颜色',
+          subtitle: Text(
+            _useAmStylePlayer
+                ? '当前行以上的歌词行（含模糊层）使用已播颜色；'
+                      '需开启歌词动态颜色或设置歌词文字颜色'
+                : '当前行以上的歌词行保留高亮颜色',
           ),
           value: _lyricAboveLinesPlayedColor,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricAboveLinesPlayedColor = v);
-                  LyricPreferences.instance.setUseAboveLinesPlayedColor(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricAboveLinesPlayedColor = v);
+            LyricPreferences.instance.setUseAboveLinesPlayedColor(v);
+          },
         ),
         // search: 高斯模糊 模糊
         AppSwitchTile(
@@ -5882,23 +5896,19 @@ class _SettingsPageState extends State<SettingsPage>
           // 标题说明了是什么，副标题只留影响决策的功耗代价
           subtitle: const Text('高功耗'),
           value: _useGaussianBlur,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useGaussianBlur = v);
-                  LyricPreferences.instance.setUseGaussianBlur(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useGaussianBlur = v);
+            LyricPreferences.instance.setUseGaussianBlur(v);
+          },
         ),
         // search: 辉光 发光
         AppSwitchTile(
           title: const Text('歌词辉光效果'),
           value: _useGlowEffect,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useGlowEffect = v);
-                  LyricPreferences.instance.setUseGlowEffect(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useGlowEffect = v);
+            LyricPreferences.instance.setUseGlowEffect(v);
+          },
         ),
         // 辉光字符缩放：辉光的配套子开关。关闭后强调字只上浮 + 发光，
         // 不再放大与左右外扩（不随辉光总开关隐藏，避免开关列表跳动；
@@ -5911,12 +5921,10 @@ class _SettingsPageState extends State<SettingsPage>
             '（需开启歌词辉光效果）',
           ),
           value: _lyricGlowCharScale,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricGlowCharScale = v);
-                  LyricPreferences.instance.setUseGlowCharScale(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricGlowCharScale = v);
+            LyricPreferences.instance.setUseGlowCharScale(v);
+          },
         ),
         // search: 字幕 柔边 抗锯齿 字体 边缘 柔滑 平滑 锯齿 font smooth antialias
         AppSwitchTile(
@@ -5926,12 +5934,10 @@ class _SettingsPageState extends State<SettingsPage>
             '（默认关闭，开启后轻微增加绘制开销）',
           ),
           value: _lyricSoftEdge,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricSoftEdge = v);
-                  LyricPreferences.instance.setSoftEdgeAntiAlias(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricSoftEdge = v);
+            LyricPreferences.instance.setSoftEdgeAntiAlias(v);
+          },
         ),
         // 平衡行换行：长歌词行的断点由 DP 求「各行宽度最均匀」的方案，
         // 替代旧的「累加宽度超宽即换行」（后者会出现「第二行只剩两三个字」）。
@@ -5959,18 +5965,28 @@ class _SettingsPageState extends State<SettingsPage>
             LyricPreferences.instance.setAutoSpace(v);
           },
         ),
-        // 歌词省电模式：AM 播放器歌词界面锁定 60fps，上下滑动歌词时临时解锁。
+        // 切行时各行先后跟上（AM 与 M3E 共用）；步长等参数在「歌词动画」页调节。
+        // search: 异步 异步移动 错峰 切行 滞后 跟随 滚动 级联
+        AppSwitchTile(
+          title: const Text('歌词异步移动'),
+          subtitle: const Text('换行时各行依次跟上；关闭后整体同步移动'),
+          value: _lyricLineStagger,
+          onChanged: (v) {
+            setState(() => _lyricLineStagger = v);
+            LyricPreferences.instance.setLineStagger(v);
+          },
+        ),
+        // 歌词省电模式：逐字歌词锁定 60fps；AM 上下滑动歌词时临时解锁
+        // （M3E 的滑动由列表自身满帧驱动，不受限）。
         // 排在特效末尾：它是上面几项高功耗特效的性能兜底。
         // search: 省电 限帧
         AppSwitchTile(
           title: const Text('歌词省电模式'),
           value: _lyricEcoMode,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricEcoMode = v);
-                  LyricPreferences.instance.setEcoMode(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricEcoMode = v);
+            LyricPreferences.instance.setEcoMode(v);
+          },
         ),
       ],
     );

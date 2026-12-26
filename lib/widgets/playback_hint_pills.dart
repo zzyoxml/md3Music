@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/theme/app_dimens.dart';
 import '../providers/player_provider.dart';
 import 'player_seek_bar.dart';
+import 'theme_transition_scope.dart';
 
 /// 时间行提示的显示模型：只看「缓冲中」「音频过渡中」「伴唱加载中」「伴唱中」四条。
 ///
@@ -154,10 +155,10 @@ class _HintPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final background = amStyle
-        ? Colors.white.withValues(alpha: 0.16)
+        ? amForegroundOf(context).withValues(alpha: 0.16)
         : colorScheme.secondaryContainer;
     final foreground = amStyle
-        ? Colors.white
+        ? amForegroundOf(context)
         : colorScheme.onSecondaryContainer;
     return Container(
       height: PlayerSeekBar.labelRowHeight,

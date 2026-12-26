@@ -11,7 +11,9 @@ import 'flowing_background_palette.dart';
 import 'flowing_background_style.dart';
 import 'flowing_background_uniforms.dart';
 import 'flowing_gradient_painter.dart';
+import '../core/theme/app_theme_builder.dart' show kAppThemeAnimationDuration;
 import 'flowing_palette_transition.dart';
+import 'theme_transition_scope.dart';
 import 'pear_mesh_background.dart';
 import 'pear_mesh_background_uniforms.dart';
 import 'pear_mesh_field.dart';
@@ -38,7 +40,7 @@ import 'pear_mesh_field.dart';
 ///   （含缓存命中）直接生效，不播「兜底 → 当前色」动画；
 /// - 跟随 `Theme.brightness`：深色模式走 [buildDeepFlowingPalette] 压暗档
 ///   （pigment/基底更暗、略降饱和）；浅色模式按 [followTheme] 区分：
-///   false（AM 页，恒为白字）保持原色，true（MD3 页，深色文字）走
+///   false（恒为白字的宿主）保持原色，true（浅色模式用深色文字）走
 ///   [buildLightFlowingPalette] 粉彩档并叠一层 surface 薄罩保证可读性；
 /// - 过渡期会临时占用共享节拍（含**暂停态切歌**，最长约 0.93s），
 ///   收敛后立即解绑，稳态仍是「暂停零帧源」。
@@ -64,12 +66,15 @@ class FlowingBackground extends StatefulWidget {
   /// 梨形网格模糊强度倍率（相对基准 σ；见 [kPearMeshDefaultBlurScale]）。
   final double pearMeshBlurScale;
 
-  /// 宿主的文字颜色是否跟随主题（MD3 播放页 = true）。
+  /// 宿主的文字颜色是否跟随主题（MD3 播放页；AM 播放页未开歌手写真时）。
   ///
   /// true：浅色主题用粉彩档，且明暗两档都叠 `colorScheme.surface` 薄罩，
   /// 让 onSurface / primary 文字保持可读。
-  /// false（默认，AM 播放页）：宿主恒为深底白字，自带黑色蒙版，不做浅色化。
+  /// false（默认）：宿主恒为深底白字，自带黑色蒙版，不做浅色化。
   final bool followTheme;
+
+  /// [followTheme] 时深色模式是否也叠 surface 薄罩；AM 播放页自带黑色蒙版，不需要。
+  final bool veilInDark;
 
   /// [followTheme] 时 surface 薄罩的不透明度。
   ///
@@ -95,6 +100,7 @@ class FlowingBackground extends StatefulWidget {
     this.style = FlowingBackgroundStyle.classic,
     this.pearMeshBlurScale = kPearMeshDefaultBlurScale,
     this.followTheme = false,
+    this.veilInDark = true,
   });
 
   /// shader 资产路径（与 `pubspec.yaml` 的 `shaders:` 段、文件头对齐）。
@@ -1086,11 +1092,14 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   ///
   /// [rebuild] 为 false 时只更新过渡器、不 `setState`（供 [didChangeDependencies]
   /// 使用：那之后紧接着就会 build，读到的是最新快照）。
-  void _retargetPalette({bool rebuild = true}) {
+  void _retargetPalette({bool rebuild = true, Duration? duration}) {
     final target = _resolveTargetPalette(_tone);
     if (identical(target, _visibleTarget)) return;
     _visibleTarget = target;
-    final bool animating = _paletteCrossfade.retarget(target);
+    final bool animating = _paletteCrossfade.retarget(
+      target,
+      duration: duration,
+    );
     if (rebuild && mounted && !_disposed) setState(() {});
     // 回退路径靠这个信号重建基底渐变与光斑配色（shader 路径只当重绘用）。
     // 即使 `animating == false`（时长为 0 的即时生效）也要发一次，保证当帧可见。
@@ -1104,7 +1113,11 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// 同步明暗档位（首帧只定位不淡化，之后变化走交叉淡化）。
   void _syncTone() {
     final _FlowingTone tone;
-    if (Theme.of(context).brightness == Brightness.dark) {
+    // 播放页内与主题同时开始、同时结束，否则文字已变色而背景还没跟上
+    final ThemeTransitionScope? scope = widget.followTheme
+        ? ThemeTransitionScope.maybeOf(context)
+        : null;
+    if ((scope?.target ?? Theme.of(context).brightness) == Brightness.dark) {
       tone = _FlowingTone.deep;
     } else {
       tone = widget.followTheme ? _FlowingTone.light : _FlowingTone.original;
@@ -1119,7 +1132,10 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     }
     if (_tone == tone) return;
     _tone = tone;
-    _retargetPalette(rebuild: false);
+    _retargetPalette(
+      rebuild: false,
+      duration: scope == null ? null : kAppThemeAnimationDuration,
+    );
   }
 
   @override
@@ -1178,10 +1194,16 @@ class _FlowingBackgroundState extends State<FlowingBackground>
         background,
         ColoredBox(
           color: theme.colorScheme.surface.withValues(
-            alpha: FlowingBackground.themeVeilAlpha(
-              theme.brightness,
-              widget.style,
-            ),
+            alpha: ui.lerpDouble(
+              FlowingBackground.themeVeilAlpha(Brightness.light, widget.style),
+              widget.veilInDark
+                  ? FlowingBackground.themeVeilAlpha(
+                      Brightness.dark,
+                      widget.style,
+                    )
+                  : 0,
+              ThemeTransitionScope.darknessOf(context),
+            )!,
           ),
         ),
       ],

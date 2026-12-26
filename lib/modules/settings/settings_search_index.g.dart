@@ -79,6 +79,7 @@ const List<({String label, String category, String subpage, String aliases})>
   (label: '歌词字体柔边', category: '播放页样式', subpage: '歌词效果', aliases: '字幕 柔边 抗锯齿 字体 边缘 柔滑 平滑 锯齿 font smooth antialias'),
   (label: '平衡行换行', category: '播放页样式', subpage: '歌词效果', aliases: '平衡 平衡行 换行 断行 折行'),
   (label: '中英文自动间距', category: '播放页样式', subpage: '歌词效果', aliases: '自动间距 自动空格 中英 混排 间距 排版'),
+  (label: '歌词异步移动', category: '播放页样式', subpage: '歌词效果', aliases: '异步 异步移动 错峰 切行 滞后 跟随 滚动 级联'),
   (label: '歌词省电模式', category: '播放页样式', subpage: '歌词效果', aliases: '省电 限帧'),
   (label: '歌词效果', category: '播放页样式', subpage: '歌词效果', aliases: ''),
   (label: '音乐频谱环绕', category: '播放页样式', subpage: '音乐频谱', aliases: '频谱 环绕 可视化'),

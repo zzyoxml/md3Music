@@ -23,6 +23,7 @@ import '../../widgets/smart_artwork_image.dart';
 import '../../widgets/player_artwork_image.dart';
 import '../../widgets/playback_status_feedback.dart';
 import 'full_player_route.dart';
+import 'player_cover_theme.dart';
 import 'player_bar_progress_painter.dart';
 import 'player_bar_widgets.dart';
 import 'player_cover_morph.dart';
@@ -914,9 +915,12 @@ class _MiniPlayerState extends State<MiniPlayer>
     final double progressStroke = kTvBuild ? 4.0 : kPlayerBarProgressLineStroke;
     // 进度只对变化敏感：用 ValueListenableBuilder 只订阅 position 通道，
     // 封面/标题/按钮等静态内容不再随 200ms 进度刷新重建。
-    Widget buildProgressLine() => ValueListenableBuilder<Duration>(
+    // AM 样式或流光背景开启时进度条用封面取色（见 [PlayerCoverTheme]）。
+    Widget buildProgressLine() => PlayerCoverTheme.miniProgress(
+        child: ValueListenableBuilder<Duration>(
           valueListenable: playerProvider.positionNotifier,
           builder: (context, position, _) {
+            final ColorScheme colorScheme = Theme.of(context).colorScheme;
             final duration = playerProvider.duration ?? Duration.zero;
             final progress = duration.inMilliseconds > 0
                 ? position.inMilliseconds / duration.inMilliseconds
@@ -938,7 +942,8 @@ class _MiniPlayerState extends State<MiniPlayer>
               ),
             );
           },
-        );
+        ),
+      );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [

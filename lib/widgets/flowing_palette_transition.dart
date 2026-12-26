@@ -38,6 +38,9 @@ class FlowingPaletteTransition {
 
   final Duration duration;
 
+  /// 本次过渡的时长（默认 [duration]，[retarget] 可单独指定）。
+  late Duration _activeDuration = duration;
+
   FlowingPalette _from;
   FlowingPalette _to;
   FlowingPalette _current;
@@ -65,9 +68,12 @@ class FlowingPaletteTransition {
   /// 用 `identical` 而不是颜色比较做去重：调用方对同一份 palette 只会 memo 出
   /// 一个实例（见 `_resolvePalette`），因此这条判据同时覆盖「同封面重建」与
   /// 「目标没变」两种不必要过渡。
-  bool retarget(FlowingPalette target) {
+  ///
+  /// [duration] 只对这一次过渡生效。
+  bool retarget(FlowingPalette target, {Duration? duration}) {
     if (identical(target, _to)) return false;
-    if (duration <= Duration.zero) {
+    _activeDuration = duration ?? this.duration;
+    if (_activeDuration <= Duration.zero) {
       settle(target);
       return false;
     }
@@ -84,7 +90,7 @@ class FlowingPaletteTransition {
   bool advance(Duration step) {
     if (!_animating) return false;
     _elapsedMicroseconds += step.inMicroseconds;
-    final int total = duration.inMicroseconds;
+    final int total = _activeDuration.inMicroseconds;
     if (total <= 0 || _elapsedMicroseconds >= total) {
       // 收敛时直接指向目标实例（不做「progress=1 的插值」）：
       // 保证最终帧与目标逐值相等，测试可断言 == 而非 closeTo。

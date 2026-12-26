@@ -8,6 +8,7 @@ import '../playback_status_feedback.dart';
 import '../player_seek_bar.dart';
 import '../player_volume_bar.dart';
 import 'dock_skin.dart';
+import '../theme_transition_scope.dart';
 
 /// 控制带的形态档位（计划 §2.3）。
 enum PlayerDockTier {
@@ -186,9 +187,9 @@ class _PlayerControlDockState extends State<PlayerControlDock> {
         md3Style: widget.skin.md3Style,
         waveEnabled: amStyle ? true : kSeekBarWaveEnabled.value,
         speed: player.speed,
-        activeColor: widget.skin.seekActive(colorScheme),
-        inactiveColor: widget.skin.seekInactive(colorScheme),
-        labelColor: widget.skin.seekLabel(colorScheme),
+        activeColor: widget.skin.seekActive(colorScheme, amForegroundOf(context)),
+        inactiveColor: widget.skin.seekInactive(colorScheme, amForegroundOf(context)),
+        labelColor: widget.skin.seekLabel(colorScheme, amForegroundOf(context)),
         // 时间行中央的瞬时状态提示（「缓冲中」/「音频过渡中」）：居中于两个时间
         // 数字之间；无提示时传 null，时间行（及带的 40dp 预算）保持原样。
         labelRowHints: playerHintPillsFor(player, amStyle: amStyle),

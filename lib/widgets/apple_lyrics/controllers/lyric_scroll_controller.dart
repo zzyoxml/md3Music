@@ -71,6 +71,9 @@ class LyricScrollController {
   /// 首次 setCurrentLine 且视口已就绪时用 setPosition 瞬移到位，避免该动画。
   bool _initialJumpDone = false;
 
+  /// 是否已完成首次定位。未完成前的位移是瞬移，不能当成滚动。
+  bool get isPositioned => _initialJumpDone;
+
   /// 当前弹簧 stiffness（用于测试与外部诊断）
   double _currentStiffness = LyricLayout.posYSeekingStiffness;
 

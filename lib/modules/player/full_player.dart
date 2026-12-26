@@ -1,6 +1,7 @@
 import 'dart:async';
 import '../../core/a11y/a11y_slider.dart';
 import '../../core/utils/lyric_timeline.dart';
+import '../../core/utils/artwork_color_extractor.dart';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -84,6 +85,7 @@ import 'comment_compose_sheet.dart';
 import 'comments_view.dart';
 import 'lyrics_view.dart';
 import 'lyric_source_sheet.dart';
+import 'player_cover_theme.dart';
 import 'player_tab_layout.dart';
 import 'player_tab_pager.dart';
 import 'player_volume_state.dart';
@@ -136,7 +138,7 @@ void _preloadArtwork(String? url) {
   preloadPlayerArtwork(url);
 }
 
-class FullPlayer extends StatefulWidget {
+class FullPlayer extends StatelessWidget {
   /// 可选扩展：封面长按回调（默认关闭，由宿主注入，用于额外的封面长按操作）。
   static void Function(BuildContext context, dynamic song)?
   coverLongPressCallback;
@@ -157,10 +159,21 @@ class FullPlayer extends StatefulWidget {
   const FullPlayer({super.key, this.dockMode = false});
 
   @override
-  State<FullPlayer> createState() => _FullPlayerState();
+  Widget build(BuildContext context) =>
+      PlayerCoverTheme(child: _FullPlayerPage(dockMode: dockMode));
 }
 
-class _FullPlayerState extends State<FullPlayer>
+class _FullPlayerPage extends StatefulWidget {
+  const _FullPlayerPage({required this.dockMode});
+
+  /// 见 [FullPlayer.dockMode]。
+  final bool dockMode;
+
+  @override
+  State<_FullPlayerPage> createState() => _FullPlayerState();
+}
+
+class _FullPlayerState extends State<_FullPlayerPage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   /// Windows 顶栏右上角窗口三键的最小可用宽度。
   ///
@@ -939,6 +952,7 @@ class _FullPlayerState extends State<FullPlayer>
     // [_onCreditFilterPrefsChanged]）。AM 歌词偏好是全局真值源，MD3 播放页
     // 同样订阅它做内容过滤（样式仍走 Md3LyricPreferences，互不干扰）。
     LyricPreferences.instance.addListener(_onCreditFilterPrefsChanged);
+    LyricPreferences.instance.addListener(_onLyricColorPrefsChanged);
     // 歌词源面板切换版本后，当前歌曲要丢缓存重取（见 [_onLyricSelectionChanged]）
     LyricSelectionController.instance.addListener(_onLyricSelectionChanged);
     _artworkFadeController = AnimationController(
@@ -1405,7 +1419,7 @@ class _FullPlayerState extends State<FullPlayer>
   }
 
   @override
-  void didUpdateWidget(covariant FullPlayer oldWidget) {
+  void didUpdateWidget(covariant _FullPlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     final song = context.read<PlayerProvider>().currentSong;
     if (song != null && song.id != _lastSongId) {
@@ -1447,6 +1461,7 @@ class _FullPlayerState extends State<FullPlayer>
     } catch (_) {}
     DesktopLyricService.instance.removeListener(_onDesktopLyricChanged);
     LyricPreferences.instance.removeListener(_onCreditFilterPrefsChanged);
+    LyricPreferences.instance.removeListener(_onLyricColorPrefsChanged);
     LyricSelectionController.instance.removeListener(_onLyricSelectionChanged);
     kLandscapeDetachedControlsEnabled.removeListener(
       _onDetachedControlsSettingChanged,
@@ -2025,6 +2040,8 @@ class _FullPlayerState extends State<FullPlayer>
     _lastSongId = songId;
     final generation = ++_lyricFetchGeneration;
 
+    unawaited(_updateLyricAccent(song.artworkUri as String?));
+
     _lyricBatcher.schedule(() {
       setState(() {
         _isLoadingLyrics = true;
@@ -2150,6 +2167,35 @@ class _FullPlayerState extends State<FullPlayer>
         });
       });
     }
+  }
+
+  /// 流光背景层，供歌词「背景增透」取样。
+  final GlobalKey _flowingBackgroundKey = GlobalKey();
+
+  /// 封面主色（「歌词动态颜色」用）与其来源封面。
+  Color? _lyricAccentColor;
+  String? _lastAccentUrl;
+
+  /// 提取封面主色。与 AM 页同一套提取与缓存；只在动态颜色开启时执行，
+  /// 默认关闭时没有额外开销。
+  Future<void> _updateLyricAccent(String? url) async {
+    final prefs = LyricPreferences.instance;
+    if (!prefs.useDynamicLyricColor) return;
+    if (url == _lastAccentUrl) return;
+    _lastAccentUrl = url;
+    final color = await ArtworkColorExtractor.extract(url);
+    _lyricBatcher.schedule(() {
+      // 期间已切到别的歌：丢弃过期结果
+      if (!mounted || _lastAccentUrl != url) return;
+      setState(() => _lyricAccentColor = color);
+    });
+  }
+
+  /// 播放页存活期间打开动态颜色时，立即为当前歌曲补提取。
+  void _onLyricColorPrefsChanged() {
+    if (!mounted) return;
+    final song = context.read<PlayerProvider>().currentSong;
+    if (song != null) unawaited(_updateLyricAccent(song.artworkUri));
   }
 
   /// 把原始歌词文本转换为 LyricsView 能识别的标准 LRC 行文本。
@@ -2526,6 +2572,7 @@ class _FullPlayerState extends State<FullPlayer>
           return const SizedBox.shrink();
         }
         return RepaintBoundary(
+          key: _flowingBackgroundKey,
           child: FlowingBackground(
             artworkUrl: artworkUrl,
             isPlaying: isPlaying,
@@ -2633,6 +2680,11 @@ class _FullPlayerState extends State<FullPlayer>
                               adaptPosition: (position) =>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
+                              accentColor: _lyricAccentColor,
+                              isPlaying: playerProvider.isPlaying &&
+                                  !playerProvider.isPlaybackNotReady,
+                              songBpm: currentSong.bpm,
+                              backgroundSamplerKey: _flowingBackgroundKey,
                               onSeek: (duration) {
                                 _seekToLyric(duration);
                               },
@@ -3039,6 +3091,11 @@ class _FullPlayerState extends State<FullPlayer>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
+                                          accentColor: _lyricAccentColor,
+                                          isPlaying: playerProvider.isPlaying &&
+                                              !playerProvider.isPlaybackNotReady,
+                                          songBpm: currentSong.bpm,
+                                          backgroundSamplerKey: _flowingBackgroundKey,
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },
@@ -3419,6 +3476,11 @@ class _FullPlayerState extends State<FullPlayer>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
+                                          accentColor: _lyricAccentColor,
+                                          isPlaying: playerProvider.isPlaying &&
+                                              !playerProvider.isPlaybackNotReady,
+                                          songBpm: currentSong.bpm,
+                                          backgroundSamplerKey: _flowingBackgroundKey,
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },
