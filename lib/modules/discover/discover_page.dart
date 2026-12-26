@@ -2931,23 +2931,13 @@ class _SectionBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tt = Theme.of(context).textTheme;
-    return Column(
+    return DiscoverSectionPanel(child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          // 区块之间用 xl(24) 拉开、标题到内容用 sm(8) 收紧：
-          // 原来上下都是 md(12)/sm(8)，五个区块彼此等距 = 没有分组，
-          // 整页读起来是一条不间断的流。收紧标题与内容的关系、放大区块之间的关系，
-          // 分组才立得住。
-          //
-          // **不能在宽屏改成「首块小、其余大」**：DiscoverSectionsSliver 在宽屏
-          // 用 SliverCrossAxisGroup 把相邻两块并排，两块的顶部必须同高，否则并排会错位。
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.xl,
-            AppSpacing.lg,
-            AppSpacing.sm,
-          ),
+          // 区块之间的分组由 [DiscoverSectionPanel] 的底色与外边距承担，
+          // 标题内边距与骨架共用同一份。
+          padding: DiscoverSectionPanel.titlePadding,
           child: Row(
             children: [
               Expanded(
@@ -2969,6 +2959,6 @@ class _SectionBlock extends StatelessWidget {
         ),
         child,
       ],
-    );
+    ));
   }
 }
