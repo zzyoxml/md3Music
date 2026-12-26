@@ -104,6 +104,7 @@ import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/utils/lyric_credit_filter.dart';
 import '../../widgets/flowing_background_style.dart';
+import '../../widgets/md3_lyric_preferences.dart';
 import 'lyric_animation_settings_page.dart';
 import '../../widgets/seed_color_picker.dart';
 import '../../widgets/settings_preview/shell_layout_preview.dart';
@@ -276,6 +277,7 @@ class _SettingsPageState extends State<SettingsPage>
   bool _useDuetLayout = false;
   // AM 歌词整体水平位置（默认置左）；与 _useDuetLayout 互斥。
   LyricPosition _lyricPosition = LyricPosition.left;
+  LyricPosition _md3LyricPosition = Md3LyricPreferences.defaultPosition;
   bool _lyricEcoMode = false;
   bool _lyricDynamicColor = false;
   // 当前行以上的行是否跟随已播颜色（独立开关，默认关闭）
@@ -1167,6 +1169,7 @@ class _SettingsPageState extends State<SettingsPage>
       _pearMeshBlurScale = LyricPreferences.instance.pearMeshBlurScale;
       _useDuetLayout = LyricPreferences.instance.useDuetLayout;
       _lyricPosition = LyricPreferences.instance.lyricPosition;
+      _md3LyricPosition = Md3LyricPreferences.instance.position;
       _lyricEcoMode = LyricPreferences.instance.ecoMode;
       _lyricDynamicColor = LyricPreferences.instance.useDynamicLyricColor;
       _lyricAboveLinesPlayedColor =
@@ -3376,11 +3379,20 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   /// 写入 AM 歌词水平位置。对唱开启时下拉已禁用，这里只保留同值守卫。
+  /// 当前播放页风格的歌词位置（两套播放页分别保存）。
+  LyricPosition get _activeLyricPosition =>
+      _useAmStylePlayer ? _lyricPosition : _md3LyricPosition;
+
   void _selectLyricPosition(LyricPosition position) {
-    if (_lyricPosition == position) return;
+    if (_activeLyricPosition == position) return;
     AppHaptics.lightImpact(HapticCategory.control);
-    setState(() => _lyricPosition = position);
-    LyricPreferences.instance.setLyricPosition(position);
+    if (_useAmStylePlayer) {
+      setState(() => _lyricPosition = position);
+      LyricPreferences.instance.setLyricPosition(position);
+    } else {
+      setState(() => _md3LyricPosition = position);
+      Md3LyricPreferences.instance.setPosition(position);
+    }
   }
 
   /// 自定义「歌词作者信息」过滤正则的弹层（参考 EchoMusic 过滤表达式设置）。
@@ -5729,14 +5741,12 @@ class _SettingsPageState extends State<SettingsPage>
         AppSwitchTile(
           title: const Text('男女对唱歌词优化'),
           value: _useDuetLayout,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useDuetLayout = v);
-                  LyricPreferences.instance.setUseDuetLayout(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useDuetLayout = v);
+            LyricPreferences.instance.setUseDuetLayout(v);
+          },
         ),
-        // 歌词整体水平位置（仅 AM 播放页）。与「男女对唱歌词优化」互斥：
+        // 歌词整体水平位置（两套播放页分别保存，此处改当前风格的值）。与「男女对唱歌词优化」互斥：
         // 对唱开启时逐行对齐接管，下拉灰显禁用但保留已选值；关闭后恢复可用。
         // M3E 字段式下拉：初始选中值由 M3EDropdownItem.selected 表达，
         // 每次 build 按当前值重建 items；同值必须早退，避免
@@ -5751,17 +5761,18 @@ class _SettingsPageState extends State<SettingsPage>
               Text(
                 _useDuetLayout
                     ? '男女对唱优化已接管对齐（男左 / 女右 / 合居中）'
-                    : 'AM 歌词行的水平对齐方式',
+                    : '歌词行的水平对齐方式，两种播放页风格分别保存',
               ),
               const Gap(AppSpacing.sm),
               TvDropdownMenu<LyricPosition>(
-                enabled: _useAmStylePlayer && !_useDuetLayout,
+                key: ValueKey<bool>(_useAmStylePlayer),
+                enabled: !_useDuetLayout,
                 items: [
                   for (final position in LyricPosition.values)
                     M3EDropdownItem(
                       label: lyricPositionLabel(position),
                       value: position,
-                      selected: _lyricPosition == position,
+                      selected: _activeLyricPosition == position,
                     ),
                 ],
                 singleSelect: true,
@@ -5787,12 +5798,15 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         // 歌词动态字体颜色：当前行按「(1-比例) 白 + 比例 封面提取色」混色
-        // （仅 AM 播放器；比例在「歌词动画」页调节）
+        // （比例在「歌词动画」页调节）。M3E 播放页需有流光背景衬托才生效
         // search: 动态颜色 混色
         AppSwitchTile(
           title: const Text('歌词动态颜色'),
+          subtitle: _useAmStylePlayer
+              ? null
+              : const Text('当前行使用封面颜色；需开启「背景动态流光」'),
           value: _lyricDynamicColor,
-          onChanged: _useAmStylePlayer
+          onChanged: _useAmStylePlayer || _useFlowingBackground
               ? (v) {
                   setState(() => _lyricDynamicColor = v);
                   LyricPreferences.instance.setUseDynamicLyricColor(v);
@@ -5859,22 +5873,22 @@ class _SettingsPageState extends State<SettingsPage>
             ),
           ),
         // 上方已播行跟随已播颜色：当前行以上的行（清晰层 + 模糊层）改用
-        // 当前行已播字的高亮色。独立开关，颜色来源仍是「歌词动态颜色」
-        // 或自定义歌词文字色；两者都没启用时本开关无视觉变化。
+        // 当前行已播字的高亮色。独立开关，AM 的颜色来源是「歌词动态颜色」
+        // 或自定义歌词文字色，两者都没启用时无视觉变化；M3E 恒有主题高亮色。
         // search: 上方 已播 已唱 模糊层 高亮
         AppSwitchTile(
           title: const Text('上方行使用已播颜色'),
-          subtitle: const Text(
-            '当前行以上的歌词行（含模糊层）使用已播颜色；'
-            '需开启歌词动态颜色或设置歌词文字颜色',
+          subtitle: Text(
+            _useAmStylePlayer
+                ? '当前行以上的歌词行（含模糊层）使用已播颜色；'
+                      '需开启歌词动态颜色或设置歌词文字颜色'
+                : '当前行以上的歌词行保留高亮颜色',
           ),
           value: _lyricAboveLinesPlayedColor,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricAboveLinesPlayedColor = v);
-                  LyricPreferences.instance.setUseAboveLinesPlayedColor(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricAboveLinesPlayedColor = v);
+            LyricPreferences.instance.setUseAboveLinesPlayedColor(v);
+          },
         ),
         // search: 高斯模糊 模糊
         AppSwitchTile(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import '../../core/a11y/a11y_slider.dart';
 import '../../core/utils/lyric_timeline.dart';
+import '../../core/utils/artwork_color_extractor.dart';
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -939,6 +940,7 @@ class _FullPlayerState extends State<FullPlayer>
     // [_onCreditFilterPrefsChanged]）。AM 歌词偏好是全局真值源，MD3 播放页
     // 同样订阅它做内容过滤（样式仍走 Md3LyricPreferences，互不干扰）。
     LyricPreferences.instance.addListener(_onCreditFilterPrefsChanged);
+    LyricPreferences.instance.addListener(_onLyricColorPrefsChanged);
     // 歌词源面板切换版本后，当前歌曲要丢缓存重取（见 [_onLyricSelectionChanged]）
     LyricSelectionController.instance.addListener(_onLyricSelectionChanged);
     _artworkFadeController = AnimationController(
@@ -1447,6 +1449,7 @@ class _FullPlayerState extends State<FullPlayer>
     } catch (_) {}
     DesktopLyricService.instance.removeListener(_onDesktopLyricChanged);
     LyricPreferences.instance.removeListener(_onCreditFilterPrefsChanged);
+    LyricPreferences.instance.removeListener(_onLyricColorPrefsChanged);
     LyricSelectionController.instance.removeListener(_onLyricSelectionChanged);
     kLandscapeDetachedControlsEnabled.removeListener(
       _onDetachedControlsSettingChanged,
@@ -2025,6 +2028,8 @@ class _FullPlayerState extends State<FullPlayer>
     _lastSongId = songId;
     final generation = ++_lyricFetchGeneration;
 
+    unawaited(_updateLyricAccent(song.artworkUri as String?));
+
     _lyricBatcher.schedule(() {
       setState(() {
         _isLoadingLyrics = true;
@@ -2150,6 +2155,41 @@ class _FullPlayerState extends State<FullPlayer>
         });
       });
     }
+  }
+
+  /// 封面主色（「歌词动态颜色」用）与其来源封面。
+  Color? _lyricAccentColor;
+  String? _lastAccentUrl;
+
+  /// 提取封面主色。与 AM 页同一套提取与缓存；只在动态颜色与流光背景都开启时
+  /// 执行，默认关闭时没有额外开销。
+  Future<void> _updateLyricAccent(String? url) async {
+    final prefs = LyricPreferences.instance;
+    if (!prefs.useDynamicLyricColor || !prefs.useFlowingBackground) return;
+    if (url == _lastAccentUrl) return;
+    _lastAccentUrl = url;
+    final color = await ArtworkColorExtractor.extract(url);
+    _lyricBatcher.schedule(() {
+      // 期间已切到别的歌：丢弃过期结果
+      if (!mounted || _lastAccentUrl != url) return;
+      setState(() => _lyricAccentColor = color);
+    });
+  }
+
+  /// 播放页存活期间打开动态颜色 / 流光背景时，立即为当前歌曲补提取。
+  void _onLyricColorPrefsChanged() {
+    if (!mounted) return;
+    final song = context.read<PlayerProvider>().currentSong;
+    if (song != null) unawaited(_updateLyricAccent(song.artworkUri));
+  }
+
+  /// 传给歌词的封面色；写真铺满盖住流光背景时不提供。
+  Color? _lyricAccentFor(Song song) {
+    final coveredByPhoto =
+        context.read<ThemeProvider>().useArtistPhotoBackground &&
+        song.isOnline &&
+        _photoBgHasImages;
+    return coveredByPhoto ? null : _lyricAccentColor;
   }
 
   /// 把原始歌词文本转换为 LyricsView 能识别的标准 LRC 行文本。
@@ -2633,6 +2673,7 @@ class _FullPlayerState extends State<FullPlayer>
                               adaptPosition: (position) =>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
+                              accentColor: _lyricAccentFor(currentSong),
                               onSeek: (duration) {
                                 _seekToLyric(duration);
                               },
@@ -3039,6 +3080,7 @@ class _FullPlayerState extends State<FullPlayer>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
+                                          accentColor: _lyricAccentFor(currentSong),
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },
@@ -3419,6 +3461,7 @@ class _FullPlayerState extends State<FullPlayer>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
+                                          accentColor: _lyricAccentFor(currentSong),
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },

@@ -61,7 +61,7 @@ enum LyricFillStyle { lineUniform, wordGradient, backgroundBloom }
 /// 与 [LyricFillMode] 一样，持久化时存 `name`，未知值回退默认。
 enum GlowThresholdMode { adaptive, fixed }
 
-/// AM 歌词整体水平位置（三选一，默认置左）。
+/// 歌词整体水平位置（三选一；AM 默认置左，MD3 默认居中，分别保存）。
 ///
 /// 与「男女对唱歌词优化」互斥：对唱开启时逐行性别/歌手对齐接管，本设置
 /// 不生效（设置页同时禁用下拉，但保留用户已选的值）；关闭对唱后所有歌词行

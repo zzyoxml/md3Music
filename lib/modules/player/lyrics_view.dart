@@ -6,8 +6,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/duet_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_line_color.dart';
 import '../../widgets/md3_lyric_preferences.dart';
 import '../../providers/theme_provider.dart';
 import '../../core/build_flags.dart';
@@ -34,6 +36,10 @@ class LyricsView extends StatefulWidget {
   /// 是否启用双击跳转（开启后单击不跳转，双击才跳转）
   final bool doubleTapToJump;
 
+  /// 封面主色，供「歌词动态颜色」使用；null = 不可用（未提取到，或流光背景
+  /// 被写真盖住）。是否生效还取决于动态颜色与流光背景两个开关。
+  final Color? accentColor;
+
   const LyricsView({
     super.key,
     required this.lyrics,
@@ -43,6 +49,7 @@ class LyricsView extends StatefulWidget {
     this.positionListenable,
     this.adaptPosition,
     this.doubleTapToJump = false,
+    this.accentColor,
   });
 
   @override
@@ -94,6 +101,28 @@ class LyricsViewState extends State<LyricsView> {
 
   /// 上次测量所用的「中英文自动间距」开关（与 AM 共用 [LyricPreferences]）。
   bool _cachedAutoSpace = false;
+
+  /// 上次处理歌词所用的「男女对唱歌词优化」开关（与 AM 共用）。
+  bool _cachedDuet = false;
+
+  /// 上次构建所用的颜色类偏好，用于识别「只需重建、不必重测」的变化。
+  Object? _cachedColorPrefs;
+
+  static Object _colorPrefs() {
+    final LyricPreferences prefs = LyricPreferences.instance;
+    return (
+      prefs.useDynamicLyricColor,
+      prefs.useFlowingBackground,
+      prefs.dynamicColorMixRatio,
+      prefs.useAboveLinesPlayedColor,
+    );
+  }
+
+  /// 对唱处理前的歌词行（[_parsedLyrics] 是处理后的可见行）。
+  List<_LyricLine> _sourceLines = const <_LyricLine>[];
+
+  /// 逐行对唱对齐，索引与 [_parsedLyrics] 对齐；对唱关闭时为空。
+  List<DuetAlignment> _duetAlignments = const <DuetAlignment>[];
 
   /// 上次参与行高合成的副行范围，用于识别「只有范围变了」的变化。
   LyricAuxScope _cachedAuxScope = LyricAuxScope.currentLine;
@@ -202,6 +231,7 @@ class LyricsViewState extends State<LyricsView> {
     _cachedAuxScope = LyricPreferences.instance.auxScope;
     _cachedLineBalance = LyricPreferences.instance.lineBalance;
     _cachedAutoSpace = LyricPreferences.instance.autoSpace;
+    _cachedColorPrefs = _colorPrefs();
     LyricPreferences.instance.addListener(_onSharedPrefsChanged);
   }
 
@@ -267,7 +297,27 @@ class LyricsViewState extends State<LyricsView> {
     final bool autoSpace = LyricPreferences.instance.autoSpace;
     final bool wrapChanged =
         lineBalance != _cachedLineBalance || autoSpace != _cachedAutoSpace;
-    if (scope == _cachedAuxScope && !wrapChanged) return;
+    final bool duetChanged =
+        LyricPreferences.instance.useDuetLayout != _cachedDuet;
+    final Object colorPrefs = _colorPrefs();
+    final bool colorChanged = colorPrefs != _cachedColorPrefs;
+    _cachedColorPrefs = colorPrefs;
+    if (scope == _cachedAuxScope && !wrapChanged && !duetChanged) {
+      if (colorChanged && mounted) setState(() {});
+      return;
+    }
+    if (duetChanged) {
+      // 标记行增减会改变行索引：重新派生可见行并定位当前行
+      _applyDuet();
+      _currentLineIndex = _findLineIndex(_effPosition);
+      _layoutDirty = true;
+      final int target = _currentLineIndex;
+      if (target >= 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToLine(target, jump: true);
+        });
+      }
+    }
     if (wrapChanged) _layoutDirty = true;
     _cachedAuxScope = scope;
     _cachedLineBalance = lineBalance;
@@ -279,6 +329,9 @@ class LyricsViewState extends State<LyricsView> {
   void _parseLyrics() {
     _layoutDirty = true;
     _parsedLyrics = [];
+    _sourceLines = const <_LyricLine>[];
+    _duetAlignments = const <DuetAlignment>[];
+    _cachedDuet = LyricPreferences.instance.useDuetLayout;
     _hasTranslation = false;
     _hasRoma = false;
     if (widget.lyrics.isEmpty) return;
@@ -415,6 +468,80 @@ class LyricsViewState extends State<LyricsView> {
     _hasRoma = _parsedLyrics.any(
       (line) => line.roma != null && line.roma!.isNotEmpty,
     );
+    _sourceLines = _parsedLyrics;
+    _applyDuet();
+  }
+
+  /// 由 [_sourceLines] 派生可见行与逐行对齐，规则与 AM 完全相同（[DuetLayout]）：
+  /// 剔除「男：」「歌手名：」等标记，按性别 / 歌手 / TTML 演唱者分左右中。
+  void _applyDuet() {
+    _cachedDuet = LyricPreferences.instance.useDuetLayout;
+    if (!_cachedDuet) {
+      _parsedLyrics = _sourceLines;
+      _duetAlignments = const <DuetAlignment>[];
+      return;
+    }
+    final DuetResult result = DuetLayout.process(<LyricLine>[
+      for (final line in _sourceLines)
+        LyricLine(
+          startTime: line.timestamp.inMilliseconds,
+          duration: 0,
+          text: line.text,
+          words: line.words,
+          translation: line.translation,
+          roma: line.roma,
+          agentId: line.agentId,
+        ),
+    ], true);
+    _parsedLyrics = <_LyricLine>[
+      for (final line in result.cleanedLines)
+        _LyricLine(
+          timestamp: Duration(milliseconds: line.startTime),
+          text: line.text,
+          translation: line.translation,
+          roma: line.roma,
+        )
+          ..agentId = line.agentId
+          // 前缀边界对不齐逐字单元时，单元仍带着标记：弃用，按纯文本换行
+          ..words = line.words.map((w) => w.text).join().trim() ==
+                  line.text.trim()
+              ? line.words
+              : const <LyricWord>[],
+    ];
+    _duetAlignments = result.alignments;
+  }
+
+  /// 该行的水平位置：对唱开启时逐行对齐接管（未标注的行置左，与 AM 一致），
+  /// 否则取 MD3 自己的「歌词位置」。
+  LyricPosition _positionOf(int index) {
+    if (!_cachedDuet) return _prefs.position;
+    if (index >= _duetAlignments.length) return LyricPosition.left;
+    return switch (_duetAlignments[index]) {
+      DuetAlignment.right => LyricPosition.right,
+      DuetAlignment.center => LyricPosition.center,
+      DuetAlignment.left || DuetAlignment.defaultAlign => LyricPosition.left,
+    };
+  }
+
+  /// 「歌词动态颜色」的当前行颜色；null = 不生效，用主题色。
+  ///
+  /// 仅在动态流光背景显示时可用：没有封面色背景衬托时，封面色会与主题色打架。
+  Color? _dynamicColor(Brightness brightness) {
+    final LyricPreferences prefs = LyricPreferences.instance;
+    final Color? accent = widget.accentColor;
+    if (!prefs.useDynamicLyricColor ||
+        !prefs.useFlowingBackground ||
+        accent == null) {
+      return null;
+    }
+    if (brightness == Brightness.light) return activeLineColorOnLight(accent);
+    final int? value = resolveActiveLineColorValue(
+      useDynamicColor: true,
+      accentColor: accent,
+      customTextColor: null,
+      mixRatio: prefs.dynamicColorMixRatio,
+    );
+    return value == null ? null : Color(value);
   }
 
   /// 合并相邻且时间戳完全相同的行：第一行为主歌词，第二行为翻译，第三行为
@@ -493,6 +620,7 @@ class LyricsViewState extends State<LyricsView> {
       // 置空（去重），直接读会让 MD3 罗马音模式整行空白。
       final reading = LyricPronunciation.lineReading(source);
       if (reading.isNotEmpty) line.roma = reading;
+      line.agentId = source.agentId;
     }
   }
 
@@ -910,6 +1038,13 @@ class LyricsViewState extends State<LyricsView> {
             seedColor: themeProvider!.effectiveSeedColor,
             brightness: Theme.of(context).brightness,
           ).onSurfaceVariant;
+    // 高亮色：自定义歌词色 > 封面动态色 > 主题主色
+    final highlightColor = lyricTextColor ??
+        _dynamicColor(Theme.of(context).brightness) ??
+        colorScheme.primary;
+    final inactiveColor =
+        lyricTextColor?.withValues(alpha: 0.7) ?? defaultInactiveColor;
+    final bool playedAbove = LyricPreferences.instance.useAboveLinesPlayedColor;
     final fontSize = prefs.fontSize;
     // 非当前行仍是歌词内容，下限取 12（与 LyricLayout 的可读下限一致）
     final otherFontSize = (fontSize - 3).clamp(12.0, fontSize);
@@ -962,6 +1097,15 @@ class LyricsViewState extends State<LyricsView> {
                     kTvBuild ? _tvFocus?.focusedIndex : null;
                 final isCurrent =
                     index == _currentLineIndex || index == tvFocusedIndex;
+                // 「上方行使用已播颜色」：唱过的行沿用高亮色，字号字重仍按非当前行
+                final bool highlighted =
+                    isCurrent || (playedAbove && index < _currentLineIndex);
+                final LyricPosition position = _positionOf(index);
+                final TextAlign textAlign = switch (position) {
+                  LyricPosition.left => TextAlign.left,
+                  LyricPosition.center => TextAlign.center,
+                  LyricPosition.right => TextAlign.right,
+                };
                 final line = _parsedLyrics[index];
                 // 副行按「副行显示范围」显隐。行高已在 [_recomposeHeights] 里
                 // 用同一判定合成，两处必须一致——否则会出现「预留了高度但
@@ -982,9 +1126,18 @@ class LyricsViewState extends State<LyricsView> {
                   child: Container(
                     // 行高随换行自适应（1 行或 2 行），不再裁切长歌词
                     height: _lineHeights[index],
-                    alignment: Alignment.center,
+                    alignment: switch (position) {
+                      LyricPosition.left => Alignment.centerLeft,
+                      LyricPosition.center => Alignment.center,
+                      LyricPosition.right => Alignment.centerRight,
+                    },
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: switch (position) {
+                        LyricPosition.left => CrossAxisAlignment.start,
+                        LyricPosition.center => CrossAxisAlignment.center,
+                        LyricPosition.right => CrossAxisAlignment.end,
+                      },
                       children: [
                         AnimatedDefaultTextStyle(
                           duration: const Duration(milliseconds: 200),
@@ -997,13 +1150,7 @@ class LyricsViewState extends State<LyricsView> {
                                 : WindowsDefaultFont.bundledAwareFontWeight(
                                     prefs.otherFontWeight),
                             fontFamily: fontFamily,
-                            color: lyricTextColor == null
-                                ? (isCurrent
-                                    ? colorScheme.primary
-                                    : defaultInactiveColor)
-                                : (isCurrent
-                                    ? lyricTextColor
-                                    : lyricTextColor.withValues(alpha: 0.7)),
+                            color: highlighted ? highlightColor : inactiveColor,
                             // 与 _ensureLayout 的测量保持一致（换行内部行距）
                             height: _wrapLineHeight,
                           ),
@@ -1014,7 +1161,7 @@ class LyricsViewState extends State<LyricsView> {
                                   : (line.text.isEmpty ? '...' : line.text),
                               isCurrent ? fontSize : otherFontSize,
                             ),
-                            textAlign: TextAlign.center,
+                            textAlign: textAlign,
                             // 不截断：英文原词+翻译超长时完整换行显示
                           ),
                         ),
@@ -1031,7 +1178,7 @@ class LyricsViewState extends State<LyricsView> {
                                     : auxiliaryText,
                                 auxiliaryFontSize,
                               ),
-                              textAlign: TextAlign.center,
+                              textAlign: textAlign,
                               style: TextStyle(
                                 fontSize: auxiliaryFontSize,
                                 height: _auxiliaryLineHeight,
@@ -1039,13 +1186,12 @@ class LyricsViewState extends State<LyricsView> {
                                     WindowsDefaultFont.bundledAwareFontWeight(
                                   prefs.otherFontWeight),
                                 fontFamily: fontFamily,
-                                color: lyricTextColor == null
-                                    ? (isCurrent
-                                        ? colorScheme.primary.withValues(alpha: 0.7)
-                                        : defaultInactiveColor.withValues(alpha: 0.7))
-                                    : lyricTextColor.withValues(
-                                        alpha: isCurrent ? 0.7 : 0.5,
-                                      ),
+                                color: highlighted
+                                    ? highlightColor.withValues(alpha: 0.7)
+                                    : (lyricTextColor?.withValues(alpha: 0.5) ??
+                                        defaultInactiveColor.withValues(
+                                          alpha: 0.7,
+                                        )),
                               ),
                             ),
                           ),
@@ -1082,6 +1228,9 @@ class _LyricLine {
   final String text;
   String? translation;
   String? roma;
+
+  /// 演唱者标识（TTML），供对唱布局分左右。
+  String? agentId;
 
   /// 逐字单元（仅供换行使用）；空 = 无逐字信息。
   List<LyricWord> words = const <LyricWord>[];

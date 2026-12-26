@@ -43,6 +43,29 @@ int? resolveActiveLineColorValue({
       .toARGB32();
 }
 
+/// 浅色背景下封面取色的最大明度（深色档 [kActiveLyricMinLightness] 的镜像）。
+const double kActiveLyricMaxLightnessOnLight = 0.32;
+
+/// 浅色背景下封面取色的最大相对亮度：对流光浅色档（明度 ≥0.80 的粉彩）
+/// 仍有 4.5:1 左右的对比度。黄 / 绿等高亮度色相会因此压得更暗。
+const double kActiveLyricMaxLuminanceOnLight = 0.10;
+
+/// 浅色背景（M3E 播放页浅色主题）的「已播色」：封面色压暗到可读。
+///
+/// 不走 [resolveActiveLineColorValue] 的「与白混色」口径——浅底上混白会看不清，
+/// 混黑则在默认比例下几乎看不出封面色。因此这里直接保留色相与饱和度、只压明度。
+Color activeLineColorOnLight(Color accentColor) {
+  HSLColor hsl = HSLColor.fromColor(accentColor.withValues(alpha: 1));
+  hsl = hsl.withLightness(
+    math.min(hsl.lightness, kActiveLyricMaxLightnessOnLight),
+  );
+  while (hsl.lightness > 0.02 &&
+      hsl.toColor().computeLuminance() > kActiveLyricMaxLuminanceOnLight) {
+    hsl = hsl.withLightness(hsl.lightness - 0.02);
+  }
+  return hsl.toColor();
+}
+
 /// 某一行当前该用的颜色覆盖值；null = 用主题默认歌词色。
 ///
 /// - 当前行：[activeLineColorValue]（可能为 null，则回退默认色）；
