@@ -4,6 +4,8 @@ import '../../core/theme/app_dimens.dart';
 import '../../widgets/app_animation.dart';
 import '../../widgets/discover_song_card.dart'
     show DiscoverCarouselMetrics;
+import 'discover_sections.dart' show DiscoverSectionSize;
+import 'discover_tile.dart' show discoverTileRadius;
 
 /// 发现页冷启动骨架积木：几何尺寸对齐真实内容，替换时布局抖动最小。
 ///
@@ -17,6 +19,40 @@ import '../../widgets/discover_song_card.dart'
 ///
 /// 文字条：标题撑满行宽、副标题给固定宽度（比标题短一截）——骨架行高由
 /// 52dp 封面唯一决定，文字条宽度只影响观感不影响布局。
+
+/// 整行区块的底板：底色、圆角与私人 FM 卡、紧凑档方形卡同一套，
+/// 让发现页每个区块都有可辨识的边界。
+///
+/// 骨架与真实内容（_SectionBlock）都套这一层，交叉淡入时外框几何不变。
+/// 必须用 [Material] 而不是 DecoratedBox：歌曲行的 InkWell 水波画在最近的
+/// Material 上，换成 DecoratedBox 会把水波盖住。
+class DiscoverSectionPanel extends StatelessWidget {
+  const DiscoverSectionPanel({super.key, required this.child});
+
+  /// 标题行内边距；骨架与真实内容共用，避免淡入替换时上下跳。
+  static const EdgeInsets titlePadding = EdgeInsets.fromLTRB(
+    AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.sm,
+  );
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      // 顶部 12 与方形卡之间的格缝（DiscoverGridMetrics.gap）一致。
+      padding: const EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.sm),
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        borderRadius:
+            BorderRadius.circular(discoverTileRadius(DiscoverSectionSize.full)),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.md),
+          child: child,
+        ),
+      ),
+    );
+  }
+}
 
 /// 区块「骨架 → 真实内容」的淡入替换容器（发现页冷启动用）。
 ///
@@ -57,18 +93,16 @@ class DiscoverSectionFadeSwap extends StatelessWidget {
       child: loading
           ? KeyedSubtree(
               key: ValueKey('discover-skeleton-$title'),
-              child: Column(
+              child: DiscoverSectionPanel(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // 与 _SectionBlock 的标题行同规格：同 padding、同字号，且
                   // 用 48dp 空位顶住 trailing「›」（真实内容里是 IconButton）
                   // ——否则骨架标题行比内容矮一截，淡入时整块上下跳。
                   Padding(
-                    // top 必须与 _SectionBlock 标题行一致（xl）：骨架与真实内容
-                    // 走 AnimatedSwitcher 交叉淡入，两边若差 12dp，替换瞬间整块下跳。
-                    padding: const EdgeInsets.fromLTRB(
-                      AppSpacing.lg, AppSpacing.xl, AppSpacing.lg, AppSpacing.sm,
-                    ),
+                    // 与 _SectionBlock 标题行共用同一份内边距：两边若不一致，
+                    // AnimatedSwitcher 交叉淡入替换的瞬间整块会跳。
+                    padding: DiscoverSectionPanel.titlePadding,
                     child: Row(
                       children: [
                         Expanded(
@@ -90,7 +124,7 @@ class DiscoverSectionFadeSwap extends StatelessWidget {
                   ),
                   skeleton,
                 ],
-              ),
+              )),
             )
           : KeyedSubtree(key: ValueKey('discover-content-$title'), child: content),
     );

@@ -162,4 +162,27 @@ void main() {
     expect(find.text('真实内容'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('整行区块底板与方形卡同色，骨架也套同一层', (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: DiscoverSectionFadeSwap(
+            title: '每日推荐',
+            loading: true,
+            skeleton: DiscoverSongRowsSkeleton(rows: 1),
+            content: SizedBox.shrink(),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump();
+    final panel = find.byType(DiscoverSectionPanel);
+    expect(panel, findsOneWidget);
+    final material = tester.widget<Material>(
+      find.descendant(of: panel, matching: find.byType(Material)).first,
+    );
+    expect(material.color,
+        Theme.of(tester.element(panel)).colorScheme.surfaceContainerLow);
+  });
 }
