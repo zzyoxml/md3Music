@@ -16,6 +16,7 @@ import '../../core/layout/ui_density.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/theme/motion_constants.dart';
 import '../../core/utils/app_haptics.dart';
+import '../../core/widgets/page_reveal_backdrop.dart' show pageRevealRestingRect;
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/player_provider.dart';
 import '../../providers/theme_provider.dart';
@@ -326,8 +327,10 @@ class _MiniPlayerState extends State<MiniPlayer>
     if (box == null || !box.attached || !box.hasSize || box.size.height <= 0) {
       return;
     }
-    _miniTopY = box.localToGlobal(Offset.zero, ancestor: _scaleAnchor).dy;
-    _miniBottomY = _miniTopY + box.size.height;
+    // 播放页铺满期间重测：剥掉内容区缩放，登记的是收起后的真实位置。
+    final Rect rect = pageRevealRestingRect(box, ancestor: _scaleAnchor);
+    _miniTopY = rect.top;
+    _miniBottomY = rect.bottom;
     _publishAnchor();
   }
 

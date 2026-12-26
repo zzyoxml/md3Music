@@ -26,6 +26,7 @@ import '../../core/layout/responsive_layout.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/services/player_frame_driver.dart';
 import '../../core/utils/app_haptics.dart';
+import '../../core/widgets/page_reveal_backdrop.dart' show pageRevealRestingRect;
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../providers/player_provider.dart';
@@ -1983,7 +1984,8 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     final RenderBox? box =
         _pillKey.currentContext?.findRenderObject() as RenderBox?;
     if (box != null && box.attached && box.hasSize) {
-      return box.localToGlobal(Offset.zero, ancestor: _scaleAnchor) & box.size;
+      // 转屏重登发生在播放页铺满时：剥掉内容区缩放，取收起后的真实位置。
+      return pageRevealRestingRect(box, ancestor: _scaleAnchor);
     }
     final MediaQueryData mq = MediaQuery.of(context);
     // 与浮层端点同口径：横屏 rail 布局让出 rail+分隔线的左缘保留宽、Pad 布局
