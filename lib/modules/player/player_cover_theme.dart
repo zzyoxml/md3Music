@@ -48,14 +48,20 @@ class PlayerCoverSeed extends ChangeNotifier {
   }
 }
 
-/// MD3 播放界面的封面取色主题：开启「动态流光背景」时，[child] 内的主题色改由
-/// 当前封面生成；否则原样沿用外层主题。
+/// 播放界面的封面取色主题：[child] 内的主题色改由当前封面生成，否则原样沿用
+/// 外层主题。MD3 播放页在开启「动态流光背景」时启用；迷你播放条的进度条
+/// （[PlayerCoverTheme.miniProgress]）在 AM 样式或流光背景任一开启时启用。
 ///
 /// 同时提供 [ThemeTransitionScope]，让流光背景与歌词颜色跟主题同步过渡。
 class PlayerCoverTheme extends StatefulWidget {
-  const PlayerCoverTheme({super.key, required this.child});
+  const PlayerCoverTheme({super.key, required this.child})
+    : _enabledInAmStyle = false;
+
+  const PlayerCoverTheme.miniProgress({super.key, required this.child})
+    : _enabledInAmStyle = true;
 
   final Widget child;
+  final bool _enabledInAmStyle;
 
   @override
   State<PlayerCoverTheme> createState() => _PlayerCoverThemeState();
@@ -138,8 +144,9 @@ class _PlayerCoverThemeState extends State<PlayerCoverTheme> {
         ambientThemeOf(context);
     final bool enabled =
         provider != null &&
-        !provider.useAmStylePlayer &&
-        LyricPreferences.instance.useFlowingBackground;
+        (provider.useAmStylePlayer
+            ? widget._enabledInAmStyle
+            : LyricPreferences.instance.useFlowingBackground);
     if (enabled) _requestSeed(url);
     final Color? seed = enabled ? PlayerCoverSeed.instance.color : null;
     // 两种状态保持同一棵树，开关切换时播放页不会被重建

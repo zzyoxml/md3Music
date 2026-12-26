@@ -915,8 +915,8 @@ class _MiniPlayerState extends State<MiniPlayer>
     final double progressStroke = kTvBuild ? 4.0 : kPlayerBarProgressLineStroke;
     // 进度只对变化敏感：用 ValueListenableBuilder 只订阅 position 通道，
     // 封面/标题/按钮等静态内容不再随 200ms 进度刷新重建。
-    // 流光背景开启时进度条用封面取色（见 [PlayerCoverTheme]）。
-    Widget buildProgressLine() => PlayerCoverTheme(
+    // AM 样式或流光背景开启时进度条用封面取色（见 [PlayerCoverTheme]）。
+    Widget buildProgressLine() => PlayerCoverTheme.miniProgress(
         child: ValueListenableBuilder<Duration>(
           valueListenable: playerProvider.positionNotifier,
           builder: (context, position, _) {

@@ -1545,8 +1545,8 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               child: IgnorePointer(
                 child: Opacity(
                   opacity: chrome,
-                  // 流光背景开启时进度用封面取色（见 [PlayerCoverTheme]）
-                  child: PlayerCoverTheme(
+                  // AM 样式或流光背景开启时进度用封面取色（见 [PlayerCoverTheme]）
+                  child: PlayerCoverTheme.miniProgress(
                     child: Builder(
                       builder: (context) {
                         final cs = Theme.of(context).colorScheme;

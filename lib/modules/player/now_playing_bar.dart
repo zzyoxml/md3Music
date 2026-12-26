@@ -240,7 +240,7 @@ class _NowPlayingControls extends StatelessWidget {
           ],
         ),
         // 进度条：只订阅 positionNotifier，避免整栏随进度高频重建。
-        PlayerCoverTheme(
+        PlayerCoverTheme.miniProgress(
           child: ValueListenableBuilder<Duration>(
           valueListenable: player.positionNotifier,
           builder: (context, pos, _) {

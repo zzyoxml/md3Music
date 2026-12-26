@@ -3379,6 +3379,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _cascadeRound = null;
   }
 
+  /// 所有行立即回到各自位置，作废等待中的错峰（轮次一并作废）。
+  void _resetLineStagger() {
+    _delayStartTimes.clear();
+    for (final s in _perLineSprings.values) {
+      s.setPosition(0, 0);
+    }
+    _cascadePosY = _scrollController.posY;
+    _cascadeRound = null;
+  }
+
   /// 指定行本帧的有效偏移 = 弹簧残留 + （等待期内的滚动抵消量）。
   ///
   /// 抵消量 = [_cascadePosY] − 当前 posY：切换帧为 0，之后随全局滚动连续增长，
@@ -3672,6 +3682,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 索引），变化即整体重算。切入行此前若正在收起，从当前进度自然续升；
       // 快速连切由 [_advanceAuxProgress] 直接吸附到目标。
     }
+
+    // 首次定位（打开播放页 / 切歌后歌词才到）是瞬移：本帧不错峰、不算滚动速度，
+    // 否则上一行会被推到当前行下方再弹回来。
+    final bool initialPlacement = !_scrollController.isPositioned;
 
     // 2. 推进滚动控制器（需要 lineHeight 与 intervalMs 计算目标 posY）
     if (_currentLineIndex >= 0) {
@@ -4125,6 +4139,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (scrollHeldByUser) {
       _endCascadeRound(releaseHeld: true, posY: _lastFramePosY);
     }
+    if (initialPlacement) {
+      _resetLineStagger();
+    }
     if (_currentLineIndex >= 0 && _currentLineIndex != _previousLineIndex) {
       // 副行目标依赖当前行索引：**任何**行切换（含 seek / 快连切 / 头部间奏
       // 结束后的焦点接管）都必须作废并重算，不完全依赖逐帧签名比对——
@@ -4156,13 +4173,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // 快速连切兜底：跳过级联登记（延迟 60~750ms 永远等不到释放），
         // 直接把全部偏移弹簧归零、抵消基准对齐当前位置。
         _cascadeTopLine = math.max(0, _currentLineIndex - _cascadeTopLimit);
-        _delayStartTimes.clear();
-        for (final s in _perLineSprings.values) {
-          s.setPosition(0, 0);
-        }
-        _cascadePosY = _scrollController.posY;
-        // 轮次一并作废（快连切路径不消费时间线）。
-        _cascadeRound = null;
+        _resetLineStagger();
+      } else if (initialPlacement) {
+        _cascadeTopLine = _computeCascadeTopLine();
       } else if (scrollHeldByUser || !LyricPreferences.instance.lineStagger) {
         // 不登记新一轮：所有行随全局滚动一起移动，只把残留偏移收完。
         _endCascadeRound(releaseHeld: true);
@@ -4222,7 +4235,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // ——「上拉到位时速度突变」，有翻译副行（行块更高、目标随副行展开而
     // 持续移动）时更明显。释放时注入 `-滚动速度` 作初速，屏幕速度从 0
     // 连续过渡到弹簧回弹。
-    final double? prevPosYForVel = _lastFramePosY;
+    final double? prevPosYForVel = initialPlacement ? null : _lastFramePosY;
     final double scrollVel = (prevPosYForVel == null || dt <= 0)
         ? 0.0
         : ((posYNow - prevPosYForVel) / dt).clamp(-4000.0, 4000.0);

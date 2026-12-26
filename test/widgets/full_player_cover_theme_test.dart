@@ -107,9 +107,10 @@ void main() {
 
   Future<void> run(
     WidgetTester tester,
-    Future<void> Function(ThemeProvider theme) body,
-  ) async {
-    tester.view.physicalSize = const Size(400, 860);
+    Future<void> Function(ThemeProvider theme) body, {
+    Size size = const Size(400, 860),
+  }) async {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues({'use_am_style_player': false});
@@ -199,6 +200,69 @@ void main() {
     });
   });
 
+  for (final Size size in const [Size(400, 860), Size(1280, 800)]) {
+    testWidgets('播放页与「更多」弹层里每个元件都取封面色 $size', (tester) async {
+      await run(tester, (theme) async {
+        final ColorScheme old = Theme.of(page(tester)).colorScheme;
+        await LyricPreferences.instance.setUseFlowingBackground(true);
+        await settle(tester);
+        // 按钮内部还有一段 200ms 的主题过渡
+        await settle(tester);
+        final ColorScheme cover = buildAppTheme(
+          theme,
+          Brightness.light,
+          seed: _seed,
+        ).colorScheme;
+        // 两套配色都有的颜色（如纯白）分辨不出来源，排除
+        Set<Color> accents(ColorScheme c) => {
+          c.primary, c.onPrimary, c.primaryContainer, c.onPrimaryContainer,
+          c.secondary, c.secondaryContainer, c.onSecondaryContainer,
+          c.tertiary, c.tertiaryContainer, c.surface, c.onSurface,
+          c.onSurfaceVariant, c.surfaceContainer, c.surfaceContainerLow,
+          c.surfaceContainerHigh, c.surfaceContainerHighest, c.outline,
+          c.outlineVariant,
+        };
+        final Set<Color> stale = accents(old).difference(accents(cover));
+        bool isStale(Color? c) =>
+            c != null && stale.contains(c.withValues(alpha: 1));
+
+        void check(Finder root) {
+          expect(root, findsWidgets);
+          final List<String> wrong = [];
+          int count = 0;
+          void visit(Element e) {
+            count++;
+            final Widget w = e.widget;
+            final Color themed = Theme.of(e).colorScheme.primary;
+            final Color? own = switch (w) {
+              RichText(:final text) => text.style?.color,
+              ColoredBox(:final color) => color,
+              Material(:final color) => color,
+              DecoratedBox(decoration: BoxDecoration(:final color)) => color,
+              _ => null,
+            };
+            if (themed != cover.primary || isStale(own)) {
+              wrong.add('${w.runtimeType} $themed $own');
+            }
+            e.visitChildren(visit);
+          }
+
+          root.evaluate().toList().forEach(visit);
+          expect(count, greaterThan(50));
+          expect(wrong.toSet().take(20), isEmpty);
+        }
+
+        check(find.byType(Scaffold).first);
+        await tester.tap(find.byIcon(Icons.more_horiz).first);
+        await settle(tester);
+        await settle(tester);
+        check(find.byType(BottomSheet));
+        Navigator.of(page(tester), rootNavigator: true).pop();
+        await settle(tester);
+      }, size: size);
+    });
+  }
+
   testWidgets('深浅切换：背景与文字同时开始、同时结束，薄罩不跳变', (tester) async {
     await run(tester, (theme) async {
       await LyricPreferences.instance.setUseFlowingBackground(true);
@@ -228,7 +292,7 @@ void main() {
     });
   });
 
-  testWidgets('AM 样式或未开流光时，沿用全局主题色', (tester) async {
+  testWidgets('MD3 只看流光；迷你进度条在 AM 样式或流光任一开启时取封面色', (tester) async {
     SharedPreferences.setMockInitialValues({'use_am_style_player': false});
     PlayerCoverSeed.debugExtract = (_) async => _seed;
     addTearDown(() {
@@ -239,29 +303,51 @@ void main() {
     addTearDown(theme.dispose);
     await PlayerCoverSeed.instance.request('cover');
     final key = GlobalKey();
+    final miniKey = GlobalKey();
     Color colorNow() => Theme.of(key.currentContext!).colorScheme.primary;
+    Color miniNow() => Theme.of(miniKey.currentContext!).colorScheme.primary;
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: theme,
         child: MaterialApp(
           theme: buildAppTheme(theme, Brightness.light),
-          home: PlayerCoverTheme(child: SizedBox(key: key)),
+          home: Column(
+            children: [
+              PlayerCoverTheme(child: SizedBox(key: key)),
+              PlayerCoverTheme.miniProgress(child: SizedBox(key: miniKey)),
+            ],
+          ),
         ),
       ),
     );
     await settle(tester);
     final Color original = colorNow();
+    expect(miniNow(), original);
+    final Color cover = buildAppTheme(
+      theme,
+      Brightness.light,
+      seed: _seed,
+    ).colorScheme.primary;
 
     await LyricPreferences.instance.setUseFlowingBackground(true);
     await settle(tester);
     expect(
       colorNow(),
-      buildAppTheme(theme, Brightness.light, seed: _seed).colorScheme.primary,
+      cover,
     );
+    expect(miniNow(), cover);
 
     await theme.setUseAmStylePlayer(true);
     await settle(tester);
     expect(colorNow(), original);
+    expect(miniNow(), cover);
     await LyricPreferences.instance.setUseFlowingBackground(false);
+    await settle(tester);
+    expect(colorNow(), original);
+    expect(miniNow(), cover);
+
+    await theme.setUseAmStylePlayer(false);
+    await settle(tester);
+    expect(miniNow(), original);
   });
 }
