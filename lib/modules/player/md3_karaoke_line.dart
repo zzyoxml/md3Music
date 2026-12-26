@@ -420,12 +420,40 @@ class RenderKaraokeLine extends RenderProxyBox {
   /// 强调字的字形图与光晕图（按字符起点索引）。
   ///
   /// 按 [KaraokePaint.fontSize] 烘焙、绘制时缩放到实际字符盒，因此切行时的
-  /// 字号动画（每帧重排版）不需要重新烘焙。
+  /// 字号动画（每帧重排版）不需要重新烘焙。字重与字体会改变字形本身，缩放
+  /// 补不回来，变了必须重新烘焙（见 [_syncSpriteFace]），否则强调字会停在
+  /// 切行前的细体，与同行其它字粗细不一。
   final Map<int, _CharSprite> _glyphSprites = {};
   final Map<int, _CharSprite> _glowSprites = {};
+  Object? _spriteFace;
+
+  /// 现有字形图所用的字重；尚未烘焙时为 null。
+  @visibleForTesting
+  FontWeight? get spriteWeightForTest =>
+      _glyphSprites.isEmpty ? null : _spriteWeight;
+  FontWeight? _spriteWeight;
+
+  void _syncSpriteFace(RenderParagraph paragraph) {
+    final TextStyle? style = paragraph.text.style;
+    final Object face = (
+      style?.fontWeight,
+      style?.fontFamily,
+      style?.fontStyle,
+      Object.hashAll(style?.fontFamilyFallback ?? const <String>[]),
+      Object.hashAll(style?.fontVariations ?? const <ui.FontVariation>[]),
+    );
+    if (face == _spriteFace) return;
+    _spriteFace = face;
+    _spriteWeight = style?.fontWeight;
+    _disposeSprites();
+  }
 
   void _invalidate() {
     _rows = null;
+    _disposeSprites();
+  }
+
+  void _disposeSprites() {
     for (final sprite in <_CharSprite>[
       ..._glyphSprites.values,
       ..._glowSprites.values,
@@ -542,6 +570,7 @@ class RenderKaraokeLine extends RenderProxyBox {
       return;
     }
 
+    _syncSpriteFace(paragraph);
     final double time = _config.time.value;
     final List<(_CharBox, EmphasizeState)> lifted = _liftedChars(rows, time);
     // paintChild 可能更换 context.canvas（子树含合成层时）；这里子树是纯文字，
@@ -590,10 +619,10 @@ class RenderKaraokeLine extends RenderProxyBox {
 
   final Paint _spritePaint = Paint()..filterQuality = FilterQuality.medium;
 
-  /// 需要单独绘制的强调字符。
+  /// 此刻正在上浮 / 缩放的强调字符；其余时候强调字就是普通文字。
   ///
-  /// 整行期间都走字形图，包括还没唱到、已经唱完的时候：字形引擎会把文字贴齐
-  /// 像素，若只在上浮时换成图片，开始与结束各会跳一下。
+  /// 与 AM 歌词同一做法：文字的垂直位置会被贴齐到整像素，直接移动文字会一格
+  /// 一格跳，所以只在移动期间换成字形图。
   List<(_CharBox, EmphasizeState)> _liftedChars(List<_Row> rows, double time) {
     if (_emphasized.isEmpty) return const [];
     final List<(_CharBox, EmphasizeState)> out = [];
@@ -601,17 +630,15 @@ class RenderKaraokeLine extends RenderProxyBox {
       for (final _CharBox box in row.boxes) {
         final int w = box.char.wordIndex;
         if (!_emphasized.contains(w)) continue;
-        out.add((
-          box,
-          _effect.computeState(
-            word: _config.words[w],
-            currentTimeMs: time.round(),
-            isLastWord: w == _config.words.length - 1,
-            wordIndex: box.char.indexInWord,
-            anchorCharCount: _charCounts[w],
-            charScaleEnabled: _config.charScale,
-          ),
-        ));
+        final EmphasizeState state = _effect.computeState(
+          word: _config.words[w],
+          currentTimeMs: time.round(),
+          isLastWord: w == _config.words.length - 1,
+          wordIndex: box.char.indexInWord,
+          anchorCharCount: _charCounts[w],
+          charScaleEnabled: _config.charScale,
+        );
+        if (state != EmphasizeState.idle) out.add((box, state));
       }
     }
     return out;

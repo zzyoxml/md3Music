@@ -435,6 +435,34 @@ void main() {
     }
   });
 
+  testWidgets('辉光：切行加粗与改字重后，长音字与同行其它字一样粗', (tester) async {
+    await shared.setGlowFixedThresholdMs(800);
+    await shared.setUseGlowEffect(true);
+    await pumpView(tester, ms: 500);
+    RenderKaraokeLine line() => tester.renderObject<RenderKaraokeLine>(
+      find.byType(KaraokePaint),
+    );
+    expect(md3.otherFontWeight, isNot(md3.fontWeight));
+
+    // 切行后「efgh」从其他行的细体逐渐加粗，每一帧都要跟上
+    position.value = const Duration(milliseconds: 5100);
+    for (int i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: karaoke(), matching: find.byType(RichText)),
+      );
+      expect(
+        line().spriteWeightForTest,
+        anyOf(isNull, paragraph.text.style!.fontWeight),
+      );
+    }
+    expect(line().spriteWeightForTest, md3.fontWeight);
+
+    await md3.setFontWeight(900);
+    await tester.pumpAndSettle();
+    expect(line().spriteWeightForTest, const FontWeight(900));
+  });
+
   testWidgets('高斯模糊：越远越模糊，稳定后用缓存；翻看歌词时变清晰，之后恢复', (tester) async {
     // 视口压矮，让列表可滚动
     tester.view.physicalSize = const Size(2400, 750);
