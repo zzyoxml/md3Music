@@ -512,7 +512,12 @@ class WordRenderer {
   @visibleForTesting
   static int liftGlowColorForTest(int channel) {
     final int c = channel.clamp(0, 255);
-    return (c + (255 - c) * _backgroundBloomGlowLift).round().clamp(0, 255);
+    return (c +
+            (255 - c) *
+                _backgroundBloomGlowLift *
+                LyricLayout.backgroundDarkness)
+        .round()
+        .clamp(0, 255);
   }
 
   /// 辉光精灵外扩（px）：以最外层半径的 3σ 为准，保证光晕不被裁切。
@@ -3300,7 +3305,9 @@ class WordRenderer {
   /// 纯取色太鲜艳（用户 2026-11-20 反馈），默认落在范围正中（50%）。
   @visibleForTesting
   static int mixWithWhiteForTest(int channel, double ratio) =>
-      (channel * ratio + 255 * (1 - ratio)).round();
+      (channel +
+              (255 - channel) * (1 - ratio) * LyricLayout.backgroundDarkness)
+          .round();
 
   /// 「渐变赋色」后方白化度：x 越在光前沿后方越接近 1（远播纯白）。
   /// 宽度 [w1] 独立于亮度锐带——过曝余韵跨多个字流动，避免逐词跳变。
@@ -3329,9 +3336,12 @@ class WordRenderer {
     double hBehind,
     double hAhead,
   ) {
-    if (hBehind >= 1.0) return 255;
+    // 浅底上白字不可读：后方改为过渡到已播色 base
+    final double played =
+        base + (255 - base) * LyricLayout.backgroundDarkness;
+    if (hBehind >= 1.0) return played.round();
     if (hBehind > 0) {
-      return (raw + (255 - raw) * hBehind.clamp(0.0, 1.0)).round();
+      return (raw + (played - raw) * hBehind.clamp(0.0, 1.0)).round();
     }
     return (raw + (base - raw) * hAhead.clamp(0.0, 1.0)).round();
   }

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../providers/player_provider.dart';
 import 'playback_status_feedback_state.dart';
+import 'theme_transition_scope.dart';
 
 /// 播放加载/失败状态的轻量提示；取消和重试始终作用于当前播放请求。
 class PlaybackStatusFeedback extends StatelessWidget {
@@ -40,9 +41,9 @@ class PlaybackStatusFeedback extends StatelessWidget {
     }
 
     final scheme = Theme.of(context).colorScheme;
-    final foreground = amStyle ? Colors.white : scheme.error;
+    final foreground = amStyle ? amForegroundOf(context) : scheme.error;
     final background = amStyle
-        ? Colors.white.withValues(alpha: 0.08)
+        ? amForegroundOf(context).withValues(alpha: 0.08)
         : scheme.errorContainer;
 
     return Container(

@@ -133,6 +133,8 @@ import 'player_tab_pager.dart';
 import 'player_volume_state.dart';
 import 'player_wide_pane.dart';
 import 'playlist_swipe_driver.dart';
+import '../../widgets/apple_lyrics/utils/lyric_line_color.dart';
+import '../../widgets/theme_transition_scope.dart';
 
 /// 预加载封面图片到磁盘缓存，防止切换时白屏
 void _preloadArtwork(String? url) {
@@ -146,7 +148,7 @@ void _preloadArtwork(String? url) {
 /// 使「想点按钮却点偏」不再误触发寻址。
 const double _kTranslateTogglePadding = 8;
 
-class AmStyleFullPlayer extends StatefulWidget {
+class AmStyleFullPlayer extends StatelessWidget {
   static void Function(BuildContext context, dynamic song)?
   coverLongPressCallback;
 
@@ -160,10 +162,50 @@ class AmStyleFullPlayer extends StatefulWidget {
   const AmStyleFullPlayer({super.key, this.dockMode = false});
 
   @override
-  State<AmStyleFullPlayer> createState() => _AmStyleFullPlayerState();
+  Widget build(BuildContext context) => _AmForegroundTheme(
+    child: _AmStyleFullPlayerPage(dockMode: dockMode),
+  );
 }
 
-class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
+/// 动态流光背景跟随深浅模式：浅色模式下整页改为浅底黑字。
+///
+/// 其余情况保持深底白字：模糊封面背景自带黑色蒙版；歌手写真是照片，
+/// 黑字压在上面不可读。
+class _AmForegroundTheme extends StatelessWidget {
+  const _AmForegroundTheme({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool photo = context.select<ThemeProvider?, bool>(
+      (t) => t?.useArtistPhotoBackground ?? false,
+    );
+    final Brightness ambient = ambientThemeOf(context).target;
+    return ListenableBuilder(
+      listenable: LyricPreferences.instance,
+      child: child,
+      builder: (context, child) => ThemeTransitionHost(
+        target: LyricPreferences.instance.useFlowingBackground && !photo
+            ? ambient
+            : Brightness.dark,
+        seed: null,
+        child: child!,
+      ),
+    );
+  }
+}
+
+class _AmStyleFullPlayerPage extends StatefulWidget {
+  const _AmStyleFullPlayerPage({required this.dockMode});
+
+  final bool dockMode;
+
+  @override
+  State<_AmStyleFullPlayerPage> createState() => _AmStyleFullPlayerState();
+}
+
+class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   /// Windows 顶栏右上角窗口三键的最小可用宽度（口径与 MD3 版一致）：
   /// 再窄就退回「更多」菜单里的同名三项，避免 Row 溢出。
@@ -503,6 +545,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
 
   // ── 音乐频谱环绕显示 ──
   bool _spectrumEnabled = false;
+  bool _derivedFlowing = LyricPreferences.instance.useFlowingBackground;
   // 是否允许原生端挂 Visualizer 兜底（默认关闭）。关闭时走 PCM 截取，不需要录音权限
   bool _spectrumVisualizerFallback = false;
   bool _spectrumStarted = false;
@@ -526,10 +569,17 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     if (_spectrumDynamicColor && accent != null) {
       final mixed = Color.lerp(Colors.white, accent, 0.5)!;
       final hsl = HSLColor.fromColor(mixed);
-      return hsl.withLightness(math.max(hsl.lightness, 0.78)).toColor();
+      return Color.lerp(
+        activeLineColorOnLight(accent),
+        hsl.withLightness(math.max(hsl.lightness, 0.78)).toColor(),
+        ThemeTransitionScope.maybeOf(context)?.darkness ?? 1,
+      )!;
     }
-    return Colors.white;
+    return _fg;
   }
+
+  /// 前景色：深底白字，浅色流光背景上为黑字（见 [amForegroundOf]）。
+  Color get _fg => amForegroundOf(context);
 
   /// 当前频谱透明度（按样式分开记忆）
   double get _spectrumOpacity =>
@@ -1079,8 +1129,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       songId: song?.id,
       fit: BoxFit.cover,
       iconSize: 48,
-      backgroundColor: Colors.white12,
-      iconColor: Colors.white54,
+      backgroundColor: _fg.withValues(alpha: 0.12),
+      iconColor: _fg.withValues(alpha: 0.54),
     );
   }
 
@@ -1131,7 +1181,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
   }
 
   @override
-  void didUpdateWidget(covariant AmStyleFullPlayer oldWidget) {
+  void didUpdateWidget(covariant _AmStyleFullPlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     final song = context.read<PlayerProvider>().currentSong;
     if (song != null && song.id != _lastSongId) {
@@ -1776,6 +1826,11 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
   /// 开关时，立即为当前歌曲补提取封面主色（首次打开时 _fetchLyrics 的提取
   /// 因开关关闭已被跳过）。
   void _onLyricPrefsChanged() {
+    // 流光背景开关：页面仍挂载（车机面板等）时也要即时换背景层
+    final bool flowing = LyricPreferences.instance.useFlowingBackground;
+    if (flowing != _derivedFlowing && mounted) {
+      setState(() => _derivedFlowing = flowing);
+    }
     // 「屏蔽歌词作者信息」开关/正则变化：从 raw 列表即时重派生显示列表（不重取词）。
     // filterLines 无命中或关闭时返回原引用，AppleLyricsView 的行缓存不会被打穿。
     final filterEnabled = LyricCreditFilter.enabled;
@@ -2058,8 +2113,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       fallbackFilePath: fallbackFilePath,
       fit: BoxFit.cover,
       iconSize: iconSize,
-      backgroundColor: Colors.white12,
-      iconColor: Colors.white54,
+      backgroundColor: _fg.withValues(alpha: 0.12),
+      iconColor: _fg.withValues(alpha: 0.54),
     );
     // 「播放页封面滑动切歌」开关（设置 → 播放 → 列表与交互，默认开启）：
     // 与 TV / 车机门控串联，任一为 false 都不挂手势。订阅镜像而非读盘，设置页
@@ -2197,7 +2252,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       isFill: true,
       fit: BoxFit.cover,
       backgroundColor: Colors.black,
-      iconColor: Colors.white24,
+      iconColor: _fg.withValues(alpha: 0.24),
     );
     Widget fullResFiltered(String? uri) => ImageFiltered(
       // sigma 随设置变化（0~200）；RepaintBoundary 缓存的
@@ -2852,13 +2907,22 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     PlayerCoverMorphBus.instance
       ..coverSuppressed = _photoWanted
       ..coverSuppressOwner = this;
+    final double darkness = ThemeTransitionScope.darknessOf(context);
     return PlayerSystemUiScope(
       dragRoute: _dragRoute,
       // 拖拽覆盖层（非路由）期间系统栏恒为主页面样式；
       // 车机面板也不是全屏页，同样一律沿用主页面样式。
       forceMainStyle: _isDragOverlay || widget.dockMode,
+      expandedOverlayStyle: darkness >= 0.5
+          ? null
+          : const SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              statusBarIconBrightness: Brightness.dark,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarIconBrightness: Brightness.dark,
+            ),
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: Color.lerp(Colors.white, Colors.black, darkness),
         extendBody: true,
         // 键盘弹出时不重排整页：评论托盘自己处理输入框抬升，
         // 底部传输栏/导航条保持原位（否则打字时会被顶上去）
@@ -2896,8 +2960,12 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                       style: LyricPreferences.instance.flowingBackgroundStyle,
                       pearMeshBlurScale:
                           LyricPreferences.instance.pearMeshBlurScale,
+                      followTheme: !context
+                          .watch<ThemeProvider>()
+                          .useArtistPhotoBackground,
+                      veilInDark: false,
                     ),
-                  // 半透明蒙版 rgba(0,0,0,0.35)
+                  // 半透明蒙版 rgba(0,0,0,0.35)，浅色流光背景上淡出
                   _buildDarkOverlay(),
                   // 写真统一放在页面背景层：紧凑手机覆盖顶栏到控制区，避免 PageView 与相邻区域的裁剪边缘露线。
                   // 宽屏仍只铺左栏，并在左右外缘羽化；两种布局共用控制器与加载状态。
@@ -3044,7 +3112,12 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
   /// 颜色 rgba(0,0,0,0.35) 对应 `Color(0x59000000)`
   /// （0x59 = 89 ≈ 0.35 * 255）。
   Widget _buildDarkOverlay() {
-    return const Positioned.fill(child: ColoredBox(color: Color(0x59000000)));
+    final double darkness = ThemeTransitionScope.darknessOf(context);
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0x59 / 255 * darkness),
+      ),
+    );
   }
 
   Widget _buildCompactLayout(
@@ -3146,8 +3219,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                     RepaintBoundary(
                       child: _isLoadingLyrics
                           // AM 风格：歌词 loading 改为白色，与深色背景协调
-                          ? const Center(
-                              child: M3ELoadingIndicator(color: Colors.white),
+                          ? Center(
+                              child: M3ELoadingIndicator(color: _fg),
                             )
                           // 取词失败/酷狗无词（_parsedLyrics 为空）：给出"暂无歌词"提示，避免空白
                           // 样式与评论区"暂无评论"空状态一致：同字重（titleMedium w500）与同亮度（白 70%）
@@ -3561,9 +3634,9 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                 _wrapLyricsWithTranslateToggle(
                                   _isLoadingLyrics
                                       // AM 风格：歌词 loading 改为白色，与深色背景协调
-                                      ? const Center(
+                                      ? Center(
                                           child: M3ELoadingIndicator(
-                                            color: Colors.white,
+                                            color: _fg,
                                           ),
                                         )
                                       : RepaintBoundary(
@@ -3945,9 +4018,9 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                                 _wrapLyricsWithTranslateToggle(
                                   _isLoadingLyrics
                                       // AM 风格：歌词 loading 改为白色，与深色背景协调
-                                      ? const Center(
+                                      ? Center(
                                           child: M3ELoadingIndicator(
-                                            color: Colors.white,
+                                            color: _fg,
                                           ),
                                         )
                                       : RepaintBoundary(
@@ -4099,7 +4172,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
             // 车机模式：面板不可收起，左侧按钮改为「退出车机模式」（二次确认）
             if (widget.dockMode)
               IconButton(
-                icon: const Icon(Icons.close_fullscreen, color: Colors.white),
+                icon: Icon(Icons.close_fullscreen, color: _fg),
                 tooltip: '退出车机模式',
                 onPressed: _confirmExitCarMode,
               )
@@ -4111,9 +4184,9 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                 height: kPlayerTopBarDragZoneHeight,
                 child: IconButton(
                   padding: EdgeInsets.zero,
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.keyboard_arrow_down,
-                    color: Colors.white,
+                    color: _fg,
                   ),
                   // 编辑模式下先退出编辑，与系统返回键同口径
                   onPressed: () {
@@ -4146,7 +4219,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
               builder: (context, _) => ValueListenableBuilder<Duration?>(
                 valueListenable: playerProvider.sleepTimerRemainingNotifier,
                 builder: (context, remaining, _) {
-                  final style = SleepTimerPillStyle.amOf();
+                  final style = SleepTimerPillStyle.amOf(context);
                   final sleep = sleepTimerTopBarSegment(
                     remaining: remaining,
                     mode: playerProvider.sleepTimerMode,
@@ -4170,7 +4243,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                     dotColor: Theme.of(context).colorScheme.error,
                     collapsible: !wide,
                     // AM 顶栏是深色蒙版，没格可展开时那颗裸 ⋯ 要显式给白色
-                    moreIconColor: Colors.white,
+                    moreIconColor: _fg,
                     onMore: () => _showMoreMenu(context),
                   );
                 },
@@ -4186,7 +4259,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                   keyPrefix: 'player_window',
                   // 与中段拖动区同高：按钮上下缘贴住窗口上沿，右缘贴住右缘。
                   height: kPlayerTopBarDragZoneHeight,
-                  foreground: Colors.white,
+                  foreground: _fg,
                 ),
               ),
           ],
@@ -4236,7 +4309,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     final isLocal = song is Song && !song.isOnline;
     // AM 风格：深色背景蒙版（0.35 黑色）上用白色 15% 透明度作 pill 底
     final pill = Material(
-      color: Colors.white.withValues(alpha: faded ? 0.08 : 0.15),
+      color: _fg.withValues(alpha: faded ? 0.08 : 0.15),
       shape: const StadiumBorder(),
       child: InkWell(
         // 本地歌曲屏蔽音质选择
@@ -4260,11 +4333,11 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
             children: [
               SizedBox(
                 width: AppCapsule.badgeSize,
-                child: const Center(
+                child: Center(
                   child: Icon(
                     Icons.music_note,
                     size: AppCapsule.badgeIcon,
-                    color: Colors.white,
+                    color: _fg,
                   ),
                 ),
               ),
@@ -4277,7 +4350,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                   // 本地歌曲显示基于码率推断的音质标签
                   playerProvider.currentQualityLabel,
                   style: textTheme.labelMedium?.copyWith(
-                    color: Colors.white,
+                    color: _fg,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -4329,7 +4402,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       artworkUri: currentSong.artworkUri,
       fallbackFilePath: currentSong.localPath,
       iconSize: 48,
-      placeholderColor: Colors.white12,
+      placeholderColor: _fg.withValues(alpha: 0.12),
       shadowColor: colorScheme.shadow,
       eligible: () => _coverMorphEligible,
       // 与下面 AnimatedScale 的稳定态严格一致：
@@ -4454,7 +4527,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                             artworkUri: currentSong.artworkUri,
                             fallbackFilePath: currentSong.localPath,
                             iconSize: iconSize,
-                            placeholderColor: Colors.white12,
+                            placeholderColor: _fg.withValues(alpha: 0.12),
                             shadowColor: colorScheme.shadow,
                             eligible: () => _coverMorphEligible,
                             // 与下面 AnimatedScale 的稳定态严格一致
@@ -4511,7 +4584,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                   artworkUri: currentSong.artworkUri,
                   fallbackFilePath: currentSong.localPath,
                   iconSize: iconSize,
-                  placeholderColor: Colors.white12,
+                  placeholderColor: _fg.withValues(alpha: 0.12),
                   shadowColor: colorScheme.shadow,
                   eligible: () => _coverMorphEligible,
                   // 该分支没有 AnimatedScale（不随暂停缩放）→ 稳定态恒为 1.0
@@ -4583,8 +4656,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
           ? currentSong.artist.toString()
           : '${currentSong.artist} · ${currentSong.album}',
       titleStyle: (isExpanded ? textTheme.titleMedium : textTheme.titleLarge)
-          ?.copyWith(color: Colors.white, fontWeight: FontWeight.w600),
-      subtitleStyle: textTheme.bodyMedium?.copyWith(color: Colors.white70),
+          ?.copyWith(color: _fg, fontWeight: FontWeight.w600),
+      subtitleStyle: textTheme.bodyMedium?.copyWith(color: _fg.withValues(alpha: 0.7)),
       // 形变层用它做「迷你条左对齐 → 播放页」的水平对齐插值：
       // 居中档（竖屏 / 圆盘封面）给 center，其余给 centerLeft。
       align: alignment == CrossAxisAlignment.center
@@ -5004,9 +5077,9 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
       isPlaying: playerProvider.isPlaying,
       md3Style: false,
       speed: playerProvider.speed,
-      activeColor: Colors.white,
-      inactiveColor: Colors.white24,
-      labelColor: Colors.white70,
+      activeColor: _fg,
+      inactiveColor: _fg.withValues(alpha: 0.24),
+      labelColor: _fg.withValues(alpha: 0.7),
       climaxStart: song?.climaxStart?.toDouble(),
       // 只有车机窄面板把徽章留在时间数字这一行；其余形态统一在顶栏（见 _buildTopBar），
       // 这里再挂一枚就是同一个信息出现两次。
@@ -5090,8 +5163,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
               color: (!shuffleEnabled &&
                   !heartbeatEnabled &&
                   loopMode == AppLoopMode.off)
-                  ? Colors.white.withValues(alpha: 0.45)
-                  : Colors.white,
+                  ? _fg.withValues(alpha: 0.45)
+                  : _fg,
               onTap: () {
                 AppHaptics.tick(HapticCategory.transport);
                 playerProvider.cyclePlayMode();
@@ -5102,6 +5175,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
         // 上一曲 / 播放暂停 / 下一曲：中央为 PlayPauseMorphIcon 双轨实心形变，
         // prev/next 点击描边重绘
         AMTransportControls(
+          playIconColor: _fg,
+          skipIconColor: _fg,
           isPlaying: isPlaying,
           skipIconSize: skipIconSize,
           playIconSize: playIconSize,
@@ -5133,7 +5208,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                     debugLabel: 'tv/favorite',
                     icon: isFavorited ? Icons.favorite : Icons.favorite_border,
                     // 收藏激活时用红色强调（与 MD 风格一致）
-                    color: isFavorited ? Colors.redAccent : Colors.white,
+                    color: isFavorited ? Colors.redAccent : _fg,
                     onTap: () {
                       if (isFavorited) {
                         AppHaptics.click(HapticCategory.transport);
@@ -5235,10 +5310,10 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
     final isOnline = song is Song && song.isOnline;
     return PlayerTabStrip(
       controller: _tabController,
-      activeColor: Colors.white,
+      activeColor: _fg,
       // 0.62 而不是 0.45：AM 版背景是封面模糊/流光壁纸，0.45 的白点在中亮背景
       // 上基本看不见，未选中态会整片消失（只剩一颗大白点）。
-      inactiveColor: Colors.white.withValues(alpha: 0.62),
+      inactiveColor: _fg.withValues(alpha: 0.62),
       variant: variant,
       instantDesktopTap: isWindowsDesktop,
       onSegmentWidth: (w) => _tabDragBtnW = w,
@@ -5283,8 +5358,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
             }
         ],
         currentIndex: _tabController.index,
-        activeColor: Colors.white,
-        inactiveColor: Colors.white.withValues(alpha: 0.45),
+        activeColor: _fg,
+        inactiveColor: _fg.withValues(alpha: 0.45),
         onSelected: (index) => _tabController.animateTo(index),
       ),
     );
@@ -5416,8 +5491,8 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
                         size: 20,
                         // 开启时纯白，关闭时 45% 白（与导航条未选中态一致）
                         color: on
-                            ? Colors.white
-                            : Colors.white.withValues(alpha: 0.45),
+                            ? _fg
+                            : _fg.withValues(alpha: 0.45),
                       ),
                     ),
                   ),
@@ -5512,7 +5587,7 @@ class _AmStyleFullPlayerState extends State<AmStyleFullPlayer>
 
   /// 歌词为空时的「暂无歌词」空状态（AM 深色背景，白 70% 图标 + 文字）。
   Widget _buildAmEmptyLyrics(BuildContext context) {
-    final emptyColor = Colors.white70; // 与评论区深色背景的 secondaryTextColor 一致
+    final emptyColor = _fg.withValues(alpha: 0.7); // 与评论区深色背景的 secondaryTextColor 一致
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,

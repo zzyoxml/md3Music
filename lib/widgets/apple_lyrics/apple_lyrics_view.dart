@@ -52,6 +52,7 @@ import 'utils/lyric_line_color.dart';
 import 'utils/lyric_semantics.dart';
 import 'selection/lyric_selection_state.dart';
 import 'lyric_selection_back_hold.dart';
+import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
 double _minLegibleLineScale(double fontSize) {
@@ -5294,6 +5295,15 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 优先级更高。混色后再兜底提升明度（≥0.78），保证深色背景上的可读性；
     // 仅抬升明度、保留色相与饱和度，视觉上仍是封面色调的浅色。
     final customTextColor = LyricPreferences.instance.customTextColor;
+    final double darkness = widget.forceDarkBackground
+        ? ThemeTransitionScope.maybeOf(context)?.darkness ?? 1
+        : 1;
+    LyricLayout.backgroundDarkness = darkness;
+    // 深底配色 → 浅底配色的连续过渡；自定义文字色不受影响。
+    int? adapt(int? onDark, Color Function(Color) onLight, Color? source) =>
+        onDark == null || source == null || darkness >= 1
+        ? onDark
+        : Color.lerp(onLight(source), Color(onDark), darkness)!.toARGB32();
     _activeLineColorValue = resolveActiveLineColorValue(
       useDynamicColor: widget.forceDarkBackground &&
           LyricPreferences.instance.useDynamicLyricColor,
@@ -5301,6 +5311,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       customTextColor: customTextColor,
       mixRatio: LyricPreferences.instance.dynamicColorMixRatio,
     );
+    if (customTextColor == null) {
+      _activeLineColorValue = adapt(
+        _activeLineColorValue,
+        activeLineColorOnLight,
+        widget.accentColor,
+      );
+    }
     // 上方行是否跟随已播颜色：独立开关，默认关闭（= 历史白色背景行）。
     _aboveLineColorValue =
         LyricPreferences.instance.useAboveLinesPlayedColor
@@ -5334,18 +5351,23 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       } else {
         _gradientAccentValue = widget.accentColor?.toARGB32();
       }
+      _gradientAccentValue = adapt(
+        _gradientAccentValue,
+        gradientAccentOnLight,
+        _gradientAccentValue == null ? null : Color(_gradientAccentValue!),
+      );
     } else {
       _gradientAccentValue = null;
     }
     // 根据主题亮度设置歌词文字颜色：
-    // - AM 风格（forceDarkBackground=true）→ 始终白色
+    // - AM 风格（forceDarkBackground=true）→ 白色；浅色流光背景上为黑色
     // - 深色主题 → 白色
     // - 浅色主题 → 黑色
     final isLightTheme = Theme.of(context).brightness == Brightness.light;
     LyricLayout.textColorValue = customTextColor?.toARGB32() ??
-        ((widget.forceDarkBackground || !isLightTheme)
-            ? 0xFFFFFFFF
-            : 0xFF000000);
+        (widget.forceDarkBackground
+            ? amForegroundOf(context).toARGB32()
+            : (isLightTheme ? 0xFF000000 : 0xFFFFFFFF));
 
     // 拦截系统返回手势：选择（复制）模式激活时，返回先退出选择模式回到
     // 卡拉OK歌词，而不是直接退出宿主播放页（真机反馈：手势返回直接退出
@@ -6319,8 +6341,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   ///
   /// [top] / [width] / [height] 为视口坐标下的块矩形；[pivotX] / [pivotY] 为
   /// **块内**缩放中心（与旧 `Alignment(alignX, alignY)` 等价）。
-  /// [tint] 非空时用 `srcIn` 换成该颜色（保留模糊 alpha），为空时只按
-  /// [opacity] 调制 alpha（`dstIn`，保留烘焙 RGB）。
+  /// 用 `srcIn` 按 [tint]（为空时取当前歌词文字色）上色，保留模糊 alpha：
+  /// 深浅切换时文字色逐帧变化，不能依赖烘焙进图里的 RGB。
   void _drawBlurImage(
     Canvas canvas, {
     required ui.Image image,
@@ -6349,24 +6371,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       canvas.scale(scale, scale);
       canvas.translate(-pivotX, -pivotY);
     }
-    if (tint != null) {
-      _blurImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(
-          (tint >> 16) & 0xFF,
-          (tint >> 8) & 0xFF,
-          tint & 0xFF,
-          opacity,
-        ),
-        BlendMode.srcIn,
-      );
-    } else if (opacity < 0.999) {
-      _blurImagePaint.colorFilter = ColorFilter.mode(
-        Color.fromRGBO(255, 255, 255, opacity),
-        BlendMode.dstIn,
-      );
-    } else {
-      _blurImagePaint.colorFilter = null;
-    }
+    final int color = tint ?? LyricLayout.textColorValue;
+    _blurImagePaint.colorFilter = ColorFilter.mode(
+      Color.fromRGBO(
+        (color >> 16) & 0xFF,
+        (color >> 8) & 0xFF,
+        color & 0xFF,
+        opacity,
+      ),
+      BlendMode.srcIn,
+    );
     canvas.drawImageRect(image, src, dst, _blurImagePaint);
     canvas.restore();
   }
@@ -7464,14 +7478,15 @@ class _LyricSelectionPainter extends CustomPainter {
   /// 缓存签名：lines/行高代次、字号、视口宽任一变化即整体重建。
   String _cacheSig = '';
 
-  /// 未选中行块底色：白色 8%（恒深色歌词面上的一层淡框）。
-  static const Color _unselectedBoxColor = Color(0x14FFFFFF);
+  /// 未选中行块底色：歌词文字色 8%（歌词面上的一层淡框）。
+  static Color get _unselectedBoxColor =>
+      Color(LyricLayout.textColorValue).withValues(alpha: 0x14 / 255);
 
   /// 取（或懒建）指定行的行文本 TextPainter 列表。
   List<TextPainter> _textCacheFor(int lineIndex, double fontSize) {
     final s = state;
     final String sig = '${s._linesGeneration}|${s._lineHeightsGeneration}'
-        '|$fontSize|${s._viewportWidth}';
+        '|$fontSize|${s._viewportWidth}|${LyricLayout.textColorValue}';
     if (sig != _cacheSig) {
       _cacheSig = sig;
       _disposeMainCache();
@@ -7536,7 +7551,8 @@ class _LyricSelectionPainter extends CustomPainter {
   TextPainter? _auxPainterFor(int lineIndex, bool useRoma, double fontSize) {
     final s = state;
     final String sig =
-        '${s._linesGeneration}|$fontSize|${s._viewportWidth}|$useRoma';
+        '${s._linesGeneration}|$fontSize|${s._viewportWidth}|$useRoma'
+        '|${LyricLayout.textColorValue}';
     if (sig != _auxCacheSig) {
       _auxCacheSig = sig;
       _disposeAuxCache();
@@ -7561,7 +7577,7 @@ class _LyricSelectionPainter extends CustomPainter {
       text: TextSpan(
         text: aux,
         style: LyricLayout.auxStyle(fontSize).copyWith(
-          color: Colors.white.withValues(alpha: 0.70),
+          color: Color(LyricLayout.textColorValue).withValues(alpha: 0.70),
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -7587,7 +7603,12 @@ class _LyricSelectionPainter extends CustomPainter {
     final Color? accent = s.widget.accentColor;
     final Color selBase = accent == null
         ? const Color(0xFFFFFFFF)
-        : Color.lerp(accent, Colors.white, 0.25)!;
+        // 浅色流光背景上是黑字，底块要更浅才可读
+        : Color.lerp(
+            accent,
+            Colors.white,
+            ui.lerpDouble(0.65, 0.25, LyricLayout.backgroundDarkness)!,
+          )!;
     final Color selStart = selBase.withValues(alpha: 0.80);
     final Color selEnd = selBase.withValues(alpha: 0.60);
 

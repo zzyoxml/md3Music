@@ -3,6 +3,7 @@ import 'package:m3e_core/m3e_core.dart';
 
 import '../core/utils/app_haptics.dart';
 import '../core/utils/app_text_context_menu.dart';
+import 'theme_transition_scope.dart';
 
 /// 评论输入框（歌曲 / 歌单 / 专辑评论页共用）。
 ///
@@ -87,12 +88,12 @@ class _CommentComposerState extends State<CommentComposer> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final Color textColor =
-        widget.isAmStyle ? Colors.white : colorScheme.onSurface;
+        widget.isAmStyle ? amForegroundOf(context) : colorScheme.onSurface;
     final Color hintColor = widget.isAmStyle
-        ? const Color(0x8AFFFFFF)
+        ? amForegroundOf(context).withValues(alpha: 0x8A / 255)
         : colorScheme.onSurfaceVariant;
     final Color borderColor = widget.isAmStyle
-        ? const Color(0x33FFFFFF)
+        ? amForegroundOf(context).withValues(alpha: 0x33 / 255)
         : colorScheme.outlineVariant;
 
     return Container(

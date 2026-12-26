@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/core/theme/app_theme_builder.dart';
 import 'package:kupod_musicdisk/modules/player/full_player.dart';
+import 'package:kupod_musicdisk/modules/player/full_player_am.dart';
+import 'package:kupod_musicdisk/modules/player/player_cover_morph_layer.dart';
+import 'package:kupod_musicdisk/widgets/player_tab_strip.dart';
 import 'package:kupod_musicdisk/modules/player/player_cover_theme.dart';
 import 'package:kupod_musicdisk/providers/comment_display_provider.dart';
 import 'package:kupod_musicdisk/providers/device_provider.dart';
@@ -16,6 +19,8 @@ import 'package:kupod_musicdisk/providers/local_favorites_provider.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
 import 'package:kupod_musicdisk/providers/theme_provider.dart';
 import 'package:kupod_musicdisk/services/kugou_api/kugou_models.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/apple_lyrics_view.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:kupod_musicdisk/widgets/flowing_background.dart';
 import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
@@ -109,11 +114,16 @@ void main() {
     WidgetTester tester,
     Future<void> Function(ThemeProvider theme) body, {
     Size size = const Size(400, 860),
+    bool amStyle = false,
+    bool photo = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    SharedPreferences.setMockInitialValues({'use_am_style_player': false});
+    SharedPreferences.setMockInitialValues({
+      'use_am_style_player': amStyle,
+      'use_artist_photo_background': photo,
+    });
     _mockPlatformChannels();
     const lyric = '[00:00.00]alpha line\n[00:30.00]bravo line\n'
         '[00:40.00]charlie line\n[00:50.00]delta line';
@@ -138,9 +148,17 @@ void main() {
       await load;
     });
     try {
-      await tester.pumpWidget(_host(player, kugou, const FullPlayer()));
+      await tester.pumpWidget(
+        _host(
+          player,
+          kugou,
+          amStyle ? const AmStyleFullPlayer() : const FullPlayer(),
+        ),
+      );
       final theme = Provider.of<ThemeProvider>(
-        tester.element(find.byType(FullPlayer)),
+        tester.element(
+          find.byType(amStyle ? AmStyleFullPlayer : FullPlayer),
+        ),
         listen: false,
       );
       await theme.setThemeMode(ThemeMode.light);
@@ -262,6 +280,88 @@ void main() {
       }, size: size);
     });
   }
+
+  /// AM 播放页上（封面以外）所有文字与图标的颜色。
+  Map<String, Color> amInk(WidgetTester tester) {
+    final Map<String, Color> out = {};
+    for (final Element e in find.byType(RichText).evaluate()) {
+      if (find
+          .ancestor(
+            of: find.byWidget(e.widget),
+            matching: find.byType(PlayerCoverSlot),
+          )
+          .evaluate()
+          .isNotEmpty) {
+        continue;
+      }
+      final InlineSpan text = (e.widget as RichText).text;
+      final Color? color = text.style?.color;
+      if (color != null) out['${text.toPlainText()}#${out.length}'] = color;
+    }
+    return out;
+  }
+
+  bool isInk(Color c, double level) =>
+      (c.r - level).abs() < 0.02 &&
+      (c.g - level).abs() < 0.02 &&
+      (c.b - level).abs() < 0.02;
+
+  for (final Size size in const [Size(400, 860), Size(1280, 800)]) {
+    testWidgets('AM 流光跟随深浅模式：浅色全页黑字，深色还原白字 $size', (tester) async {
+      await run(tester, (theme) async {
+        double darkness() =>
+            ThemeTransitionScope.maybeOf(page(tester))!.darkness;
+        expect(darkness(), 1, reason: '模糊封面背景恒为深底');
+        expect(amInk(tester).values.any((c) => isInk(c, 0)), isFalse);
+
+        await LyricPreferences.instance.setUseFlowingBackground(true);
+        await settle(tester);
+        await settle(tester);
+        expect(darkness(), 0);
+        // 逐页检查：封面 / 控制 / 歌词 / 评论 / 列表
+        final tabs = tester
+            .widget<PlayerTabStrip>(find.byType(PlayerTabStrip).first)
+            .controller;
+        var sawLyrics = false;
+        for (var i = 0; i < tabs.length; i++) {
+          tabs.animateTo(i);
+          await settle(tester);
+          final light = amInk(tester);
+          expect(light, isNotEmpty);
+          light.removeWhere((_, c) => !isInk(c, 1));
+          expect(light, isEmpty, reason: '第 $i 页浅底上不能有白字');
+          if (find.byType(AppleLyricsView).evaluate().isNotEmpty) {
+            sawLyrics = true;
+            expect(LyricLayout.textColorValue, 0xFF000000);
+          }
+        }
+        expect(sawLyrics, isTrue);
+
+        await theme.setThemeMode(ThemeMode.dark);
+        await settle(tester);
+        await settle(tester);
+        expect(darkness(), 1);
+        if (find.byType(AppleLyricsView).evaluate().isNotEmpty) {
+          expect(LyricLayout.textColorValue, 0xFFFFFFFF);
+        }
+        expect(amInk(tester).values.any((c) => isInk(c, 0)), isFalse);
+      }, size: size, amStyle: true);
+    });
+  }
+
+  testWidgets('AM 开启歌手写真时，浅色模式仍是深底白字', (tester) async {
+    await run(tester, (theme) async {
+      await LyricPreferences.instance.setUseFlowingBackground(true);
+      await settle(tester);
+      expect(ThemeTransitionScope.maybeOf(page(tester))!.darkness, 1);
+      expect(
+        tester
+            .widget<FlowingBackground>(find.byType(FlowingBackground))
+            .followTheme,
+        isFalse,
+      );
+    }, amStyle: true, photo: true);
+  });
 
   testWidgets('深浅切换：背景与文字同时开始、同时结束，薄罩不跳变', (tester) async {
     await run(tester, (theme) async {

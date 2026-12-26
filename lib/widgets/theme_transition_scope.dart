@@ -63,6 +63,15 @@ class ThemeTransitionScope extends InheritedWidget {
       oldWidget.seed != seed;
 }
 
+/// AM 播放页及其共用组件的前景色：深底白字；浅色流光背景上为黑字，切换时连续过渡。
+///
+/// 不在 [ThemeTransitionScope] 内（独立弹层等）时恒为白色。
+Color amForegroundOf(BuildContext context) => Color.lerp(
+  Colors.black,
+  Colors.white,
+  ThemeTransitionScope.maybeOf(context)?.darkness ?? 1,
+)!;
+
 /// 按 [target] 驱动 [ThemeTransitionScope.darkness]，时长与曲线同全局主题。
 class ThemeTransitionHost extends StatelessWidget {
   const ThemeTransitionHost({

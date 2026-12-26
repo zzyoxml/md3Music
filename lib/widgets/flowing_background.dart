@@ -40,7 +40,7 @@ import 'pear_mesh_field.dart';
 ///   （含缓存命中）直接生效，不播「兜底 → 当前色」动画；
 /// - 跟随 `Theme.brightness`：深色模式走 [buildDeepFlowingPalette] 压暗档
 ///   （pigment/基底更暗、略降饱和）；浅色模式按 [followTheme] 区分：
-///   false（AM 页，恒为白字）保持原色，true（MD3 页，深色文字）走
+///   false（恒为白字的宿主）保持原色，true（浅色模式用深色文字）走
 ///   [buildLightFlowingPalette] 粉彩档并叠一层 surface 薄罩保证可读性；
 /// - 过渡期会临时占用共享节拍（含**暂停态切歌**，最长约 0.93s），
 ///   收敛后立即解绑，稳态仍是「暂停零帧源」。
@@ -66,12 +66,15 @@ class FlowingBackground extends StatefulWidget {
   /// 梨形网格模糊强度倍率（相对基准 σ；见 [kPearMeshDefaultBlurScale]）。
   final double pearMeshBlurScale;
 
-  /// 宿主的文字颜色是否跟随主题（MD3 播放页 = true）。
+  /// 宿主的文字颜色是否跟随主题（MD3 播放页；AM 播放页未开歌手写真时）。
   ///
   /// true：浅色主题用粉彩档，且明暗两档都叠 `colorScheme.surface` 薄罩，
   /// 让 onSurface / primary 文字保持可读。
-  /// false（默认，AM 播放页）：宿主恒为深底白字，自带黑色蒙版，不做浅色化。
+  /// false（默认）：宿主恒为深底白字，自带黑色蒙版，不做浅色化。
   final bool followTheme;
+
+  /// [followTheme] 时深色模式是否也叠 surface 薄罩；AM 播放页自带黑色蒙版，不需要。
+  final bool veilInDark;
 
   /// [followTheme] 时 surface 薄罩的不透明度。
   ///
@@ -97,6 +100,7 @@ class FlowingBackground extends StatefulWidget {
     this.style = FlowingBackgroundStyle.classic,
     this.pearMeshBlurScale = kPearMeshDefaultBlurScale,
     this.followTheme = false,
+    this.veilInDark = true,
   });
 
   /// shader 资产路径（与 `pubspec.yaml` 的 `shaders:` 段、文件头对齐）。
@@ -1192,7 +1196,12 @@ class _FlowingBackgroundState extends State<FlowingBackground>
           color: theme.colorScheme.surface.withValues(
             alpha: ui.lerpDouble(
               FlowingBackground.themeVeilAlpha(Brightness.light, widget.style),
-              FlowingBackground.themeVeilAlpha(Brightness.dark, widget.style),
+              widget.veilInDark
+                  ? FlowingBackground.themeVeilAlpha(
+                      Brightness.dark,
+                      widget.style,
+                    )
+                  : 0,
               ThemeTransitionScope.darknessOf(context),
             )!,
           ),
