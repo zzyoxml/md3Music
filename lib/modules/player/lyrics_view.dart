@@ -171,6 +171,7 @@ class LyricsViewState extends State<LyricsView>
       prefs.useAboveLinesPlayedColor,
       prefs.fillStyle,
       prefs.gradientFillRatio,
+      prefs.unplayedOpacity,
       prefs.useGaussianBlur,
       prefs.blurIntensity,
       prefs.softEdgeAntiAlias,
@@ -1370,8 +1371,18 @@ class LyricsViewState extends State<LyricsView>
     final prefs = _prefs;
     final lyricTextColor = prefs.customTextColor;
     final themeProvider = context.read<ThemeProvider?>();
+    final double darkness = ThemeTransitionScope.darknessOf(context);
+    // 流光背景上的歌词：开了「歌词动态颜色」才取封面色，否则与 AM 一样用黑白；
+    // 没有流光背景时跟随外观主题。
+    final LyricPreferences shared = LyricPreferences.instance;
+    final Color? monochrome =
+        shared.useFlowingBackground && !shared.useDynamicLyricColor
+        ? Color.lerp(Colors.black, Colors.white, darkness)
+        : null;
     // 全局界面文字颜色不得改变未单独设色的歌词；还原主题原本的副文字色。
-    final defaultInactiveColor = themeProvider?.customTextColor == null
+    final defaultInactiveColor = monochrome != null
+        ? monochrome.withValues(alpha: LyricLayout.unplayedOpacity)
+        : themeProvider?.customTextColor == null
         ? colorScheme.onSurfaceVariant
         : ColorScheme.fromSeed(
             seedColor:
@@ -1379,9 +1390,9 @@ class LyricsViewState extends State<LyricsView>
                 themeProvider!.effectiveSeedColor,
             brightness: Theme.of(context).brightness,
           ).onSurfaceVariant;
-    final double darkness = ThemeTransitionScope.darknessOf(context);
-    // 高亮色：自定义歌词色 > 封面动态色 > 主题主色
+    // 高亮色：自定义歌词色 > 黑白 / 封面动态色 > 主题主色
     final highlightColor = lyricTextColor ??
+        monochrome ??
         _dynamicColor(darkness) ??
         colorScheme.primary;
     final inactiveColor =
@@ -1560,7 +1571,7 @@ class LyricsViewState extends State<LyricsView>
                                     ? highlightColor.withValues(alpha: 0.7)
                                     : (lyricTextColor?.withValues(alpha: 0.5) ??
                                         defaultInactiveColor.withValues(
-                                          alpha: 0.7,
+                                          alpha: defaultInactiveColor.a * 0.7,
                                         )),
                               ),
                             ),

@@ -272,6 +272,40 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('歌词取色：无流光跟主题，有流光用黑白，再开动态颜色才取封面色', (tester) async {
+    KaraokeColors colors() => tester.widget<Md3KaraokeLine>(karaoke()).colors;
+    for (final (brightness, mono) in [
+      (Brightness.dark, Colors.white),
+      (Brightness.light, Colors.black),
+    ]) {
+      Future<void> show() => pumpView(
+        tester,
+        ms: 2500,
+        accentColor: accent,
+        brightness: brightness,
+      );
+      await shared.setUseFlowingBackground(false);
+      await shared.setUseDynamicLyricColor(true);
+      await show();
+      expect(colors().sung, scheme(tester).primary);
+
+      await shared.setUseFlowingBackground(true);
+      await shared.setUseDynamicLyricColor(false);
+      await show();
+      expect(colors().sung, near(mono));
+      expect(
+        colors().unsung,
+        near(mono.withValues(alpha: shared.unplayedOpacity)),
+      );
+      expect(await charColor(tester, 'abcd', 0), near(mono));
+
+      await shared.setUseDynamicLyricColor(true);
+      await show();
+      expect(colors().sung, isNot(near(mono)));
+      expect(colors().sung, isNot(scheme(tester).primary));
+    }
+  });
+
   testWidgets('动态赋色：整行赋色整行同色系；渐变赋色深色已播为白、浅色已播为深色', (tester) async {
     await shared.setUseDynamicLyricColor(true);
     await shared.setUseFlowingBackground(true);
