@@ -56,6 +56,9 @@ void main() {
   Color colorOf(WidgetTester tester, String text) =>
       DefaultTextStyle.of(tester.element(find.text(text))).style.color!;
 
+  ColorScheme scheme(WidgetTester tester) =>
+      Theme.of(tester.element(find.byType(LyricsView))).colorScheme;
+
   testWidgets('歌词位置：默认居中，与 AM 分开保存，切换即时生效', (tester) async {
     await pumpView(tester);
     expect(side(tester, '第一句'), 0);
@@ -87,7 +90,7 @@ void main() {
     );
     expect(find.text('男：你好'), findsOneWidget);
     expect(find.text('女：'), findsOneWidget);
-    expect(colorOf(tester, '我在'), Colors.black);
+    expect(colorOf(tester, '我在'), scheme(tester).primary);
 
     await shared.setUseDuetLayout(true);
     await tester.pumpAndSettle();
@@ -96,7 +99,7 @@ void main() {
     expect(side(tester, '我在'), 1);
     expect(side(tester, '一起唱'), 0);
     // 标记行移除后索引前移，当前行仍是同一句
-    expect(colorOf(tester, '我在'), Colors.black);
+    expect(colorOf(tester, '我在'), scheme(tester).primary);
 
     await shared.setUseDuetLayout(false);
     await tester.pumpAndSettle();
@@ -121,7 +124,7 @@ void main() {
 
   testWidgets('上方行使用已播颜色：只影响唱过的行', (tester) async {
     await pumpView(tester, position: const Duration(seconds: 6));
-    const played = Colors.black; // 浅色主题下未取色的已播颜色
+    final played = scheme(tester).primary;
     expect(colorOf(tester, '第一句'), isNot(played));
 
     await shared.setUseAboveLinesPlayedColor(true);
