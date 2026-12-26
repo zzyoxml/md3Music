@@ -852,6 +852,8 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
 
   @override
   void handleStartStateBackGesture({double progress = 0.0}) {
+    // 手勢隨即改寫 [controller]，鬆手的 [dismiss] 已不在進度 1，落點只能在這裡測。
+    _remeasureBeforeCollapse();
     _backGestureActive = true;
     // 波只負責進場；從這裡起一律走面板路徑，取消後也不會重播波。
     if (_waveEntry) {
@@ -1225,13 +1227,6 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
       defaultTargetPlatform == TargetPlatform.windows && !isDragMode
           ? const Duration(milliseconds: 380)
           : kPlayerCollapseDuration;
-
-  /// 预测性返回：手势会直接改写 [controller]，落点要抢在它之前测。
-  @override
-  void handleStartBackGesture({double progress = 0.0}) {
-    _remeasureBeforeCollapse();
-    super.handleStartBackGesture(progress: progress);
-  }
 
   @override
   bool didPop(T? result) {

@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/core/layout/bottom_chrome_sink.dart';
+import 'package:kupod_musicdisk/core/navigation/back_coordinator.dart';
+import 'package:kupod_musicdisk/core/navigation/back_intent.dart';
 import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
 import 'package:kupod_musicdisk/core/widgets/page_reveal_backdrop.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
@@ -178,6 +181,28 @@ void main() {
     return (cover: bus.miniRect!, text: bus.miniTextRect!);
   }
 
+  PredictiveBackEvent backEvent(double progress) =>
+      PredictiveBackEvent.fromMap(<String, dynamic>{
+        'touchOffset': <double>[5, 300],
+        'progress': progress,
+        'swipeEdge': 0,
+      });
+
+  /// 走 App 真正的入口：协调器按栈顶路由解析目标，再由它驱动路由。
+  /// 播放器路由有自己的跟手过渡（`StateBackPredictable`），只直接调路由方法
+  /// 会测不到真机上的那条路径。
+  BackCoordinator coordinatorFor(DraggablePlayerRoute<void> route) {
+    final coordinator = BackCoordinator(
+      resolver: () => intentForTopRoute(route, nav.currentState),
+      isEnabled: () => true,
+      platformOverride: TargetPlatform.android,
+    );
+    addTearDown(coordinator.dispose);
+    return coordinator;
+  }
+
+  late BackCoordinator coordinator;
+
   final exits = <String, Future<void> Function(DraggablePlayerRoute<void>)>{
     '下拉': (route) async {
       route.beginDrag();
@@ -186,7 +211,11 @@ void main() {
     },
     '按钮': (route) async => route.dismiss(),
     '系统返回': (route) async => nav.currentState!.pop(),
-    '预测性返回': (route) async => route.handleStartBackGesture(progress: 0.95),
+    '返回手势': (route) async {
+      coordinator = coordinatorFor(route);
+      expect(coordinator.handleStartBackGesture(backEvent(0.05)), isTrue);
+      coordinator.handleUpdateBackGestureProgress(backEvent(0.8));
+    },
   };
 
   for (final (String name, Size from, Size to) in <(String, Size, Size)>[
@@ -211,8 +240,10 @@ void main() {
           final Rect text = bus.miniTextRect!;
 
           if (exit.key == '下拉') route.dismiss();
-          if (exit.key == '预测性返回') {
-            route.handleCommitBackGesture();
+          if (exit.key == '返回手势') {
+            // 手势途中已经在画飞行封面，松手后再继续收起。
+            await tester.pump();
+            coordinator.handleCommitBackGesture();
           }
           final truth = await settledTruth(tester);
           expectRect(cover, truth.cover, '封面落点');
