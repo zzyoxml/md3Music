@@ -20,11 +20,13 @@ class DockSkin {
   /// [PlayerSeekBar] 的皮肤开关：MD 为 3px 轨道 + 末端 stop indicator。
   bool get md3Style => !amStyle;
 
-  Color seekActive(ColorScheme cs) => amStyle ? Colors.white : cs.primary;
+  /// [fg] 为 AM 前景色（见 `amForegroundOf`）。
+  Color seekActive(ColorScheme cs, Color fg) => amStyle ? fg : cs.primary;
 
-  Color seekInactive(ColorScheme cs) => amStyle
-      ? Colors.white24
+  Color seekInactive(ColorScheme cs, Color fg) => amStyle
+      ? fg.withValues(alpha: 0.24)
       : cs.onSurfaceVariant.withValues(alpha: 0.24);
 
-  Color seekLabel(ColorScheme cs) => amStyle ? Colors.white70 : cs.onSurfaceVariant;
+  Color seekLabel(ColorScheme cs, Color fg) =>
+      amStyle ? fg.withValues(alpha: 0.7) : cs.onSurfaceVariant;
 }

@@ -615,6 +615,10 @@ class MainActivity : FlutterActivity() {
     // 否则新 Activity 接管缓存引擎时会触发 Flutter 的所有权断言。
     override fun shouldDestroyEngineWithHost(): Boolean = false
 
+    /// 根頁面返回：不支援預測返回的系統會走到這裡（支援的由系統直接處理）。
+    /// 預設行為是 finish()，舊系統會因此銷毀 Activity；改為退到背景，保留播放現場。
+    override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
+
 
     /**
      * 裝置總容量：優先取與系統設定一致的標示容量（如 512 GB）。

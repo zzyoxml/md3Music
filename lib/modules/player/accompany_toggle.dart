@@ -10,6 +10,7 @@ import '../../core/services/stem_separation_service.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../providers/player_provider.dart';
+import '../../widgets/theme_transition_scope.dart';
 
 /// 伴唱按钮 + 长按生长的音量胶囊。
 ///
@@ -227,18 +228,21 @@ class _AccompanyToggleState extends State<AccompanyToggle> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final panelColor = widget.amStyle
-        ? Colors.white.withValues(alpha: 0.12)
+        ? amForegroundOf(context).withValues(alpha: 0.12)
         : colorScheme.surfaceContainerHighest.withValues(alpha: 0.92);
-    final fillColor = widget.amStyle ? Colors.white : colorScheme.primary;
+    final fillColor = widget.amStyle ? amForegroundOf(context) : colorScheme.primary;
     final iconOutside = widget.amStyle
         ? (widget.active
-              ? Colors.white
-              : Colors.white.withValues(alpha: 0.45))
+              ? amForegroundOf(context)
+              : amForegroundOf(context).withValues(alpha: 0.45))
         : (widget.active
               ? colorScheme.primary
               : colorScheme.onSurfaceVariant.withValues(alpha: 0.45));
     final iconInside = widget.amStyle
-        ? Colors.black.withValues(alpha: 0.87)
+        ? (amForegroundOf(context).computeLuminance() > 0.5
+                  ? Colors.black
+                  : Colors.white)
+              .withValues(alpha: 0.87)
         : colorScheme.onPrimary;
 
     return SizedBox(

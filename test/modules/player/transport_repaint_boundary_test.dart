@@ -19,7 +19,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/modules/player/am_transport_controls.dart';
-import 'package:kupod_musicdisk/modules/player/bottom_bar_morph_overlay.dart';
+import 'package:kupod_musicdisk/modules/player/player_bar_widgets.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
 import 'package:kupod_musicdisk/widgets/md3e_transport_row.dart';
 

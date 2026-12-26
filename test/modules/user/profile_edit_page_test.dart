@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart' show M3EToggleButtonGroup;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -88,7 +89,7 @@ void main() {
     // 性别默认选中「男」（sex=1）
     expect(
       find.byWidgetPredicate(
-        (w) => w is SegmentedButton<int> && w.selected.contains(1),
+        (w) => w is M3EToggleButtonGroup && w.selectedIndex == 1,
       ),
       findsOneWidget,
     );

@@ -74,6 +74,23 @@ void main() {
     );
   }
 
+  testWidgets('用返回鍵收起鍵盤、焦點還在：恢復顯示；再點輸入框又收沒', (tester) async {
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(buildFocusApp());
+    await tester.tap(find.byType(TextField));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    await tester.pumpAndSettle();
+    expect(height(tester), 0);
+
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pumpAndSettle();
+    expect(height(tester), barHeight);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 900);
+    await tester.pumpAndSettle();
+    expect(height(tester), 0);
+  });
+
   testWidgets('输入框拿到焦点→整条收没；失焦→原样恢复', (tester) async {
     await tester.pumpWidget(buildFocusApp());
     await tester.pumpAndSettle();

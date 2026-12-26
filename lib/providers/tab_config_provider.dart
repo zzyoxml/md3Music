@@ -59,7 +59,7 @@ class TabItem {
 const List<TabItem> kDefaultTabs = [
   TabItem(id: 'discover', label: '发现', pinnedTitle: true),
   TabItem(id: 'favorites', label: '收藏', pinnedTitle: true),
-  TabItem(id: 'launchpad', label: 'LaunchPad', pinnedTitle: true),
+  TabItem(id: 'launchpad', label: '启动台', pinnedTitle: true),
   TabItem(id: 'library', label: '本地音乐', pinnedTitle: true),
   TabItem(id: 'user', label: '我的', isRemovable: false, pinnedTitle: true),
 ];

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/layout/adaptive_navigator.dart';
-import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
 import 'package:kupod_musicdisk/core/theme/app_dimens.dart';
 import 'package:kupod_musicdisk/widgets/playlist_cover_hero.dart';
 
@@ -620,88 +619,5 @@ void main() {
       expect(flyingFinder, findsNothing);
     });
 
-    testWidgets('设置项关闭：不挂探针、不起飞、原件不被藏', (tester) async {
-      final bus = PlaylistCoverFlightBus.instance;
-      bus.debugReset();
-      addTearDown(bus.debugReset);
-      addTearDown(() => kPlaylistCoverTransitionEnabled.value = true);
-      kPlaylistCoverTransitionEnabled.value = false;
-      final detailKey = GlobalKey<NavigatorState>();
-
-      await tester.pumpWidget(MaterialApp(
-        home: DetailPaneScope(
-          detailKey: detailKey,
-          child: Stack(
-            children: [
-              Column(
-                children: [
-                  SizedBox(
-                    width: 52,
-                    height: 52,
-                    child: PlaylistCoverHero(
-                      tag: playlistCoverHeroTag('1'),
-                      radius: AppRadius.smAll,
-                      child: const ColoredBox(color: Colors.red),
-                    ),
-                  ),
-                  Expanded(
-                    child: Navigator(
-                      key: detailKey,
-                      onGenerateRoute: (settings) => MaterialPageRoute<void>(
-                        settings: settings,
-                        builder: (_) => const SizedBox.shrink(),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const PlaylistCoverFlightLayer(),
-            ],
-          ),
-        ),
-      ));
-      await tester.pump();
-
-      detailKey.currentState!.push(MaterialPageRoute<void>(
-        builder: (_) => Scaffold(
-          body: Align(
-            alignment: Alignment.topLeft,
-            child: SizedBox(
-              width: 140,
-              height: 140,
-              child: PlaylistCoverHero(
-                tag: playlistCoverHeroTag('1'),
-                radius: AppRadius.mdAll,
-                child: const ColoredBox(color: Colors.blue),
-              ),
-            ),
-          ),
-        ),
-      ));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 120));
-      await tester.pumpAndSettle();
-
-      // 没有航班，也没有任何被藏起来的封面原件（转场退化为页面自身的动画）。
-      expect(bus.flights, isEmpty);
-      expect(
-        find.descendant(
-          of: find.byType(PlaylistCoverFlightLayer),
-          matching: find.byType(Positioned),
-        ),
-        findsNothing,
-      );
-      expect(
-        tester
-            .widgetList<Opacity>(
-              find.descendant(
-                of: find.byType(PlaylistCoverHero),
-                matching: find.byType(Opacity),
-              ),
-            )
-            .where((o) => o.opacity == 0),
-        isEmpty,
-      );
-    });
   });
 }

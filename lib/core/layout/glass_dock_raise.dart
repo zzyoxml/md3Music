@@ -84,7 +84,7 @@ double resolveSmoothBottomInset({
 /// 求当前悬浮播放器底部 UI 应避让的高度（dp）。
 ///
 /// 供被悬浮胶囊（及其下方的玻璃 Dock）压住的页面底部元素 / 玻璃弹层使用：
-/// - 玻璃关、TV / 桌面、悬浮播放器总开关关 → 0，逐像素回落现状；
+/// - 玻璃关、TV / 桌面 → 0，逐像素回落现状；
 /// - 玻璃开且有悬浮胶囊时，返回 [resolveGlassDockRaise] 的连续抬升量；
 ///   [includeCapsule] 为 true 时再叠加胶囊自身高度
 ///   [BottomChromeDimens.discReservedBottom]。
@@ -103,8 +103,6 @@ double floatingPlayerBottomAvoidance(
   bool includeCapsule = false,
 }) {
   if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) return 0.0;
-  // 悬浮条总开关关闭（或 TV/桌面）时没有胶囊，不需要避让。
-  if (!kSecondaryPlayerEnabled.value) return 0.0;
   // 宽屏同排（玻璃 + 宽 > 高）：胶囊与 Dock 并排坐在同一段槽位里，页面只需要
   // 按 `MediaQuery.padding.bottom`（= Dock 槽位高）避让**一次**。再叠一份抬升
   // 或胶囊高就是双份空白（列表底部露出一整条空带）。

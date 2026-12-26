@@ -9,11 +9,13 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatf
 import 'package:provider/provider.dart';
 
 import '../../core/fx/waves/distortion_wave.dart';
+import '../../core/navigation/back_intent.dart';
 import '../../core/services/windows_fullscreen.dart';
 import '../../core/theme/motion_constants.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../utils/landscape_immersive.dart';
+import '../../widgets/apple_lyrics/lyric_selection_back_hold.dart';
 import 'full_player.dart';
 import 'full_player_am.dart';
 import 'player_cover_morph.dart';
@@ -55,6 +57,18 @@ const Duration kPlayerExpandDuration = Duration(milliseconds: 400);
 
 /// 收起（退出）时长：展开的 65% + 用户要求的 +200ms 放慢（返回观感太仓促）。
 const Duration kPlayerCollapseDuration = Duration(milliseconds: 460);
+
+/// 系統返回手勢拉到底時，播放頁沿收起路徑預先走過的比例。
+///
+/// 仿 Apple Music：手勢只把整頁往下拉開一段、露出背後頁面，鬆手才真的收回迷你
+/// 播放器；取消則從同一位置彈回全螢幕。
+const double kPlayerBackGesturePull = 0.32;
+
+/// 返回手勢進度（0..1）→ 播放頁展開進度（1 = 全螢幕）。
+double playerExpansionForBackGesture(double progress) =>
+    1.0 -
+    kPlayerBackGesturePull *
+        Curves.easeOutQuad.transform(progress.clamp(0.0, 1.0));
 
 /// 上拉未达阈值时的**回弹**时长。
 ///
@@ -235,6 +249,9 @@ bool shouldExpandPlayer({
       velocity > kPlayerFlingVelocityThreshold ||
       acceleration.abs() > kPlayerAccelerationThreshold;
 }
+
+/// 播放頁內層（歌詞複製選取）正在佔用返回鍵：此時不預覽收起。
+bool get playerInnerBackActive => LyricSelectionBackHold.active;
 
 /// 当前栈顶的播放器路由（拖拽复用 / 防重复 push）。
 DraggablePlayerRoute? activePlayerRoute;
@@ -561,7 +578,8 @@ class PlayerSystemUiScope extends StatelessWidget {
 ///   时长按剩余行程等比缩放）完整展开或 [dismiss] 收起
 /// - [controller] 暴露给外部手势：拖动期间 `controller.stop()` + `controller.value = x`，
 ///   释放时调用 [settleToFull] / [dismiss]
-class DraggablePlayerRoute<T> extends PageRoute<T> {
+class DraggablePlayerRoute<T> extends PageRoute<T>
+    implements StateBackPredictable {
   DraggablePlayerRoute({
     required this.builder,
     this.lightweightDesktopEntry = false,
@@ -816,6 +834,54 @@ class DraggablePlayerRoute<T> extends PageRoute<T> {
         navigator!.removeRoute(this);
       }
     });
+  }
+
+  /// 由播放頁登記：這一次返回要先處理頁內狀態（Zen、清單編輯…）而不是收起整頁。
+  bool Function()? backBlockedByPage;
+
+  @override
+  bool get canPredictStateBack =>
+      isCurrent &&
+      !_isDismissing &&
+      !topBarDragging &&
+      !playerInnerBackActive &&
+      !(backBlockedByPage?.call() ?? false) &&
+      (_backGestureActive || controller.isCompleted);
+
+  bool _backGestureActive = false;
+
+  @override
+  void handleStartStateBackGesture({double progress = 0.0}) {
+    _backGestureActive = true;
+    // 波只負責進場；從這裡起一律走面板路徑，取消後也不會重播波。
+    if (_waveEntry) {
+      _waveEntry = false;
+      controller.duration = transitionDuration;
+      controller.reverseDuration = reverseTransitionDuration;
+    }
+    PlayerCoverMorphBus.instance.simplePageTransition =
+        usesLightweightDesktopEntry;
+    handleUpdateStateBackGestureProgress(progress: progress);
+  }
+
+  @override
+  void handleUpdateStateBackGestureProgress({required double progress}) {
+    if (!_backGestureActive) return;
+    controller.value = playerExpansionForBackGesture(progress);
+  }
+
+  @override
+  void handleCancelStateBackGesture() {
+    if (!_backGestureActive) return;
+    _backGestureActive = false;
+    settleToFull();
+  }
+
+  @override
+  void handleCommitStateBackGesture() {
+    if (!_backGestureActive) return;
+    _backGestureActive = false;
+    dismiss();
   }
 
   /// 收起别名：与 [dismiss] 相同，供 MiniPlayer 拖拽松手未达阈值时调用。

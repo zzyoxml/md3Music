@@ -6,11 +6,10 @@
 /// 底部只占一段，视觉重心也更像 iOS / iPadOS 的底栏。
 ///
 /// **本文件的性质**：纯几何解算，不建任何 widget、不订阅任何 notifier。
-/// 三个消费端必须共用这一份算术，否则对不齐：
+/// 三处必须共用这一份算术，否则对不齐：
 /// 1. 壳层 `responsive_layout.dart` 的 `_buildGlassDock`（放 Dock）；
 /// 2. 宿主 `secondary_mini_player.dart` 的 `_buildHost`（放胶囊）；
-/// 3. 形态交棒浮层 `bottom_bar_morph_overlay.dart` 的 `resolveCapsuleBodyRect`
-///    （算胶囊端点，push/pop 交棒时与真身逐值对齐）。
+/// 3. `player_bar_widgets.dart` 的 `resolveCapsuleBodyRect`（算胶囊可见本体）。
 ///
 /// **生效判据**：玻璃开 + **宽 > 高** + 宽 ≥ [kGlassRowMinScreenWidth]。
 /// Pad 竖屏（800×1280）与手机竖屏保持既有「胶囊在上、Dock 在下」的堆叠形态
@@ -169,10 +168,10 @@ double glassDockNaturalPillWidth(int dockCount) =>
 
 /// 壳层每帧写入的「同排槽位几何」（`glassDockSlotHeight` 的同款做法）。
 ///
-/// **为什么不各自解算**：同一份几何有三个消费端（壳层 Dock、胶囊真身、形态交棒
-/// 浮层）。只要其中一端的输入差一点（比如 `TabConfigProvider` 还没装载、某项数
+/// **为什么不各自解算**：同一份几何有两个消费端（壳层 Dock、胶囊真身）。
+/// 只要其中一端的输入差一点（比如 `TabConfigProvider` 还没装载、某项数
 /// 取到兜底值），Dock 的自然宽就不同、整组居中的落点随之偏移，胶囊与 Dock 之间
-/// 立刻裂出一条缝。让壳层算一次、其余两端读同一份，是唯一稳的做法 —— 与
+/// 立刻裂出一条缝。让壳层算一次、另一端读同一份，是唯一稳的做法 —— 与
 /// [glassDockSlotHeight] 完全同构（同帧读到的是上一帧的值，屏幕尺寸 / tab 数
 /// 都极少变，一帧延迟不可见；首帧读不到时回落 [GlassWideRowGeometry.inactive]，
 /// 由 [resolveGlassCapsuleSlot] 自算，等价于改动前）。
@@ -309,7 +308,7 @@ GlassWideRowGeometry resolveGlassWideRowGeometry({
 
 /// 宽屏同排几何里的 Dock 项数（= 当前可见 tab 数）。
 ///
-/// **四个消费端必须读同一份**：壳层 `_buildGlassDock`、胶囊宿主、交棒端点。
+/// **两个消费端必须读同一份**：壳层 `_buildGlassDock`、胶囊宿主。
 /// 项数不同 → Dock 的自然宽不同 → 整组居中的落点偏移 → 胶囊与 Dock 之间裂出
 /// 一条缝。生产里 `app.dart` 的 destinations 就来自 `visibleTabs`，两边天然一致；
 /// 壳层额外传 [fallback]（它自己的 destinations 长度），供单测裸挂 Scaffold、
@@ -339,7 +338,7 @@ double glassCapsuleTravelShape(double t) {
 
 /// 回弹包络：`sin(π · s^2.2)`，`s` 是**沿当前运动方向**的进度。
 ///
-/// - 两端恒为 0（`E(0) = E(1) = 0`）→ 端点几何精确，交棒端点继续对齐；
+/// - 两端恒为 0（`E(0) = E(1) = 0`）→ 端点几何精确，端点继续对齐；
 /// - 峰值刻意晚到（s ≈ 0.83）→ 过冲发生在行程**末端**（撞到目标后回弹），
 ///   而不是一起步就甩出去。
 ///
@@ -407,7 +406,7 @@ class GlassCapsuleSlot {
 /// 容器底边距屏幕底」，可见本体的实际底距 = `bottomOffset +
 /// kGlassCapsuleRestGap`。
 ///
-/// 交棒端点（`resolveCapsuleBodyRect`）算的是**可见本体**，故它那边要显式加上
+/// `resolveCapsuleBodyRect` 算的是**可见本体**，故它那边要显式加上
 /// 这 12；槽位这边不能重复加。
 const double kGlassCapsuleRestGap = 12.0;
 

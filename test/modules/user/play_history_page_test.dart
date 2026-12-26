@@ -10,6 +10,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/modules/user/play_history_page.dart';
+import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/kugou_provider.dart';
 import 'package:kupod_musicdisk/providers/listen_stats_provider.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
@@ -55,6 +57,8 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          ChangeNotifierProvider(create: (_) => CarModeProvider()),
+          ChangeNotifierProvider(create: (_) => DeviceProvider()),
           ChangeNotifierProvider<KugouProvider>.value(value: kugou),
           ChangeNotifierProvider<ListenStatsProvider>.value(value: stats),
           ChangeNotifierProvider<PlayerProvider>.value(value: player),

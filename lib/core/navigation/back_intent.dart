@@ -96,5 +96,9 @@ BackIntent intentForTopRoute(Route<dynamic>? route, NavigatorState? navigator) {
   if (!route.isCurrent || !route.popGestureEnabled) {
     return const StateBackIntent('route-blocked');
   }
+  // 路由自己繪製跟手過渡（底部彈窗：縮小而非沿 animation 下滑）。
+  if (route is StateBackPredictable) {
+    return StatePredictiveBackIntent(target: route as StateBackPredictable);
+  }
   return PopRouteIntent(route: route, navigator: navigator);
 }

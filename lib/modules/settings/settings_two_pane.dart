@@ -16,6 +16,7 @@ class SettingsTwoPaneBody extends StatelessWidget {
     super.key,
     required this.master,
     required this.detail,
+    this.detailFillsPane = false,
   });
 
   /// 左列内容（分类列表 / 搜索结果）。
@@ -23,6 +24,22 @@ class SettingsTwoPaneBody extends StatelessWidget {
 
   /// 右列内容（当前选中分类/子页，或空态占位）。
   final Widget detail;
+
+  /// 右列内容是否自行铺满整个面板（预测性返回：整块面板连同底色一起位移，
+  /// 限宽由调用方用 [constrainDetail] 套在各层内容上）。
+  final bool detailFillsPane;
+
+  /// 右列内容的统一限宽与居中。
+  static Widget constrainDetail(Widget child) => Center(
+    child: ContentWidth(
+      maxWidth: AppLayout.twoPaneDetailMaxWidth,
+      // 双列右列必须封顶：大屏自适应分支会把 maxWidth 当作「窄屏基准」
+      // 并按 92% 扩展，不传 absoluteMax 时 Pad 上右列会宽到 1000+，
+      // 超出 twoPaneDetailMaxWidth 的设计上限（测试实测 1011 vs 720）。
+      absoluteMax: AppLayout.twoPaneDetailMaxWidth,
+      child: child,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -36,16 +53,7 @@ class SettingsTwoPaneBody extends StatelessWidget {
         ),
         VerticalDivider(thickness: 1, width: 1, color: dividerColor),
         Expanded(
-          child: Center(
-            child: ContentWidth(
-              maxWidth: AppLayout.twoPaneDetailMaxWidth,
-              // 双列右列必须封顶：大屏自适应分支会把 maxWidth 当作「窄屏基准」
-              // 并按 92% 扩展，不传 absoluteMax 时 Pad 上右列会宽到 1000+，
-              // 超出 twoPaneDetailMaxWidth 的设计上限（测试实测 1011 vs 720）。
-              absoluteMax: AppLayout.twoPaneDetailMaxWidth,
-              child: detail,
-            ),
-          ),
+          child: detailFillsPane ? detail : constrainDetail(detail),
         ),
       ],
     );

@@ -140,37 +140,12 @@ class M3ExpressiveMotion {
     velocity: 0.06,
   );
 
-  // ————————————————— 底栏形态交叉过渡：可见形变前置完成（K1）—————————————————
-  //
-  // 一级常驻条 ↔ 二级悬浮胶囊的**交棒窗口**（= 转场 + 底栏收起 260ms + 2 帧容差，
-  // Android 默认转场 450ms 下 ≈740ms；见 `bottom_bar_morph_overlay.dart` 的
-  // `resolveMorphFlightDuration`）**不缩短** —— 它同时承担「浮层独占渲染 /
-  // 覆盖整段路由转场 / 覆盖底栏收起落定」三个职责，窗口一短，胶囊真身就会在
-  // 转场未结束时接管那根条、条跟着页面继续滑（前几轮修掉的"严重跳变"）。
-  // 提速改的是**曲线**：窗口进度 → 可见形态进度 的映射在窗口开头的
-  // `kBarFormVisibleMorphDuration`（260ms）内走完全程、之后停在端点
-  // （见 `resolveVisibleBarFormProgress` 的推导）。
-
-  /// 底栏形态交叉过渡的可见形变缓动：强 ease-out。
-  ///
-  /// 起步与末端速度趋零（交棒两端不与真身抢速度 —— 与
-  /// `resolveProgressSpanWeight` 的选型同一前提），中段远陡于 smoothstep：
-  /// 半程即完成 ≈88% 位移（smoothstep 半程才 50%），用户读到的是"一抽到位"
-  /// 而不是"整段拖着变形"（用户报「底栏形态交叉过渡变形太慢」）。
-  ///
-  /// 取值与 [emphasizedEasing] 相同（`Cubic(0.2, 0, 0, 1)`）但**独立命名**：
-  /// 形态交棒的观感后续若还要微调，不应牵动 FullPlayer 展开 / 对话框入场。
-  static const Curve barFormMorphEasing = Cubic(0.2, 0.0, 0.0, 1.0);
-
   // ———————————————— 底栏收展（沉底/回升）：角色化曲线 —————————————————
   //
   // 底栏/常驻 MiniPlayer 的收展原先复用 FullPlayer 面板的 `panelExpandEasing` /
   // `panelCollapseEasing`。强 S 型展开曲线对一条小高度的底栏起步过于迟滞
   // （t=0 斜率 0.15 倍均速，「慢起步」在 260ms 里读起来像先顿一下再弹）。
-  // 本组常量给底栏场景独立语汇：回升更柔。**时长必须维持
-  // `kBottomChromeToggleDuration`（260ms）不变** —— 交棒飞行窗口的顺延预算
-  // （`resolveMorphFlightDuration` = 260ms + 32ms 容差）按它校准，放宽会让
-  // 真身在窗口关闭时未落定而跳变。
+  // 本组常量给底栏场景独立语汇：回升更柔。
 
   /// 底栏回升（展开/浮出）缓动：平滑 ease-out，起步自然、长软着陆。
   ///

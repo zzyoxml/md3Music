@@ -6,7 +6,6 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../data/repositories/settings_repository.dart';
 import '../build_flags.dart';
-import '../layout/responsive_layout.dart';
 
 /// 液态玻璃外观总开关：**唯一真值**，默认关闭。
 ///
@@ -146,8 +145,7 @@ void _cancelWindowsGlassIdleEnable() {
 
 /// 玻璃偏好是否已开启（含 Windows 首帧提交前暂存的待生效值）。
 ///
-/// 冷启动载入悬浮播放器开关时必须读这里，而不是 [kLiquidGlassEnabled.value]：
-/// Windows 空闲启用前，偏好暂存在 `_pendingWindowsGlassEnabled`。
+/// 冷启动期间要读这里，而不是 [kLiquidGlassEnabled.value]：Windows 空闲启用前，偏好暂存在 `_pendingWindowsGlassEnabled`。
 /// 其他平台不经过暂存。
 bool get kLiquidGlassEnabledOrPending =>
     kLiquidGlassEnabled.value || (_pendingWindowsGlassEnabled ?? false);
@@ -227,24 +225,11 @@ Widget prismThemed(BuildContext context, Widget child) {
   return prism.Theme(data: prismThemeDataFrom(context), child: child);
 }
 
-/// 应用液态玻璃总开关：写运行时真值 + 持久化，并联动悬浮播放器开关。
-///
-/// 玻璃外观依赖悬浮底栏与悬浮播放器，故开启时在**运行时**强制打开两者；
-/// 这里不写持久化 —— 关闭玻璃后要恢复用户原本的选择。
+/// 应用液态玻璃总开关：写运行时真值 + 持久化。
 Future<void> applyLiquidGlassEnabled(
   bool value,
   SettingsRepository repo,
 ) async {
   setLiquidGlassEnabled(value);
   await repo.setLiquidGlassEnabled(value);
-  if (value) {
-    kSecondaryPlayerEnabled.value = true;
-    kSecondaryPlayerOnPrimaryPages.value = true;
-  } else {
-    // 恢复用户自己的设置（可能仍为开，则保持原样）。
-    final secondary = await repo.getSecondaryPlayerEnabled();
-    final onPrimary = await repo.getSecondaryPlayerOnPrimary();
-    kSecondaryPlayerEnabled.value = secondary;
-    kSecondaryPlayerOnPrimaryPages.value = onPrimary;
-  }
 }

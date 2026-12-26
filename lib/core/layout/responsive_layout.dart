@@ -14,10 +14,11 @@ import '../platform_capabilities.dart';
 import 'bottom_chrome_dimens.dart';
 import 'bottom_chrome_scope.dart';
 import 'bottom_chrome_sink.dart';
+import 'covered_navigation.dart';
+import 'floating_nav_bar.dart';
 import '../glass/glass_mode.dart';
 import '../glass/glass_style.dart';
 import '../glass/glass_tab_glyphs.dart';
-import '../navigation/predictive_back_style.dart';
 import '../theme/motion_constants.dart';
 import 'glass_dock_raise.dart';
 import 'glass_sink_row.dart';
@@ -51,10 +52,6 @@ const double twoPaneBreakpoint = 1000;
 /// **2026-11-28 由 260ms 放宽到 500ms**（用户反馈「动画太快」）。横屏玻璃形态下
 /// 胶囊要走一段很长的横向行程（Pad 横屏可达 650dp+），260ms 内跑完读起来是
 /// 「啪一下到位」，缓入与回弹都没有呼吸空间。
-///
-/// **连带影响**：交棒飞行窗口按它校准（`resolveMorphFlightDuration` =
-/// 转场 + 本时长 + 2 帧容差），本常量变长后窗口自动顺延，不需要另改 —— 但
-/// **绝不能只改窗口不改这里**，否则真身在窗口关闭时还没落定、交棒会跳。
 const Duration kBottomChromeToggleDuration = Duration(milliseconds: 500);
 
 /// prism `NavigationDock` 外层预留的投影空间（dp）。
@@ -76,6 +73,26 @@ const Duration kScrollCollapseSettleDuration = Duration(milliseconds: 180);
 /// 所有窗口形态按局部可用宽度求值，独立于桌面布局开关。
 bool usesNavigationRail(double width) => width >= compactBreakpoint;
 bool usesTwoPane(double width) => width >= twoPaneBreakpoint;
+
+/// 手機直向是否用懸浮底欄的版面。
+///
+/// 「二級頁隱藏底欄」開啟時底欄放在一級頁裡、由二級頁直接蓋住；關閉時底欄浮在
+/// 所有頁面上方（[RootNavigation.kept]）。液態玻璃的 Dock 沒有後一種。
+///
+/// 平板與橫向仍走外層 Scaffold：那裡是側欄或雙欄，二級頁不會蓋滿整個畫面。
+bool usesCoveredNavigation(BuildContext context) {
+  if (kTvBuild) return false;
+  if (!kHideNavBarOnSecondaryPages.value &&
+      kLiquidGlassSupported &&
+      kLiquidGlassEnabled.value) {
+    return false;
+  }
+  final size = MediaQuery.sizeOf(context);
+  return size.height > size.width &&
+      !usesNavigationRail(size.width) &&
+      !isDesktopLayout(context) &&
+      !isPadLayout(context);
+}
 
 /// 横屏 NavigationRail 在「仅图标」模式下的槽位宽。
 ///
@@ -104,19 +121,6 @@ const double kNavigationRailDividerWidth = 1.0;
 /// 全局值。未布局前回落到默认档（[kNavigationRailDefaultWidth] + 分隔线）。
 double navigationRailReservedWidth =
     kNavigationRailDefaultWidth + kNavigationRailDividerWidth;
-
-/// 横屏 rail 槽位 + 分隔线**当前可见**的左缘保留宽（随滑出/滑入动画逐帧收缩，
-/// 静止在场 = [navigationRailReservedWidth]，完全收起 = 0）。
-///
-/// 与 [navigationRailReservedWidth] 同一条「布局外回填」通道：由 `_buildRailLayout`
-/// 的逐帧 builder 写入（只写字段、不触发 setState，AGENTS §10）。消费者是形态
-/// 交棒浮层的胶囊端点解析 —— 横屏 push 交棒时 rail 要等路由转场收敛才起 260ms
-/// 滑出动画，而浮层的可见形变前置在窗口开头 260ms 内走完（K1）；胶囊端点的左缘
-/// 保留若按结算快照冻结成 0，形变会在 rail 仍在场时就把胶囊推到全宽（左缘盖住
-/// rail，真机横屏报障的「点击瞬间与落定后侧边边距不一致」）。逐帧读本值，胶囊
-/// 端点即与 rail 槽位同帧同步收敛。竖屏 / rail 未布局时恒 0（初值即 0，rail
-/// builder 首帧写入后与在场事实一致）。
-double navigationRailVisibleInset = 0.0;
 
 /// 液态玻璃悬浮 Dock 的槽位高度（dp），由 [_buildGlassDock] 逐次构建写入。
 ///
@@ -189,179 +193,29 @@ final ValueNotifier<bool> kDesktopModeEnabled = ValueNotifier<bool>(false);
 /// 非 Windows 由 main.dart 播种默认 true（宽屏双栏行为不回退），Windows 默认关。
 final ValueNotifier<bool> kWindowsTwoPaneEnabled = ValueNotifier<bool>(false);
 
-/// 播放器形态总开关（SecondaryMiniPlayerHost 渲染悬浮条还是底部常驻条）。
-///
-/// 默认关闭（底部常驻形态）。开启后**主页与二级页面**均使用悬浮播放条；关闭后
-/// 统一改用底部常驻播放条（主页由 shell 承载，二级页面由宿主补上同一条）。
-///
-/// 与 [kDesktopModeEnabled] 同为"外壳/播放栏形态"开关，放同一处便于查找。
-/// 宿主用 [ValueListenableBuilder] 直接订阅即可即时生效，无需整棵子树重建。
-final ValueNotifier<bool> kSecondaryPlayerEnabled = ValueNotifier<bool>(false);
-
-/// Android 预测性返回手势（predictive back）总开关判定源。
-///
-/// 启动为 false，由 `lib/app.dart` 的 _AppViewState 冷启动载入持久化值、
-/// 设置页开关运行时写入同一 notifier；主题在 _AppView 里读取该值切换
-/// pageTransitionsTheme 的 Android builder。
-/// 与 [kDesktopModeEnabled] / [kSecondaryPlayerEnabled] 同放一处便于查找。
-final ValueNotifier<bool> kPredictiveBackEnabled = ValueNotifier<bool>(false);
-
-/// 预测性返回手势跟手动画风格判定源。
-///
-/// 与 [kPredictiveBackEnabled] 同生命周期：冷启动由 `lib/app.dart` 载入持久化值，
-/// 设置页运行时写回；主题据此构建 Android 预测性返回转场 builder。
-final ValueNotifier<PredictiveBackAnimationStyle> kPredictiveBackAnimationStyle =
-    ValueNotifier<PredictiveBackAnimationStyle>(
-      PredictiveBackAnimationStyle.systemDefault,
-    );
-
-/// 歌单封面连贯过渡（列表卡片封面 → 歌单详情页头封面的共享元素飞行）总开关。
-///
-/// 默认开启；启动时由 `lib/app.dart` 载入持久化值，设置页开关运行时写入同一 notifier，
-/// `PlaylistCoverHero` 直接读 `.value` 判定（关闭时既不登记来源也不起飞）。
-/// 与 [kPredictiveBackEnabled] 同放一处便于查找。
-final ValueNotifier<bool> kPlaylistCoverTransitionEnabled =
-    ValueNotifier<bool>(true);
-
-/// 「封面连贯过渡」与「预测性返回手势」互斥的裁决（**封面连贯过渡优先**）。
-///
-/// 为什么要互斥：真机实测两者同开时，pop 期间预测性返回会在飞行途中改写被弹出路由
-/// 的动画/尺寸，而框架 Hero 给飞行封面的盒子是按**起飞那一刻**的 `navigatorSize`
-/// 冻结换算的（`heroes.dart:1033`），中途变的尺寸只能整体拉伸封面 —— 表现为退场
-/// 「抽搐一下」。这与输入法 `adjustResize` 压缩窗口是同一类「转场途中尺寸变了」，
-/// 在 shuttle 内部纠正会把一帧错误尺寸暴露成跳变（试过并回退），所以从源头避免并发。
-///
-/// 用法：设置页两个开关的 `onChanged` 与 `lib/app.dart` 冷启动载入都过一遍这里，
-/// 保证 notifier、本地 state、持久化三处口径一致。
-({bool coverTransition, bool predictiveBack}) resolveCoverBackExclusivity({
-  required bool coverTransition,
-  required bool predictiveBack,
-}) =>
-    (
-      coverTransition: coverTransition,
-      predictiveBack: coverTransition ? false : predictiveBack,
-    );
-
 /// 悬浮播放器的进度指示开关（沿胶囊内缘包边一圈；收起成圆盘时即为其外圈进度环）。
 ///
-/// 默认开启，但只在 [kSecondaryPlayerEnabled] 开启后才有意义（常驻条自带进度）。
-/// 与悬浮条形态开关放同一处，宿主订阅后即时生效。
+/// 默认开启，宿主订阅后即时生效。
 final ValueNotifier<bool> kSecondaryPlayerProgressEnabled =
     ValueNotifier<bool>(true);
 
 /// 悬浮播放器整体透明度（0.2~1.0，默认完全不透明）。
 final ValueNotifier<double> kSecondaryPlayerOpacity = ValueNotifier<double>(1.0);
 
-/// 一级页面（每 tab 的内层 Navigator 首路由 / 栈底主布局内的 tab 页）是否也用悬浮底栏。
-///
-/// 分级形态配置：[kSecondaryPlayerEnabled] 是总开关，本开关只决定**一级页面**
-/// 这一级用哪种底栏——
-/// - true（默认）：一级页面也用悬浮条，shell 的全宽常驻 [MiniPlayer] 隐藏；
-/// - false：一级页面退回底部常驻条（**贴在底部导航栏上方**），二级页面（含 tab
-///   内层 push 出来的搜索页 / 每日推荐详情，以及平板双栏的详情面板）仍用悬浮条。
-///   退回的那条常驻条挂在**每个 tab 根内容的底部**（`SecondaryMiniPlayerHost`
-///   同文件的 `PrimaryPagePersistentBar`）：双栏 tab 只占左栏宽度，其余 tab 全宽。
-///   挂在根内容里而不是壳层 Column 底部，是因为壳层看不见内层 push —— 从「发现」
-///   打开搜索页时会出现「常驻条 + 二级页悬浮条」同屏两条。
-///
-/// 判据分两条，**不要混用**（同一页面可能一条算一级、一条算二级）：
-/// - **播放条形态**（本开关的作用对象）：`page_title_alignment.dart` 的
-///   `isPrimaryNavPage`（标题左对齐 + 停在栈底），双栏详情面板与内层 push 出来的
-///   路由都归为二级。
-/// - **导航层级**（底部导航栏显隐）：判据在 `responsive_shell.dart` 的
-///   `_scheduleDepthReport`（中央栈是否有 push 出来的页面路由 ∨ 双栏详情面板是否
-///   独占整宽），经 `onSecondaryRouteChanged` 上报为 `app.dart` 的
-///   `_secondaryPageOnTop`，**不看标题对齐**；开关见 [kHideNavBarOnSecondaryPages]。
-final ValueNotifier<bool> kSecondaryPlayerOnPrimaryPages =
-    ValueNotifier<bool>(true);
-
-/// 底栏「形态交叉过渡」进度：0 = 常驻条外观/位置，1 = 悬浮胶囊外观/位置。
-///
-/// 一级常驻条（`MiniPlayer`）↔ 二级悬浮胶囊（`SecondaryMiniPlayer`）只是同一根
-/// 底栏的两种形态，但两者分属**不同路由子树**：悬浮形态开启时壳层常驻条根本不挂载
-/// （`app.dart` 的 `_buildBody` 在 `kSecondaryPlayerEnabled` 为真时早退），一级页面
-/// 那条由 `PrimaryPagePersistentBar` 挂在 tab 内容底部、且会被 push 出来的页面整块
-/// 盖住（`secondary_mini_player.dart` 该类的说明自述）。因此"就地 morph"没有共同
-/// 载体 —— 由挂在 Navigator 之上的 `BottomBarMorphOverlay` 独占这一段过渡，两端
-/// 真身在过渡窗口内各自让位（让位判据见各 bar 的 `kBottomBarFormProgress` 读取）。
-///
-/// 由 `_MainLayoutState` 的一条**一次性 260ms** 控制器写入（时长/曲线与底栏收展
-/// 同源，见 [kBottomChromeToggleDuration]）；静止时停在端点、零帧成本，不新增任何
-/// 常驻 Ticker / repeat（AGENTS §10）。
-final ValueNotifier<double> kBottomBarFormProgress = ValueNotifier<double>(0.0);
-
-/// 底栏形态**交棒飞行窗口**是否开启（`app.dart` 的 `_MainLayoutState` 写入）。
-///
-/// 与 [kBottomBarFormProgress]（动画进度）互补：进度在端点（0 / 1）无法区分
-/// 「静止」与「飞行刚起跑」，而交棒必须让**源真身与目的真身**在正确的那一帧各自
-/// 就位 —— 否则目的形态真身会抢闸画出（切换瞬间跳一下）。窗口用独立布尔：起跑与
-/// 「让位基准」同帧置 true、动画收敛/吸附置 false。`p` 保持端点值、由动画自身推进。
-final ValueNotifier<bool> kBarFormFlightActive = ValueNotifier<bool>(false);
-
-/// 交棒窗口内**哪一端真身是源形态**（true = 常驻条端为源）。
-///
-/// 窗口内两端真身**都保持挂载**（不改挂载条件 —— 卸载会重建封面 State），可见性
-/// 由它分流：**源端 onstage**（浮层天然盖在 Navigator 之上、把它盖住，故无需 offstage，
-/// `保挂载` 成立）、**目的端 offstage**（避免「浮层 + 目的真身」同屏双条）。收敛当帧
-/// 本值随窗口一起失效。
-final ValueNotifier<bool> kBarFormResidentIsSource = ValueNotifier<bool>(true);
-
-/// 底栏目标形态：0 = 常驻条，1 = 悬浮胶囊（**纯函数**，便于单测）。
-///
-/// **为什么是这三个输入**（依据 `secondary_mini_player.dart:205-212` 的形态分支）：
-/// - [floatingEnabled]（`kSecondaryPlayerEnabled`）：总开关关闭时，一级与二级页面
-///   都退回底部常驻条（`_buildBottomBarFallback`），恒为 0；
-/// - [onPrimaryPages]（`kSecondaryPlayerOnPrimaryPages`）：开关开启时**一级页面**
-///   也用悬浮胶囊，故一级页面不再落在常驻条上；
-/// - [pageIsPrimaryNav]：当前页面是「一级导航页」（标题左对齐，判据同
-///   `page_title_alignment.dart` 的 `isPrimaryNavTab`：`tab.pinnedTitle` 且未被 push）。
-///
-/// 三条合起来即 `_buildHost` 的分支：只有「**一级导航页** 且 一级页面退回常驻条」
-/// 这一组才由常驻条承载；其余（二级页面、标题居中的 tab 页）一律悬浮胶囊。
-double resolveBottomBarFormTarget({
-  required bool floatingEnabled,
-  required bool onPrimaryPages,
-  required bool pageIsPrimaryNav,
-}) {
-  if (!floatingEnabled) return 0.0;
-  if (!onPrimaryPages && pageIsPrimaryNav) return 0.0;
-  return 1.0;
-}
-
-/// 底栏形态交棒的触发源（决定飞行窗口时机与是否真的交棒，会诊 D3 的幻影翻转
-/// 排除；`_MainLayoutState._syncBarFormTarget` 消费，回归测试复刻同一枚举）。
-enum BarFormFlipCause {
-  /// 真实页面路由事件（push/pop/remove/replace）：窗口覆盖整段路由转场 +
-  /// 随后的底栏收起/恢复（时长见 `resolveMorphFlightDuration`）。
-  navigation,
-
-  /// 两个形态开关的用户切换（沿用原 260ms 窗口）。
-  settingsToggle,
-
-  /// 用户在主导航栏切换 tab（沿用原 260ms 窗口）。
-  tabSwitch,
-
-  /// 其余一切重建顺带的目标重算（冷启动播种 / tab 配置装载 / 转屏 /
-  /// 二级态推迟上报……）：一律**吸附端点**、不播交棒 —— 用户没有做出任何让
-  /// 那根条换形态的动作，播动画就是幻影翻转。
-  ambient,
-}
-
 /// 二级页面（及以后）是否收起底部导航栏（**默认 true = 隐藏**）。
 ///
 /// 「二级页面」的认定只看**导航层级**：判据在 `responsive_shell.dart` 的
 /// `_scheduleDepthReport`（中央栈是否有 push 出来的**页面**路由——`PopupRoute`
 /// 弹层不算——∨ 双栏 tab 退化成单栏时详情面板是否独占整宽），由
-/// `onSecondaryRouteChanged` 上报给主布局；**标题对齐不参与定级**，它只决定播放条
-/// 形态（见 [kSecondaryPlayerOnPrimaryPages] 的判据说明）。关闭后这些页面保留底部
-/// NavigationBar，播放条仍是悬浮形态（相当于悬浮在导航栏上方）。
+/// `onSecondaryRouteChanged` 上报给主布局；**标题对齐不参与定级**。关闭后底栏浮在
+/// 所有页面上方，播放条悬浮在它上方。
 ///
 /// 只管竖屏底栏：横屏侧边 NavigationRail 在二级页面同样收起（同一个二级判定），
 /// 但不受本开关影响。顶层 `_MainLayout` 监听它触发重建。
 final ValueNotifier<bool> kHideNavBarOnSecondaryPages =
     ValueNotifier<bool>(true);
 
-/// 主界面纵向滚动时是否让**底部导航栏跟手收起**（**默认 false = 关闭**）。
+/// 主界面纵向滚动时是否让**底部导航栏跟手收起**（**默认开启**；液态玻璃下默认关闭）。
 ///
 /// 开启后的行为：手指向上滑（内容向上滚、`scrollDelta > 0`）时底栏按位移距离
 /// **线性**收起，手指向下滑时按同一比例展开；松手/惯性结束时吸附到最近端点
@@ -376,7 +230,7 @@ final ValueNotifier<bool> kHideNavBarOnSecondaryPages =
 /// 作为底栏的实际收起进度（见 [_ChromeCollapseProgress]），进二级页时转场收起
 /// 优先、返回时滚动收起已复位，两条链路不会互相抵消。
 final ValueNotifier<bool> kNavBarScrollCollapseEnabled =
-    ValueNotifier<bool>(false);
+    ValueNotifier<bool>(true);
 
 /// 播放条是否在主界面纵向滚动时**下沉到屏幕底部**（**默认 true = 开启**）。
 ///
@@ -445,18 +299,19 @@ class _ChromeCollapseProgress extends Animation<double> {
       _scroll.value > _route.value ? _scroll.value : _route.value;
 }
 
-/// 当前 tab 的中央栈顶停着「不保留播放栏」的二级路由页（二级路由形态的设置页，
-/// 经 `lib/app.dart` `_pageForTabAsRoute` 的 `ResidentBarSuppressor` 包装）。
-///
-/// 置位期间隐藏 `_MainLayout` 底部常驻 MiniPlayer：这类页面按设计是纯界面
-/// （「设置页不挂播放栏」）。原先推根 Navigator 时整页盖住常驻条、天然无播放栏；
-/// 改推 tab 中央栈后常驻条在壳层之外盖不住，需要这个信号主动隐藏。
-/// 消费方必须与「当前 tab 停在二级页面」合取（`_MainLayout._secondaryPageOnTop`，
-/// 与 `kCoverFlowImmersive` 的消费方式同构）：该页被 IndexedStack 切到别的 tab
-/// 后 notifier 不会复位（路由仍挂载），只有合取才能保证其它 tab 照常显示常驻条。
-/// 只在常驻条形态（[kSecondaryPlayerEnabled] 关）下有消费方。
-final ValueNotifier<bool> kSuppressResidentMiniPlayer =
-    ValueNotifier<bool>(false);
+/// 底欄收起進度：平時套曲線；由二級頁覆蓋時改為原值，才能逐幀跟著手指。
+class _RouteHideProgress extends Animation<double>
+    with AnimationWithParentMixin<double> {
+  _RouteHideProgress(this.parent, this._curved, this._covered);
+
+  @override
+  final Animation<double> parent;
+  final Animation<double> _curved;
+  final bool Function() _covered;
+
+  @override
+  double get value => _covered() ? parent.value : _curved.value;
+}
 
 /// 悬浮播放器折叠态（圆盘）的停靠位。
 enum SecondaryPlayerDockSide {
@@ -615,6 +470,10 @@ class ResponsiveScaffold extends StatefulWidget {
   /// 不留下半行空白。竖屏 / 非玻璃恒不参与。
   final bool glassWideRowCapsulePresent;
 
+  /// 二級頁覆蓋進度。有值且版面適用（見 [usesCoveredNavigation]）時，底欄交給
+  /// 一級頁自己擺放（[RootNavigationScope]），不再掛在本 Scaffold 上。
+  final ValueListenable<double>? secondaryCover;
+
   const ResponsiveScaffold({
     super.key,
     required this.destinations,
@@ -637,6 +496,7 @@ class ResponsiveScaffold extends StatefulWidget {
     this.railWidthAdjustment = 0,
     this.railWidthAdjustmentIsAndroid,
     this.glassWideRowCapsulePresent = false,
+    this.secondaryCover,
   });
 
   @override
@@ -788,9 +648,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
 
   @override
   void dispose() {
+    kSecondaryRouteChanges.removeListener(_onSecondaryRouteChange);
     _scrollSettle.removeListener(_onScrollSettleTick);
     _scrollSettle.dispose();
     _scrollCollapse.dispose();
+    _listenedCover?.removeListener(_onCover);
     _chromeHide.dispose();
     _railHide.dispose();
     for (final node in _navNodes.values) {
@@ -829,10 +691,14 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       duration: kBottomChromeToggleDuration,
       value: widget.hideNavigation ? 1.0 : 0.0,
     );
-    _chromeHideCurve = CurvedAnimation(
-      parent: _chromeHide,
-      curve: M3ExpressiveMotion.chromeSinkEasing,
-      reverseCurve: M3ExpressiveMotion.chromeRiseEasing,
+    _chromeHideCurve = _RouteHideProgress(
+      _chromeHide,
+      CurvedAnimation(
+        parent: _chromeHide,
+        curve: M3ExpressiveMotion.chromeSinkEasing,
+        reverseCurve: M3ExpressiveMotion.chromeRiseEasing,
+      ),
+      () => _covered,
     );
     // 横屏侧栏的滑出动画：与竖屏底栏同规格（同时长/同曲线），但**独立驱动**
     // ——rail 的显隐目标（hideRailNavigation ?? hideNavigation）允许与底栏
@@ -859,6 +725,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     _collapse = _ChromeCollapseProgress(_chromeHideCurve, _scrollCollapse);
     _bounceKeys = _initBounceKeys(widget.railDestinations.length);
     _selectedBounceKeys = _initBounceKeys(widget.railDestinations.length);
+    kSecondaryRouteChanges.addListener(_onSecondaryRouteChange);
     // tv: 首帧结束即关闭 TV 首屏 autofocus 锚点——autofocus 在首帧焦点结算
     // 时已生效（dpad 的 Dpad.restoreFocus 明确让位给 autofocus 项），后续
     // 重建读到 true 不再抢焦点。仅 TV 构建需要。
@@ -869,10 +736,68 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     }
   }
 
+  /// 底欄目前放在一級頁裡（見 [ResponsiveScaffold.secondaryCover]）。
+  bool _covered = false;
+
+  /// 底欄改為浮在所有頁面上方，二級頁也看得到。
+  bool _kept = false;
+  ValueListenable<double>? _listenedCover;
+  final GlobalKey _navBarKey = GlobalKey();
+  RootNavigation? _rootNavigation;
+  Object? _rootNavigationSignature;
+  late final Animation<double> _scrollOnly = _ChromeCollapseProgress(
+    kAlwaysDismissedAnimation,
+    _scrollCollapse,
+  );
+
+  /// 播放器縮成圓形的進度：滑動收起與二級頁覆蓋取較大者。
+  Animation<double>? _coverShrink;
+  Animation<double>? get _playerShrink => _kept ? _scrollOnly : _coverShrink;
+
+  /// 手機直向改用 M3E 懸浮底欄；液態玻璃有自己的 Dock，TV 有自己的頂欄。
+  bool get _floatingNav =>
+      !kTvBuild &&
+      widget.secondaryCover != null &&
+      !(kLiquidGlassSupported && kLiquidGlassEnabled.value);
+
+  void _expandFromScroll() => _settleScrollCollapse(forceTarget: 0);
+
+  void _onCover() {
+    if (_covered && !_kept) _chromeHide.value = _listenedCover!.value;
+  }
+
+  /// 換頁時把滑走的底欄帶回來：新頁面不一定能滑動，不還原就找不回底欄。
+  void _onSecondaryRouteChange() {
+    if (_kept && _scrollCollapse.value > 0) _expandFromScroll();
+  }
+
+  void _syncCovered() {
+    final cover = widget.secondaryCover;
+    if (!identical(cover, _listenedCover)) {
+      _listenedCover?.removeListener(_onCover);
+      cover?.addListener(_onCover);
+      _listenedCover = cover;
+      _coverShrink = cover == null
+          ? null
+          : _ChromeCollapseProgress(cover, _scrollCollapse);
+    }
+    final next = cover != null && usesCoveredNavigation(context);
+    final kept = next && !kHideNavBarOnSecondaryPages.value;
+    if (next == _covered && kept == _kept) return;
+    _covered = next;
+    _kept = kept;
+    _chromeHide.value = kept
+        ? 0.0
+        : next
+        ? cover.value
+        : (widget.hideNavigation ? 1.0 : 0.0);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    _syncCovered();
     // 转屏进横屏 / 开关关闭：竖屏那位的跟手收起失去载体（compact 分支不再构建、
     // 监听器不再挂载），进度若不归零，转回竖屏时底栏会带着「上次滚动的收起态」
     // 凭空消失。MediaQuery 变化会走到这里（[_reduceMotion] 已依赖它），是转屏
@@ -890,6 +815,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   @override
   void didUpdateWidget(covariant ResponsiveScaffold oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncCovered();
     // 开关关闭 / 切到 TV：滚动那一位失去写入者，必须当场复位，否则底栏会停在
     // 收起位置（合并进度取较大值，[_chromeHide] 归零也救不回来）。
     if (!_scrollCollapseActive && _scrollCollapse.value != 0.0) {
@@ -910,12 +836,16 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         _scrollDragActive = false;
       }
     }
+    if (widget.selectedIndex != oldWidget.selectedIndex &&
+        _scrollCollapse.value > 0) {
+      _expandFromScroll();
+    }
     final count = widget.railDestinations.length;
     if (_bounceKeys.length != count) {
       _bounceKeys = _initBounceKeys(count);
       _selectedBounceKeys = _initBounceKeys(count);
     }
-    if (widget.hideNavigation != oldWidget.hideNavigation) {
+    if (!_covered && widget.hideNavigation != oldWidget.hideNavigation) {
       if (_reduceMotion) {
         _chromeHide.value = widget.hideNavigation ? 1.0 : 0.0;
       } else if (widget.hideNavigation) {
@@ -1259,11 +1189,17 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     // SafeArea → SizedBox(height: effectiveHeight)）。`Scaffold` 给
     // bottomNavigationBar 的 MediaQuery 是 `removeBottomPadding: false`，
     // 所以这里读到的就是它实际会补的那一段。
-    final double barHeight = labelBehavior ==
-            NavigationDestinationLabelBehavior.alwaysHide
+    final bool floatingNav = _floatingNav;
+    final double barHeight = floatingNav
+        ? floatingNavExtent(labelBehavior)
+        : labelBehavior == NavigationDestinationLabelBehavior.alwaysHide
         ? BottomChromeDimens.navBarIconOnlyHeight
         : BottomChromeDimens.navBarWithLabelHeight;
-    final double slotHeight = barHeight + MediaQuery.paddingOf(context).bottom;
+    final double slotHeight = barHeight +
+        (_covered
+            // 鍵盤彈出時 padding 會歸零，槽位仍要含手勢條才接得上原高度。
+            ? MediaQuery.viewPaddingOf(context).bottom
+            : MediaQuery.paddingOf(context).bottom);
     // 跟手换算的分母：只允许写字段，不 setState（本方法本就逐帧重建，
     // 槽位高在此处即刻可用）。
     _scrollSlotHeight = slotHeight;
@@ -1287,7 +1223,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       // （否则 Dock 坐在独立槽位里，背后只有页面底色，看起来"透不过去"）。
       // Scaffold 在 extendBody 时会给 body 补 `padding.bottom = 底栏槽位高度`，
       // 列表/滚动区自动避开 Dock，不会真的被挡。
-      extendBody: glass,
+      extendBody: glass && !_covered,
       // body 底部安全区补偿：底栏还在槽位里时 Scaffold 会把 body 的底部 padding
       // **整段移除**（`removeBottomPadding: bottomNavigationBar != null`），于是
       // 底栏收起过程中 body 底部 inset 一直是 0，直到槽位被移除那一帧才突然补回
@@ -1299,7 +1235,11 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       //
       // body 实例跨帧稳定（`widget.compactBody ?? widget.body`），逐帧新建的只有
       // NotificationListener / MediaQuery 这两层轻包装，页面子树不重建。
-      body: NotificationListener<ScrollNotification>(
+      body: RootNavigationScope(
+        navigation: _covered
+            ? _buildRootNavigation(slotHeight)
+            : null,
+        child: NotificationListener<ScrollNotification>(
         onNotification: widget.scrollCollapseEnabled
             ? _onScrollNotification
             : null,
@@ -1308,11 +1248,12 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         child: _withAnimatedBottomInset(
           context,
           widget.compactBody ?? widget.body,
-          _bottomInsetProgress(collapse),
+          _covered ? 1.0 : _bottomInsetProgress(collapse),
+        ),
         ),
       ),
       floatingActionButton: widget.floatingActionButton,
-      bottomNavigationBar: chromeHidden
+      bottomNavigationBar: chromeHidden || _covered
           ? null
           // 液态玻璃：prism 悬浮 Dock（自带左右 21dp 边距与底部安全区）。
           : glass
@@ -1325,9 +1266,12 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
               child: BottomChromeSink(
                 slotHeight: slotHeight,
                 progress: PlayerPanelSignal.expansion,
+                keepGap: floatingNav,
                 // tv: 主导航分区（memoryKey 'tv/main-nav'，边缘 leave）。正常构建
                 // 原样返回 NavigationBar。
-                child: _tvWrapNavRegion(_buildCachedNavBar(barHeight)),
+                child: floatingNav
+                    ? _buildFloatingNavBar()
+                    : _tvWrapNavRegion(_buildCachedNavBar(barHeight)),
               ),
             ),
     );
@@ -1372,7 +1316,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       padding: mq.padding.copyWith(bottom: rawBottom),
     );
     // —— 宽屏同排：Dock 让出左侧一段给悬浮胶囊（见 glass_wide_row.dart）——
-    // 几何与胶囊真身、形态交棒端点共用同一份解算，三方必须逐值对齐：
+    // 几何与胶囊真身共用同一份解算，两方必须逐值对齐：
     // 胶囊左缘 = clusterLeft、Dock 药丸左缘 = clusterLeft + capsuleWidth + gap。
     // prism 的 `NavigationDock` 根盒恒为全宽、内部先加左右各 21dp 死白再居中放
     // 药丸，故这里把根盒收成「药丸宽 + 左右各 21dp」并整体右移，药丸即精确落在
@@ -1386,15 +1330,14 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       // Provider 的可见 tab 数并不总是相等，问错一方就会让 Dock 与实际几何错位。
       dockCount: widget.destinations.length,
       safeBottom: rawBottom,
-      // 胶囊宽度上限必须与胶囊真身 / 交棒端点同一个表达式，否则三端各按各的
+      // 胶囊宽度上限必须与胶囊真身同一个表达式，否则两端各按各的
       // 上限算宽度，中间会裂出一条缝。
       maxCapsuleWidth: glassRowCapsuleWidthLimit(
         padLayout: isPadLayout(context),
       ),
       capsulePresent: widget.glassWideRowCapsulePresent,
     );
-    // 把这一份几何发布给另外两个消费端（胶囊真身 / 形态交棒浮层）：
-    // 三端读同一份，位置才不会差出一条缝（见 glassDockRowSlot 的说明）。
+    // 把这一份几何发布给胶囊真身：两端读同一份，位置才不会差出一条缝（见 glassDockRowSlot 的说明）。
     glassDockRowSlot = row;
     // 自定义档拖动参数时只让 Dock 局部重建，玻璃样式即时跟随；几何发布
     // （glassDockRowSlot / glassDockSlotHeight）在 builder 之外，不受影响。
@@ -1444,6 +1387,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
         // （用户实测反馈 2026-11-27）。故同排时传 null（= 不接下沉），堆叠形态
         // 仍由 `PlayerPanelSignal.expansion` 驱动，逐帧行为不变。
         progress: row.active ? null : PlayerPanelSignal.expansion,
+        keepGap: true,
         // 只给 Dock 局部套 prism 主题：包住整页会改掉全站 Material 图标颜色。
         // 内层 MediaQuery 把 padding.bottom 剥回系统真实值，Dock 与槽位同口径。
         child: MediaQuery(data: dockData, child: positionedDock),
@@ -1470,7 +1414,8 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     // **不看 [kMiniPlayerScrollSinkEnabled]**：滚动收起一旦真的发生（无论由本开关
     // 还是旧的「滚动时收起导航栏」触发），Dock 就沉走了，两端必须补位 —— 否则
     // 屏幕底部只剩一条没有导航入口的胶囊。开关只决定「玻璃下是否启用滚动收起」。
-    final double opacity = resolveGlassSinkButtonOpacity(_scrollCollapse.value);
+    final double opacity = resolveGlassSinkButtonOpacity(_scrollCollapse.value) *
+        (_covered ? 1 - _chromeHide.value : 1);
     if (opacity <= 0.0) return null;
     final MediaQueryData mq = MediaQuery.of(context);
     final double raise = resolveGlassDockRaise(
@@ -1583,12 +1528,111 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
     return [for (final TabItem tab in tabs) tab.id];
   }
 
+  /// 交給一級頁擺放的底欄。鍵盤彈出時頁面底部已上移到鍵盤頂，底欄要留在鍵盤
+  /// 後面，所以按鍵盤高度縮掉槽位。
+  RootNavigation _buildRootNavigation(double slotHeight) {
+    final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    double collapseFor(double slot) {
+      final visible = slot * (1 - _scrollCollapse.value) - keyboard;
+      return slot <= 0 ? 1.0 : 1.0 - (visible / slot).clamp(0.0, 1.0);
+    }
+
+    if (_floatingNav) {
+      // 滑動時底欄只是位移出畫面，佔用高度不變，頁面不會跟著逐幀重排。
+      final visible = (slotHeight - keyboard).clamp(0.0, slotHeight);
+      final Object signature = (
+        slotHeight,
+        keyboard,
+        _playerShrink,
+        widget.selectedIndex,
+        widget.destinations,
+      );
+      final last = _rootNavigation;
+      if (last != null && signature == _rootNavigationSignature) return last;
+      _rootNavigationSignature = signature;
+      return _rootNavigation = RootNavigation(
+        navBar: SizedBox(
+          height: visible,
+          child: OverflowBox(
+            alignment: Alignment.topCenter,
+            minHeight: slotHeight,
+            maxHeight: slotHeight,
+            child: BottomChromeSink(
+              slotHeight: slotHeight,
+              progress: PlayerPanelSignal.expansion,
+              keepGap: true,
+              child: SlideTransition(
+                position: _scrollOnly.drive(
+                  // 多滑一段，陰影也完全離開畫面。
+                  Tween<Offset>(
+                    begin: Offset.zero,
+                    end: Offset(0, 1 + kFloatingNavShadowExtent / slotHeight),
+                  ),
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: _buildFloatingNavBar(),
+                ),
+              ),
+            ),
+          ),
+        ),
+        navBarKey: _navBarKey,
+        visibleHeight: visible,
+        slotHeight: slotHeight,
+        keyboard: keyboard,
+        systemInset: MediaQuery.viewPaddingOf(context).bottom,
+        scrollCollapse: kAlwaysDismissedAnimation,
+        kept: _kept,
+        cover: _kept ? kAlwaysDismissedAnimation : _listenedCover!,
+        playerShrink: _playerShrink!,
+        hidden: _scrollOnly,
+        onExpand: _expandFromScroll,
+      );
+    }
+    // Dock 的槽位高由它自己量出來並寫進 [glassDockSlotHeight]。
+    _buildGlassDock(0);
+    final double slot = glassDockSlotHeight;
+    final Widget bar = _buildGlassDock(collapseFor(slot));
+    final visibleHeight = slot * (1 - collapseFor(slot));
+    // 覆蓋進度逐幀重建本層，但一級頁拿到的底欄沒變；沿用同一份避免整頁重建。
+    final Object signature = (
+      slot,
+      visibleHeight,
+      keyboard,
+      _scrollCollapse.value >= 1.0,
+      widget.selectedIndex,
+      widget.destinations,
+    );
+    final last = _rootNavigation;
+    if (last != null && signature == _rootNavigationSignature) return last;
+    _rootNavigationSignature = signature;
+    return _rootNavigation = RootNavigation(
+      navBar: bar,
+      navBarKey: _navBarKey,
+      visibleHeight: visibleHeight,
+      slotHeight: slot,
+      keyboard: keyboard,
+      systemInset: MediaQuery.viewPaddingOf(context).bottom,
+      scrollCollapse: _scrollOnly,
+      cover: _listenedCover!,
+      playerShrink: _listenedCover!,
+      onExpand: _expandFromScroll,
+    );
+  }
+
+  Widget _buildFloatingNavBar() => FloatingNavBar(
+    destinations: widget.destinations,
+    selectedIndex: widget.selectedIndex,
+    onSelected: _handleDestinationSelected,
+  );
+
   /// 取（必要时新建）底栏实例 —— 见 [_cachedNavBar] 的说明。
   ///
   /// 缓存命中条件必须覆盖 `NavigationBar` 真正读取的每一项输入，否则会留下
   /// 「切了 tab 但底栏没变」这类陈旧 UI。逐项：
   /// - [selectedIndex]：选中态 / 指示器位置；
-  /// - [barHeight]：标签档位（alwaysHide=44 / 其余=64）决定的高度；
+  /// - [barHeight]：标签档位（alwaysHide=48 / 其余=64）决定的高度；
   /// - [widget.destinations]：用户重排 / 显隐 tab 会换掉整张列表；
   /// - 每个 _CapsuleBounce 的 [GlobalKey] 与 `selected` 都在上面的列表里，
   ///   随 destinations 和 selectedIndex 一起被覆盖。
@@ -1596,7 +1640,8 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
   /// TV 构建不缓存：导航项每帧都要向 [TvNavFocusBridge] 重新登记焦点节点
   /// （见 [_tvWrapNavItem]），跳过登记会让方向键移交失效。
   Widget _buildCachedNavBar(double barHeight) {
-    final bool cacheable = !kTvBuild && widget.scrollCollapseEnabled;
+    final bool cacheable =
+        !kTvBuild && (widget.scrollCollapseEnabled || _covered);
     if (cacheable &&
         _cachedNavBar != null &&
         _cachedNavSelectedIndex == widget.selectedIndex &&
@@ -1605,7 +1650,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
       return _cachedNavBar!;
     }
     final Widget built = NavigationBar(
-      // 仅图标（alwaysHide）时高度减半紧凑显示（44）；
+      // 仅图标（alwaysHide）时紧凑显示（48，触控下限）；
       // 显示文字（始终显示/仅当前页）时用 64 紧凑高度，
       // 比默认 80 更矮但仍能容纳 icon + label。
       height: barHeight,
@@ -1805,11 +1850,6 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
                 final double c = kTvBuild
                     ? (hideRail ? 1.0 : 0.0)
                     : _railHideCurve.value.clamp(0.0, 1.0);
-                // 同帧回填「当前可见的左缘保留宽」（_MeasureWidth 同款只写字段
-                // 通道）：滑出全程逐帧收缩，供形态交棒浮层的胶囊端点跟随 rail
-                // 滑出进度（见 navigationRailVisibleInset 的说明）。
-                navigationRailVisibleInset =
-                    navigationRailReservedWidth * (1 - c).clamp(0.0, 1.0);
                 return Visibility(
                   // 滑出完成才 Offstage（收起方向 + 进度到 1，与竖屏底栏同口径）；
                   // 反向恢复的起步帧进度仍是 1.0，hideRail 已翻 false → 立即回树。

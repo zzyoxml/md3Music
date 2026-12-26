@@ -21,7 +21,7 @@ jobs:
     steps:
       # 1. 拉取代码（含已入库的 windows/ 平台目录 与 third_party/just_audio）
       - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -94,7 +94,7 @@ jobs:
 
       # 9. 上传 artifact（可在 Actions 页下载）
       - name: Upload artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kupod_musicdisk-windows
           path: kupod_musicdisk-windows-*.zip
@@ -104,7 +104,7 @@ jobs:
       # 10. 创建 CI Release（已禁用自动触发，此步骤不再执行）
       # - name: Create CI Release
       #   if: github.event_name == 'push'
-      #   uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      #   uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
       #   with:
       #     tag_name: win-${{ github.sha }}
       #     name: Windows Build ${{ github.sha }}

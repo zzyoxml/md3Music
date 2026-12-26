@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../core/layout/responsive_layout.dart';
 import '../core/navigation/predictive_back_transition_builder.dart';
 
 /// 自定义背景开启时，避免容器变换转场用实色 surface 覆盖全局壁纸。
@@ -117,7 +116,6 @@ class _M3EContainerTransformRoute<T> extends PageRoute<T> {
         frameBuilder: (context, progress, commitExit, content) =>
             buildAppPredictiveBackVisual(
               context: context,
-              style: kPredictiveBackAnimationStyle.value,
               progress: progress,
               commitExit: commitExit,
               child: content,

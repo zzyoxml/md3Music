@@ -279,12 +279,10 @@ void main() {
         paint.painter! as PlayerBarProgressPainter;
     final ColorScheme scheme = Theme.of(tester.element(finder)).colorScheme;
 
-    // formT=0 必须逐项复刻旧的 `M3ELinearProgressIndicator(value:, minHeight: 2,
+    // 逐项复刻 `M3ELinearProgressIndicator(value:, minHeight: 2,
     // backgroundColor: surfaceContainerHighest, color: primary)`：轨道色用的是调用点
     // **显式覆盖**的 surfaceContainerHighest，不是胶囊那套 onSurfaceVariant@0.16；
     // 端帽 round、gapSize 4、轨道末端 stop 点 4 都取 M3E 默认值（plan §2 修正段）。
-    expect(painter.formT, 0.0);
-    expect(painter.cornerRadius, 0.0);
     expect(painter.trackColor, scheme.surfaceContainerHighest);
     expect(
       painter.trackColor,
@@ -292,9 +290,7 @@ void main() {
       reason: '常驻条轨道色不得被换成胶囊那一套',
     );
     expect(painter.activeColor, scheme.primary);
-    expect(painter.gapSize, kPlayerBarProgressLineGap);
-    expect(painter.strokeCap, StrokeCap.round);
-    expect(painter.stopIndicatorSize, kPlayerBarProgressLineStopSize);
+    expect(painter.stroke, kPlayerBarProgressLineStroke);
     // 进度盒高恒 = 直线描边宽（2dp），与 minHeight: 2 同尺寸。
     expect(
       tester.getSize(finder).height,

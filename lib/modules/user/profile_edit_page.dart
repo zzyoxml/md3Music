@@ -1,4 +1,5 @@
 import 'package:dpad/dpad.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
@@ -233,15 +234,16 @@ class _ProfileEditPageState extends State<ProfileEditPage> {
           ),
           const Gap(AppSpacing.lg),
           _buildLabel('性别'),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 0, label: Text('女'), icon: Icon(Icons.female)),
-              ButtonSegment(value: 1, label: Text('男'), icon: Icon(Icons.male)),
-              ButtonSegment(value: 2, label: Text('保密'), icon: Icon(Icons.lock_outline)),
+          M3EToggleButtonGroup(
+            actions: const [
+              M3EToggleButtonGroupAction(label: Text('女'), icon: Icon(Icons.female)),
+              M3EToggleButtonGroupAction(label: Text('男'), icon: Icon(Icons.male)),
+              M3EToggleButtonGroupAction(label: Text('保密'), icon: Icon(Icons.lock_outline)),
             ],
-            selected: {_sex ?? 2},
-            onSelectionChanged: (selection) =>
-                setState(() => _sex = selection.first),
+            selectedIndex: _sex ?? 2,
+            onSelectedIndexChanged: (index) {
+              if (index != null) setState(() => _sex = index);
+            },
           ),
           const Gap(AppSpacing.lg),
           _buildLabel('生日'),

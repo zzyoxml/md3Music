@@ -53,8 +53,6 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     kLiquidGlassEnabled.value = true;
-    kSecondaryPlayerEnabled.value = true;
-    kSecondaryPlayerOnPrimaryPages.value = true;
     kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
     glassDockRowSlot = GlassWideRowGeometry.inactive;
     PlayerPanelSignal.expansion.value = 0.0;
@@ -65,8 +63,6 @@ void main() {
 
   tearDown(() {
     kLiquidGlassEnabled.value = false;
-    kSecondaryPlayerEnabled.value = false;
-    kSecondaryPlayerOnPrimaryPages.value = true;
     kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
     glassDockRowSlot = GlassWideRowGeometry.inactive;
     PlayerPanelSignal.expansion.value = 0.0;

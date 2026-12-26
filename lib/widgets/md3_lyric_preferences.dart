@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/services/windows_default_font.dart';
 import 'apple_lyrics/layout/lyric_layout.dart';
+import 'apple_lyrics/layout/lyric_preferences.dart'
+    show LyricPosition, lyricPositionFromName;
 
 /// MD3 风格播放页歌词字体来源枚举。
 ///
@@ -79,7 +81,10 @@ class Md3LyricPreferences extends ChangeNotifier {
   static const String _keyCustomTextColor = 'md3_lyric_custom_text_color';
   static const String _keyShowAuxiliary = 'md3_lyric_show_auxiliary';
   static const String _keyDisplayMode = 'md3_lyric_display_mode';
-  static const String _keyLineBalance = 'md3_lyric_line_balance';
+  static const String _keyPosition = 'md3_lyric_position';
+
+  /// 歌词水平位置默认值：居中（MD3 播放页的历史样式；AM 默认置左）。
+  static const LyricPosition defaultPosition = LyricPosition.center;
 
   // ============== 当前值 ==============
 
@@ -88,9 +93,8 @@ class Md3LyricPreferences extends ChangeNotifier {
   int _fontWeight = defaultFontWeight;
   Md3LyricFontSource _fontSource = Md3LyricFontSource.system;
   bool _showAuxiliary = true;
-  // 平衡行换行默认关闭：保持歌词的原始自动换行行为。
-  bool _lineBalance = false;
   Md3LyricDisplayMode _displayMode = Md3LyricDisplayMode.translation;
+  LyricPosition _position = defaultPosition;
   String? _customFontPath;
   Color? _customTextColor;
   // 运行时加载成功后填充的 family（仅 custom 模式且加载成功时非 null）
@@ -116,9 +120,12 @@ class Md3LyricPreferences extends ChangeNotifier {
   Md3LyricFontSource get fontSource => _fontSource;
   bool get showAuxiliary => _showAuxiliary;
 
-  /// 平衡行换行是否开启（默认关闭）；关闭时退回 Text 的自动换行。
-  bool get lineBalance => _lineBalance;
   Md3LyricDisplayMode get displayMode => _displayMode;
+
+  /// 歌词整体水平位置。与 AM 分开保存：两套播放页的默认值不同。
+  ///
+  /// 「男女对唱歌词优化」开启时逐行对齐接管，本值保留但不生效（同 AM）。
+  LyricPosition get position => _position;
   String? get customFontPath => _customFontPath;
   Color? get customTextColor => _customTextColor;
 
@@ -162,8 +169,11 @@ class Md3LyricPreferences extends ChangeNotifier {
             .clamp(minFontWeight, maxFontWeight);
     _fontSource = _fontSourceFromName(prefs.getString(_keyFontSource));
     _showAuxiliary = prefs.getBool(_keyShowAuxiliary) ?? true;
-    _lineBalance = prefs.getBool(_keyLineBalance) ?? false;
     _displayMode = _displayModeFromName(prefs.getString(_keyDisplayMode));
+    final String? positionName = prefs.getString(_keyPosition);
+    _position = positionName == null
+        ? defaultPosition
+        : lyricPositionFromName(positionName);
     _customFontPath = prefs.getString(_keyCustomFontPath);
     final colorValue = prefs.getInt(_keyCustomTextColor);
     _customTextColor = colorValue == null ? null : Color(colorValue);
@@ -223,15 +233,6 @@ class Md3LyricPreferences extends ChangeNotifier {
     await prefs.setBool(_keyShowAuxiliary, enabled);
   }
 
-  /// 设置平衡行换行开关并持久化。
-  Future<void> setLineBalance(bool enabled) async {
-    if (_lineBalance == enabled) return;
-    _lineBalance = enabled;
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyLineBalance, enabled);
-  }
-
   /// 设置副歌词模式并持久化。
   Future<void> setDisplayMode(Md3LyricDisplayMode mode) async {
     if (_displayMode == mode) return;
@@ -239,6 +240,15 @@ class Md3LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyDisplayMode, mode.name);
+  }
+
+  /// 设置歌词整体水平位置并持久化。
+  Future<void> setPosition(LyricPosition position) async {
+    if (_position == position) return;
+    _position = position;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyPosition, position.name);
   }
 
   /// 按当前歌曲的副歌词数据能力解析「应当显示哪一种」。口径与 AM 播放页一致：
@@ -306,8 +316,8 @@ class Md3LyricPreferences extends ChangeNotifier {
     _fontWeight = defaultFontWeight;
     _fontSource = Md3LyricFontSource.system;
     _showAuxiliary = true;
-    _lineBalance = false;
     _displayMode = Md3LyricDisplayMode.translation;
+    _position = defaultPosition;
     _customFontPath = null;
     _customTextColor = null;
     _loadedCustomFontFamily = null;
@@ -318,8 +328,8 @@ class Md3LyricPreferences extends ChangeNotifier {
     await prefs.remove(_keyFontWeight);
     await prefs.remove(_keyFontSource);
     await prefs.remove(_keyShowAuxiliary);
-    await prefs.remove(_keyLineBalance);
     await prefs.remove(_keyDisplayMode);
+    await prefs.remove(_keyPosition);
     await prefs.remove(_keyCustomFontPath);
     await prefs.remove(_keyCustomTextColor);
   }

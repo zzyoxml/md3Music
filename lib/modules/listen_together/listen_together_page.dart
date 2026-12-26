@@ -10,6 +10,7 @@ import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
+import '../../core/layout/floating_chrome_drop.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/page_title_alignment.dart';
 import '../../core/utils/app_haptics.dart';
@@ -751,18 +752,30 @@ class _CreateRoomBarState extends State<_CreateRoomBar> {
         // 放在 AnimatedBuilder 里就会随收起动画每帧重算；宽屏同排等既有口径
         // 也一并保留，不在这里重解一遍几何。
         final glassRaise = floatingPlayerBottomAvoidance(context);
-        return Material(
-          type: MaterialType.transparency,
-          child: SafeArea(
-            top: false,
-            child: Center(
-              // 横屏/平板下与列表同一限宽，视觉对齐
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _kSquareMaxWidth),
-                child: Padding(
-                  // 底部留足高度，避免按钮贴边误触全面屏手势；再叠加胶囊抬升。
-                  padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + glassRaise),
-                  child: child!,
+        return FloatingChromeDrop(
+          child: child,
+          builder: (context, drop, child) => Material(
+            type: MaterialType.transparency,
+            child: SafeArea(
+              top: false,
+              bottom: false,
+              child: Center(
+                // 横屏/平板下与列表同一限宽，视觉对齐
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: _kSquareMaxWidth),
+                  child: Padding(
+                    // 底部留足高度，避免按钮贴边误触全面屏手势；再叠加胶囊抬升。
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      10,
+                      16,
+                      16 +
+                          glassRaise +
+                          MediaQuery.paddingOf(context).bottom -
+                          drop,
+                    ),
+                    child: child!,
+                  ),
                 ),
               ),
             ),

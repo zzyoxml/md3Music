@@ -27,6 +27,9 @@ class ArtworkColorExtractor {
   /// 避免临时网络问题导致该封面之后永远不提取）。
   static final Map<String, Color> _cache = {};
 
+  /// 进行中的提取（键同 [_cache]）。
+  static final Map<String, Future<Color?>> _pending = {};
+
   /// 提取封面主色；url 为空或提取失败时返回 null。
   ///
   /// 支持三种封面来源：
@@ -47,9 +50,15 @@ class ArtworkColorExtractor {
         maxDecodeWidth == null ? url : '$url@$maxDecodeWidth';
     final cached = _cache[cacheKey];
     if (cached != null) return cached;
-    final palette = await loadPalette(url, maxDecodeWidth: maxDecodeWidth);
-    if (palette == null) return null;
-    return _analyzePalette(palette, cacheKey);
+    // 播放页、迷你播放器等会同时为同一封面取色：共用进行中的那一次
+    return _pending[cacheKey] ??= () async {
+      try {
+        final palette = await loadPalette(url, maxDecodeWidth: maxDecodeWidth);
+        return palette == null ? null : _analyzePalette(palette, cacheKey);
+      } finally {
+        _pending.remove(cacheKey);
+      }
+    }();
   }
 
   /// 加载封面并生成 [PaletteGenerator]，供「封面动态取色」与「流光背景」共用。

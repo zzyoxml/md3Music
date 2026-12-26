@@ -1,7 +1,8 @@
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/page_layout.dart';
 import '../../core/utils/app_text_context_menu.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:flutter/services.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 
@@ -47,7 +48,7 @@ class _LicenseViewPageState extends State<LicenseViewPage> {
         child: _error != null
           ? Center(child: Text(_error!))
           : _text.isEmpty
-              ? const Center(child: CircularProgressIndicator())
+              ? const Center(child: M3ELoadingIndicator())
               : SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   child: SelectableText(

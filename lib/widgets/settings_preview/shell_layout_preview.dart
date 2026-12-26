@@ -1,6 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../../../core/layout/floating_nav_bar.dart';
 import '../../../core/layout/responsive_layout.dart';
+import '../../../core/build_flags.dart';
 import 'settings_preview_frame.dart';
 
 /// 「导航与布局」三级子页的演示卡。
@@ -81,7 +83,7 @@ class ShellLayoutPreview extends StatelessWidget {
               label: desktopEnabled ? '侧栏布局' : '一级页面',
               showRail: desktopEnabled,
               child: _PageContent(
-                showTabs: true,
+                showTabs: !desktopEnabled,
                 navLabelMode: navLabelMode,
                 isSecondary: false,
               ),
@@ -125,7 +127,7 @@ class ShellLayoutPreview extends StatelessWidget {
                     label: desktopEnabled ? '一级页面 · 侧栏' : '一级页面',
                     showRail: desktopEnabled,
                     child: _PageContent(
-                      showTabs: true,
+                      showTabs: !desktopEnabled,
                       navLabelMode: navLabelMode,
                       isSecondary: false,
                     ),
@@ -241,12 +243,11 @@ const Key _kPreviewPersistentBar = Key('settingsPreview.persistentBar');
 
 /// 单个手机框内的内容：内容区 + 播放条 + 底部导航栏。
 ///
-/// 播放条判据见 [_PlayerBarForm]（一级/二级不同，不能共用）。
 class _PageContent extends StatelessWidget {
   final bool showTabs;
   final int navLabelMode;
 
-  /// true = 演示二级页面；false = 一级页面。决定播放条判据（见 [_PlayerBarForm]）。
+  /// true = 演示二级页面；false = 一级页面。決定播放器是否縮成圓形。
   final bool isSecondary;
 
   const _PageContent({
@@ -264,15 +265,16 @@ class _PageContent extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.all(8),
             child: Align(
-              alignment: Alignment.bottomLeft,
+              alignment: Alignment.bottomCenter,
               child: _PlayerBarForm(
                 colorScheme: colorScheme,
-                isSecondary: isSecondary,
+                // 二級頁沒有底欄時縮成圓形。
+                disc: isSecondary && !showTabs,
               ),
             ),
           ),
         ),
-        if (showTabs) _NavBar(colorScheme: colorScheme, navLabelMode: navLabelMode),
+        if (showTabs) _NavBar(navLabelMode: navLabelMode),
       ],
     );
   }
@@ -280,48 +282,34 @@ class _PageContent extends StatelessWidget {
 
 /// 播放条：胶囊（悬浮形态）与常驻条两种外观。
 ///
-/// ## 判据（secondary_mini_player.dart:150-155、215-218）
-///
-/// - **二级页面**：总开关开 → **恒用悬浮胶囊**；总开关关 → 常驻条。
-///   [kSecondaryPlayerOnPrimaryPages] 管不到二级页，它只决定一级页。
-/// - **一级页面**：总开关关 → 常驻条；总开关开、onPrimaryPages 开 → 胶囊；
-///   总开关开、onPrimaryPages 关 → **退回常驻条**。
-///
-/// 所以两个框必须用不同判据，不能共用一个 —— 共用的那个版本让二级框在
-/// 「总开关开 + 一级开关关」时错误显示常驻条（真机反馈：打开迷你悬浮播放器
-/// 时二级就该是悬浮，再打开一级开关才一二级都悬浮）。
+/// 桌面布局底部是全寬播放欄，其餘版面一律是懸浮播放器。
 class _PlayerBarForm extends StatelessWidget {
   final ColorScheme colorScheme;
 
-  /// true = 演示二级页面；false = 一级页面。
-  final bool isSecondary;
+  /// true = 縮成圓形（二級頁）。
+  final bool disc;
 
-  const _PlayerBarForm({required this.colorScheme, required this.isSecondary});
+  const _PlayerBarForm({required this.colorScheme, required this.disc});
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: kSecondaryPlayerEnabled,
-      builder: (context, floating, _) {
-        // 二级页：只看总开关，悬浮胶囊与否与「一级页面用悬浮底栏」无关。
-        // 一级页：还要看 onPrimaryPages（见其文档：关 → 一级退回常驻条）。
-        final showCapsule = floating &&
-            (isSecondary || kSecondaryPlayerOnPrimaryPages.value);
-        if (!showCapsule) {
-          return _PersistentBar(
-            key: _kPreviewPersistentBar,
-            colorScheme: colorScheme,
-          );
-        }
-        return ValueListenableBuilder<bool>(
-          valueListenable: kSecondaryPlayerProgressEnabled,
-          builder: (context, showProgress, _) => _Capsule(
-            key: _kPreviewCapsule,
-            colorScheme: colorScheme,
-            showProgress: showProgress,
-          ),
-        );
-      },
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        kDesktopModeEnabled,
+        kSecondaryPlayerProgressEnabled,
+      ]),
+      builder: (context, _) =>
+          kTvBuild || kDesktopModeEnabled.value
+          ? _PersistentBar(
+              key: _kPreviewPersistentBar,
+              colorScheme: colorScheme,
+            )
+          : _Capsule(
+              key: _kPreviewCapsule,
+              colorScheme: colorScheme,
+              showProgress: kSecondaryPlayerProgressEnabled.value,
+              disc: disc,
+            ),
     );
   }
 }
@@ -330,16 +318,19 @@ class _PlayerBarForm extends StatelessWidget {
 class _Capsule extends StatelessWidget {
   final ColorScheme colorScheme;
   final bool showProgress;
+  final bool disc;
 
   const _Capsule({
     super.key,
     required this.colorScheme,
     required this.showProgress,
+    required this.disc,
   });
 
   @override
   Widget build(BuildContext context) {
     return Container(
+      width: disc ? 26 : null,
       height: 26,
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerHigh,
@@ -348,30 +339,34 @@ class _Capsule extends StatelessWidget {
             ? Border.all(color: colorScheme.primary, width: 2)
             : null,
       ),
-      child: Row(
-        children: [
-          const SizedBox(width: 6),
-          Container(
-            width: 18,
-            height: 18,
-            decoration: BoxDecoration(
-              color: colorScheme.primaryContainer,
-              borderRadius: BorderRadius.circular(3),
+      child: disc
+          ? Center(child: _cover)
+          : Row(
+              children: [
+                const SizedBox(width: 4),
+                _cover,
+                const SizedBox(width: 4),
+                Container(
+                  width: 26,
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: colorScheme.onSurfaceVariant,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ],
             ),
-          ),
-          const SizedBox(width: 4),
-          Container(
-            width: 26,
-            height: 3,
-            decoration: BoxDecoration(
-              color: colorScheme.onSurfaceVariant,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-        ],
-      ),
     );
   }
+
+  Widget get _cover => Container(
+    width: 16,
+    height: 16,
+    decoration: BoxDecoration(
+      color: colorScheme.primaryContainer,
+      shape: BoxShape.circle,
+    ),
+  );
 }
 
 /// 底部常驻播放条：全宽、贴底栏上方。
@@ -410,53 +405,71 @@ class _PersistentBar extends StatelessWidget {
   }
 }
 
+/// 縮小的底欄：直接用真正的 [FloatingNavBar]，樣式永遠和實際底欄一致。
 class _NavBar extends StatelessWidget {
-  final ColorScheme colorScheme;
   final int navLabelMode;
 
-  const _NavBar({required this.colorScheme, required this.navLabelMode});
+  const _NavBar({required this.navLabelMode});
+
+  static const _behaviors = [
+    NavigationDestinationLabelBehavior.alwaysShow,
+    NavigationDestinationLabelBehavior.onlyShowSelected,
+    NavigationDestinationLabelBehavior.alwaysHide,
+  ];
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 26,
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLow,
-        border: Border(top: BorderSide(color: colorScheme.outlineVariant)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          for (final entry in const [
-            ('首页', Icons.home_outlined),
-            ('搜索', Icons.search),
-            ('音乐库', Icons.library_music_outlined),
-          ])
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    entry.$2,
-                    size: 11,
-                    color: colorScheme.onSurfaceVariant,
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
+      child: SizedBox(
+        height: 36,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.bottomCenter,
+          // 只供觀看：不接觸控、不進讀屏與焦點。
+          child: ExcludeFocus(
+            child: ExcludeSemantics(
+              child: IgnorePointer(
+                child: Theme(
+                  data: theme.copyWith(
+                    navigationBarTheme: theme.navigationBarTheme.copyWith(
+                      labelBehavior: _behaviors[navLabelMode],
+                    ),
                   ),
-                  // 0 全部显示 / 1 仅当前（首个）显示 / 2 全不显示
-                  if (navLabelMode == 0 ||
-                      (navLabelMode == 1 && entry.$1 == '首页'))
-                    Text(
-                      entry.$1,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 7,
-                        color: colorScheme.onSurfaceVariant,
+                  child: MediaQuery.withNoTextScaling(
+                    // 三種模式用同一個外框尺寸，縮放比例才相同。
+                    child: SizedBox(
+                      width: 264,
+                      height: floatingNavHeight(_behaviors.first),
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: FloatingNavBar(
+                          selectedIndex: 0,
+                          onSelected: (_) {},
+                          destinations: const [
+                            NavigationDestination(
+                              icon: Icon(Icons.home),
+                              label: '首页',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.search),
+                              label: '搜索',
+                            ),
+                            NavigationDestination(
+                              icon: Icon(Icons.library_music_outlined),
+                              label: '音乐库',
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                ],
+                  ),
+                ),
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }

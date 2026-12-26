@@ -53,6 +53,62 @@ void main() {
     );
   });
 
+  group('followTheme（MD3 播放页）', () {
+    setUp(() {
+      FlowingBackground.debugResetShaderState();
+      FlowingBackground.debugMarkShaderUnavailable();
+    });
+    tearDown(FlowingBackground.debugResetShaderState);
+
+    Future<List<Color>> pumpColors(
+      WidgetTester tester, {
+      required Brightness brightness,
+      required bool followTheme,
+    }) async {
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(brightness: brightness),
+        home: FlowingBackground(isPlaying: false, followTheme: followTheme),
+      ));
+      await tester.pump();
+      final paint = tester.widgetList<CustomPaint>(find.descendant(
+        of: find.byType(FlowingBackground),
+        matching: find.byType(CustomPaint),
+      )).firstWhere((p) => p.painter is FlowingGradientPainter);
+      return (paint.painter! as FlowingGradientPainter).colors;
+    }
+
+    Finder veil() => find.descendant(
+          of: find.byType(FlowingBackground),
+          matching: find.byType(ColoredBox),
+        );
+
+    testWidgets('浅色主题：粉彩调色板 + surface 薄罩', (tester) async {
+      final colors = await pumpColors(tester,
+          brightness: Brightness.light, followTheme: true);
+      expect(colors,
+          buildLightFlowingPalette(FlowingPalette.fallback).pigments);
+      expect(veil(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('深色主题：压暗调色板 + surface 薄罩', (tester) async {
+      final colors = await pumpColors(tester,
+          brightness: Brightness.dark, followTheme: true);
+      expect(
+          colors, buildDeepFlowingPalette(FlowingPalette.fallback).pigments);
+      expect(veil(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('AM 页（默认）：浅色主题仍是原色且无薄罩', (tester) async {
+      final colors = await pumpColors(tester,
+          brightness: Brightness.light, followTheme: false);
+      expect(colors, FlowingPalette.fallback.pigments);
+      expect(veil(), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   testWidgets('暂停时不挂共享节拍（完全静止）', (tester) async {
     await tester.pumpWidget(flowing(isPlaying: false));
     await tester.pump();

@@ -779,6 +779,9 @@ class _DesktopLyricSettingsPanelState
       Expanded(
         child: SliderTheme(
           data: SliderTheme.of(context).copyWith(
+            // 此處軌道與滑塊是自訂的，維持舊版幾何。
+            // ignore: deprecated_member_use
+            year2023: true,
             activeTrackColor: Colors.transparent,
             inactiveTrackColor: Colors.transparent,
             overlayColor: Colors.transparent,
@@ -943,20 +946,17 @@ class _DesktopLyricSettingsPanelState
               const Spacer(),
               SizedBox(
                 height: 40,
-                child: SegmentedButton<bool>(
-                  // 容器固定 40 高，关闭额外触控留白，避免文字被推低 4px。
-                  style: SegmentedButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  segments: const [
-                    ButtonSegment<bool>(value: false, label: Text('单行')),
-                    ButtonSegment<bool>(value: true, label: Text('双行')),
+                child: M3EToggleButtonGroup(
+                  overflow: M3EButtonGroupOverflow.none,
+                  actions: const [
+                    M3EToggleButtonGroupAction(label: Text('单行')),
+                    M3EToggleButtonGroupAction(label: Text('双行')),
                   ],
-                  selected: <bool>{_svc.doubleLine},
-                  showSelectedIcon: false,
-                  onSelectionChanged: (Set<bool> next) async {
+                  selectedIndex: _svc.doubleLine ? 1 : 0,
+                  onSelectedIndexChanged: (index) async {
+                    if (index == null) return;
                     AppHaptics.lightImpact(HapticCategory.control);
-                    await _svc.setDoubleLine(next.first);
+                    await _svc.setDoubleLine(index == 1);
                   },
                 ),
               ),
@@ -1049,6 +1049,9 @@ class _DesktopLyricSettingsPanelState
           padding: const EdgeInsets.fromLTRB(6, 0, 10, 0),
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(
+              // 此處軌道與滑塊是自訂的，維持舊版幾何。
+              // ignore: deprecated_member_use
+              year2023: true,
               activeTrackColor: Colors.transparent,
               inactiveTrackColor: Colors.transparent,
               overlayColor: Colors.transparent,

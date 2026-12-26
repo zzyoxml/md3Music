@@ -10,7 +10,6 @@ import '../../core/layout/bottom_chrome_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/layout/bottom_chrome_sink.dart';
 import '../../core/layout/display_space.dart';
-import '../../core/layout/responsive_layout.dart';
 import '../../core/layout/tv_player_bar_focus_bridge.dart';
 import '../../core/layout/ui_density.dart';
 import '../../core/theme/app_dimens.dart';
@@ -25,8 +24,9 @@ import '../../widgets/smart_artwork_image.dart';
 import '../../widgets/player_artwork_image.dart';
 import '../../widgets/playback_status_feedback.dart';
 import 'full_player_route.dart';
-import 'bottom_bar_morph_overlay.dart';
+import 'player_cover_theme.dart';
 import 'player_bar_progress_painter.dart';
+import 'player_bar_widgets.dart';
 import 'player_cover_morph.dart';
 import 'player_panel_frame.dart';
 
@@ -146,7 +146,7 @@ double _cornerEatenWidth({required double radius, required double height}) {
 final ValueNotifier<bool> miniPlayerSwipeSwitchEnabled =
     ValueNotifier<bool>(true);
 
-/// 底部常驻迷你播放条。
+/// 迷你播放条；目前只有 TV 顶栏第一层使用（手机 / 平板用悬浮胶囊）。
 ///
 /// 点击调用 [fullPlayerRoute] push 路由，由路由自带 400ms 入场动画。
 ///
@@ -264,10 +264,6 @@ class _MiniPlayerState extends State<MiniPlayer>
   /// 不在 `DisplayScaleScope` 内时为 null → 回退根空间，与修复前逐位一致。
   RenderObject? _scaleAnchor;
 
-  /// 本条所在页面路由（登记常驻条结算矩形的核对条件之一，见
-  /// [_scheduleRegisterResidentRect]）。
-  Route<dynamic>? _residentRoute;
-
   /// 本条所属 tab 是否在前台（`TickerMode` 由 `ResponsiveShell` 的
   /// IndexedStack 逐 tab 门控）。后台 tab 的常驻条仍挂在树上（保活），
   /// 不能把它的几何写进登记簿。
@@ -314,7 +310,7 @@ class _MiniPlayerState extends State<MiniPlayer>
   ///   同屏时另一条的重测值会把用户实际点的落点覆盖掉；
   /// - **后台 tab 不重测**（[_tickerModeEnabled]）：IndexedStack 保活的 tab 里
   ///   那条几何不属于当前视口布局；
-  /// - **量不到就放弃**（未挂载 / 盒子 0×0，例如形态交棒飞行窗口里的 Offstage）：
+  /// - **量不到就放弃**（未挂载 / 盒子 0×0）：
   ///   保留旧值，下一次 build 的 post-frame 还会再试（见
   ///   [_scheduleRegisterResidentRect]）；始终量不到时路由侧会把过期锚点当成
   ///   「未知」退化到贴底兜底，不会把面板收到屏中间。
@@ -344,7 +340,6 @@ class _MiniPlayerState extends State<MiniPlayer>
     _viewportHeight = MediaQuery.sizeOf(context).height;
     // 登记核对条件必须在 dependencies 时机取：ModalRoute.of / TickerMode.valuesOf
     // 都是 InheritedWidget 依赖。
-    _residentRoute = ModalRoute.of(context);
     _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
   }
 
@@ -640,48 +635,6 @@ class _MiniPlayerState extends State<MiniPlayer>
 
   @override
   Widget build(BuildContext context) {
-    // 形态交叉过渡期间让位：过渡由 [BottomBarMorphOverlay] 独占那一根条，两端
-    // 真身各自不画自己（否则同屏两条 / 中段双影）。订阅进度而非一次性读值 ——
-    // 进度进出窗口时本条才重建，静止期零重建（AGENTS §10）。
-    //
-    // **让位 = 保挂载、不绘制**（`Offstage`），不是卸载子树（旧写法
-    // `SizedBox.shrink()`）：被卸载的封面 State 会在交棒首帧重建，本地音乐的
-    // 封面走本地字节路径（`LocalArtworkImage` 的 `_bytes` / `SmartArtworkImage`
-    // 的 `_localArtworkBytes`），重建即重新异步读字节 → 首帧占位符 = 用户看到的
-    // 「交棒瞬间封面闪烁」。`Offstage` 只跳过 paint/hit-test（layout 照跑），
-    // 真身的 State 与 `ImageProvider` 实例跨飞行窗口存活，交棒那一帧直接复用
-    // 已解码的位图。
-    //
-    // **树形必须跨帧稳定**：`Offstage` 恒在，只有 `offstage` 标志翻转 ——
-    // 若按窗口在两个不同 widget（`Offstage(...)` ↔ 条本体）之间切换，元素树的
-    // 槽位类型变了，子树照样整棵卸载重建，等于没修。
-    //
-    // **不额外产帧**：`TickerMode(enabled: false)` 停掉子树内的 Ticker（本条
-    // 自身的 `_entranceController` 只在 null→有歌 时跑，飞行期本就不动）；
-    // 挂载期唯一的持续成本是 layout，与浮层逐帧动画同帧，不新增帧提交。
-    // **条体作为 `child` 传入**（见 [_MiniPlayerBarBody]）：窗口内每帧只翻
-    // `Offstage` 标志，条体实例恒定 → `Element.updateChild` 见实例相同即短路，
-    // 不再逐帧重建整棵条（AGENTS §10）。条体自己持有全部 `watch` 依赖。
-    return ListenableBuilder(
-      // 让位判据读窗口开关 + 源端标记（见 [bottomBarFormFlightListenable]）——只订阅
-      // 进度会在开窗当帧不重建、不让位。
-      listenable: bottomBarFormFlightListenable,
-      child: _MiniPlayerBarBody(this),
-      builder: (context, child) {
-        // 常驻条端：窗口内**只有目的形态是胶囊时**让位（源形态留在画上，由浮层盖住）。
-        final bool standDown = barFormRealBarStandsDown(false);
-        return Offstage(
-          offstage: standDown,
-          child: TickerMode(
-            enabled: !standDown,
-            child: child!,
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildPlayerBar(BuildContext context) {
     final playerProvider = context.watch<PlayerProvider>();
     final currentSong = playerProvider.currentSong;
 
@@ -698,11 +651,12 @@ class _MiniPlayerState extends State<MiniPlayer>
       return const SizedBox.shrink();
     }
 
-    // 持续登记本条矩形（设计像素、锚点空间），供形态交叉过渡浮层取起点。
-    // 视口变化（转屏 / 分屏 / 小窗 resize）后的锚点重测也在它的帧末回调里做 ——
+    // 视口变化（转屏 / 分屏 / 小窗 resize）后在帧末重测锚点 ——
     // **不能在这里（build）测**：那一刻布局还没跑，量到的是上一帧的几何，却会被
     // 打上「新视口」的戳，反而把过期值伪装成新鲜的。
-    _scheduleRegisterResidentRect();
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _syncAnchorToViewport(),
+    );
 
     // 飞行封面纹理预热（笔 A）：只在「本会话已展开过播放页」之后预付，见方法注释。
     _maybePrewarmCoverTexture(context, currentSong.artworkUri);
@@ -917,42 +871,6 @@ class _MiniPlayerState extends State<MiniPlayer>
     return (state.animation ?? animation).value.clamp(0.0, 1.0);
   }
 
-  /// 持续登记本条矩形（设计像素、锚点空间），供 `BottomBarMorphOverlay` 取形态
-  /// 交叉过渡的常驻条端点。
-  ///
-  /// 量的是**自身 render box**（与 [_onRawDown] 同一个 box、同一空间），口径 =
-  /// 含底部净空、底端到自身 box 底端。用 post-frame 排到本帧绘制之后，避免在
-  /// build/layout 里写登记簿触发 "setState during build"（同
-  /// `player_panel_frame.dart` 在 layout 阶段写 `pageOffset` 的做法）。
-  ///
-  /// **只登记结算态几何**：本条不在栈顶（被 push 出来的页面盖住，转场里还带
-  /// 平移量）或所属 tab 被切到后台时不登记 —— 覆盖期/后台的任何重登都会把
-  /// 「导航前最后一次干净登记」冲掉，下一次 pop 交棒的常驻条端点就跟着错
-  /// （会诊 D2/D4：端点必须取导航前最后一次结算值，飞行期间还要冻结）。
-  ///
-  /// **飞行窗口内不写**（[inBottomBarFormFlight]）：让位改成 `Offstage` 之后
-  /// build/layout 仍在跑，这条 post-frame 回调也照旧会跑，但此刻本条既被浮层
-  /// 覆盖、几何又随底栏收起/转场逐帧抖动 —— 写进去就会把 F1 冻结的端点冲掉
-  /// （浮层读 `frozenResidentRect ?? residentRect`）。所以门开在**写入点**，
-  /// 而不是靠「让位时子树不存在」这个已不成立的旧前提。
-  void _scheduleRegisterResidentRect() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // 本帧布局已经按新视口跑完：此刻重测锚点才拿得到正确几何（build 里
-      // 触发的那次重测可能量到的是上一帧的旧布局）。
-      _syncAnchorToViewport();
-      if (inBottomBarFormFlight()) return;
-      if (_residentRoute?.isCurrent != true || !_tickerModeEnabled) return;
-      final box = context.findRenderObject() as RenderBox?;
-      // attached：post-frame 回调执行前本条可能已被卸载（tab 切换/转场），
-      // 挂着的 box 引用拿去做 localToGlobal 会触发
-      // 「RenderObject.getTransformTo: attached」断言（2026-10-16 TV 真机刷屏）。
-      if (box == null || !box.attached || !box.hasSize) return;
-      final origin = box.localToGlobal(Offset.zero, ancestor: _scaleAnchor);
-      BottomBarMorphRegistry.instance.residentRect = origin & box.size;
-    });
-  }
-
   /// tv: 遥控下滑动区提供单一焦点入口（OK=展开播放页），右侧 IconButton
   /// 保持原生焦点，互不干扰（与 TV 参考实现一致）。onSelect 与触屏 onTap
   /// 是同一套守卫与收起基准登记逻辑；非 TV 构建原样返回，触屏路径零变化。
@@ -1000,19 +918,17 @@ class _MiniPlayerState extends State<MiniPlayer>
     final double progressStroke = kTvBuild ? 4.0 : kPlayerBarProgressLineStroke;
     // 进度只对变化敏感：用 ValueListenableBuilder 只订阅 position 通道，
     // 封面/标题/按钮等静态内容不再随 200ms 进度刷新重建。
-    Widget buildProgressLine() => ValueListenableBuilder<Duration>(
+    // AM 样式或流光背景开启时进度条用封面取色（见 [PlayerCoverTheme]）。
+    Widget buildProgressLine() => PlayerCoverTheme.miniProgress(
+        child: ValueListenableBuilder<Duration>(
           valueListenable: playerProvider.positionNotifier,
           builder: (context, position, _) {
+            final ColorScheme colorScheme = Theme.of(context).colorScheme;
             final duration = playerProvider.duration ?? Duration.zero;
             final progress = duration.inMilliseconds > 0
                 ? position.inMilliseconds / duration.inMilliseconds
                 : 0.0;
-            // 常驻条走同一 painter 的 formT=0 端点（顶置直线），与悬浮胶囊的
-            // 内缘包边共用一套几何，交叉过渡期间只变形、不换画法。
-            // 盒子高取直线描边宽 → 中心线落在盒中线、描边带正好铺满。
-            // formT=0 逐项复刻旧的 M3ELinearProgressIndicator(value:, minHeight: 2,
-            // backgroundColor: surfaceContainerHighest, color: primary)：轨道色取
-            // **surfaceContainerHighest**（不是胶囊那套 onSurfaceVariant@0.16），
+            // 顶置直线，盒子高取描边宽。逐项复刻 M3ELinearProgressIndicator：
             // 端帽 StrokeCap.round、gapSize 4dp、轨道末端 4dp stop 点都照 M3E 默认值
             // （后者在描边宽 2 时与轨道的圆端帽重合，只把轨道最右 2dp 画成进度色）。
             return SizedBox(
@@ -1022,19 +938,15 @@ class _MiniPlayerState extends State<MiniPlayer>
                 key: const ValueKey('mini-player-progress'),
                 painter: PlayerBarProgressPainter(
                   progress: progress.clamp(0.0, 1.0),
-                  formT: 0.0,
                   trackColor: colorScheme.surfaceContainerHighest,
                   activeColor: colorScheme.primary,
-                  cornerRadius: 0.0,
-                  gapSize: kPlayerBarProgressLineGap,
-                  strokeCap: StrokeCap.round,
-                  stopIndicatorSize: kPlayerBarProgressLineStopSize,
-                  lineStroke: progressStroke,
+                  stroke: progressStroke,
                 ),
               ),
             );
           },
-        );
+        ),
+      );
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1180,7 +1092,7 @@ class _MiniPlayerState extends State<MiniPlayer>
                                 // 歌曲名 + 歌手也参与连贯形变：探针上报本块的
                                 // 屏幕矩形作为飞行起点，形变层接管后立即让位
                                 // （判据与封面同源，两者同一时刻一起交棒）。
-                                // 文字块与悬浮胶囊、交叉过渡浮层共用
+                                // 文字块与悬浮胶囊共用
                                 // [PlayerBarText]（同一文案只留一个实现）。
                                 child: PlayerBarText(
                                   song: currentSong,
@@ -1197,12 +1109,11 @@ class _MiniPlayerState extends State<MiniPlayer>
                   ),
                 ),
                 // —— 固定区：右侧按钮不参与滑动 ——
-                // 桌面歌词按钮 + 播放控制：与交叉过渡浮层共用（内容只留一个实现）。
-                // 常驻条侧两者都满显（opacity/widthFactor = 1），逐像素与改动前一致。
+                // 桌面歌词按钮 + 播放控制：与悬浮胶囊共用。
                 // tv: 顶栏迷你条只保留播放/暂停——下一首与桌面歌词按钮按需求移除
                 // （完整播放页 / 通知栏 / 遥控媒体键均有等价入口）。
                 if (!kTvBuild)
-                  const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
+                  const PlayerBarLyricButton(),
                 PlayerBarTransport(player: playerProvider, showNext: !kTvBuild),
               ],
             ),
@@ -1226,31 +1137,6 @@ class _MiniPlayerState extends State<MiniPlayer>
       ],
     );
   }
-}
-
-/// 常驻迷你条的**条体**：可复用、自带订阅的子树。
-///
-/// 作为 [MiniPlayer] 的 [ValueListenableBuilder] 的 `child:` 传入 —— 形态交叉
-/// 过渡窗口（`0 < kBottomBarFormProgress < 1`）内，外层每帧只翻 `Offstage` 标志，
-/// 本 widget 实例不变，`Element.updateChild` 短路跳过整棵条的重建（AGENTS §10：
-/// 窗口帧不再逐帧重建约 40~70 节点）。
-///
-/// **订阅归属**（本次提取最容易做错的地方）：条体的全部数据依赖
-/// （`context.watch<PlayerProvider>` / `context.watch<CarModeProvider>` /
-/// `context.watch<ThemeProvider>` / `Theme.of` / `MediaQuery.disableAnimationsOf`
-/// …）都在 [_MiniPlayerState._buildPlayerBar] 里、且以**本 widget 的 `context`**
-/// 调用 —— 依赖因此挂在本 widget 的 Element 上，播放态 / 主题 / 车机模式变化仍会
-/// 触发本子树重建，不会退化成「提取之后不再刷新」。
-///
-/// 不随 `standDown` 变化的理由：常驻条条体本身没有任何让位相关行为（让位只是
-/// 外层 `Offstage` 开关），故整体进 `child` 即可，无需保留部分逻辑在 builder 内。
-class _MiniPlayerBarBody extends StatelessWidget {
-  const _MiniPlayerBarBody(this._state);
-
-  final _MiniPlayerState _state;
-
-  @override
-  Widget build(BuildContext context) => _state._buildPlayerBar(context);
 }
 
 /// 飞行封面纹理预热的**触发闸门**（[MiniPlayer] 每次 build 后判一次）。

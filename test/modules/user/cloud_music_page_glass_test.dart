@@ -22,6 +22,8 @@ import 'package:kupod_musicdisk/core/glass/glass_mode.dart';
 import 'package:kupod_musicdisk/core/glass/glass_style.dart';
 import 'package:kupod_musicdisk/modules/user/cloud_capacity_card.dart';
 import 'package:kupod_musicdisk/modules/user/cloud_music_page.dart';
+import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/cloud_upload_provider.dart';
 import 'package:kupod_musicdisk/providers/favorites_provider.dart';
 import 'package:kupod_musicdisk/providers/kugou_provider.dart';
@@ -137,6 +139,8 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          ChangeNotifierProvider(create: (_) => CarModeProvider()),
+          ChangeNotifierProvider(create: (_) => DeviceProvider()),
           ChangeNotifierProvider<KugouProvider>(
             create: (_) => KugouProvider(registerDeviceOnStart: false),
           ),

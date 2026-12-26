@@ -93,12 +93,9 @@ class WindowsSettingsRuntime {
 
     kWindowsTwoPaneEnabled.value = await repo.getWindowsTwoPaneEnabled();
     kDesktopModeEnabled.value = await repo.getDesktopModeEnabled();
-    kSecondaryPlayerEnabled.value = await repo.getSecondaryPlayerEnabled();
     kSecondaryPlayerProgressEnabled.value = await repo
         .getSecondaryPlayerProgress();
     kSecondaryPlayerOpacity.value = await repo.getSecondaryPlayerOpacity();
-    kSecondaryPlayerOnPrimaryPages.value = await repo
-        .getSecondaryPlayerOnPrimary();
     kHideNavBarOnSecondaryPages.value = await repo
         .getHideNavBarOnSecondaryPages();
     kNavBarScrollCollapseEnabled.value = await repo
@@ -148,8 +145,6 @@ class WindowsSettingsRuntime {
     kWidePaneIgnoreCutoutEnabled.value = await repo.getWidePaneIgnoreCutout();
     kTopBarPillCollapseEnabled.value = await repo.getTopBarPillCollapse();
     kTopBarTabDotsEnabled.value = await repo.getTopBarTabDots();
-    kPlaylistCoverTransitionEnabled.value = await repo
-        .getPlaylistCoverTransitionEnabled();
     kCoverFlowSource.value = CoverFlowSource.tryParse(
       await repo.getCoverFlowSourceRaw(),
     );

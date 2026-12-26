@@ -1,7 +1,7 @@
 /// 「平衡行换行」偏好的两态行为：默认关闭、可持久化、reset 回默认。
 ///
-/// AM 与 MD 各一套独立 key（`lyric_line_balance` / `md3_lyric_line_balance`），
-/// 互不影响——这是本仓「两套歌词偏好分家」的既有约定。
+/// AM 与 MD3 播放页共用 `lyric_line_balance`；旧的 `md3_lyric_line_balance`
+/// 只在首次加载时迁移一次。
 library;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,7 +20,7 @@ void main() {
     await Md3LyricPreferences.instance.reset();
   });
 
-  test('首次加载时 AM 播放页效果及两种歌词换行默认全部关闭', () async {
+  test('首次加载时 AM 播放页效果及歌词换行默认全部关闭', () async {
     SharedPreferences.setMockInitialValues({});
     await LyricPreferences.instance.load();
     await Md3LyricPreferences.instance.load();
@@ -31,10 +31,9 @@ void main() {
     expect(LyricPreferences.instance.useGlowEffect, isFalse);
     expect(LyricPreferences.instance.lineBalance, isFalse);
     expect(LyricPreferences.instance.ecoMode, isFalse);
-    expect(Md3LyricPreferences.instance.lineBalance, isFalse);
   });
 
-  test('AM 开关：setter 先通知再落盘，且不影响 MD 开关', () async {
+  test('setter 先通知再落盘', () async {
     await LyricPreferences.instance.setLineBalance(true);
     int notified = 0;
     void listener() => notified++;
@@ -47,10 +46,9 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('lyric_line_balance'), isFalse);
-    expect(Md3LyricPreferences.instance.lineBalance, isFalse);
   });
 
-  test('AM 开关同值写入不重复通知（沿用仓内 setter 的门控写法）', () async {
+  test('同值写入不重复通知（沿用仓内 setter 的门控写法）', () async {
     await LyricPreferences.instance.setLineBalance(false);
     int notified = 0;
     void listener() => notified++;
@@ -61,13 +59,21 @@ void main() {
     expect(notified, 0);
   });
 
-  test('MD 开关独立持久化，reset 恢复默认关闭', () async {
-    await Md3LyricPreferences.instance.setLineBalance(true);
-    await Md3LyricPreferences.instance.setLineBalance(false);
+  test('迁移：AM 未设置过时沿用旧 MD3 开关，并清掉旧 key', () async {
+    SharedPreferences.setMockInitialValues({'md3_lyric_line_balance': true});
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getBool('md3_lyric_line_balance'), isFalse);
+    expect(await LyricPreferences.readLineBalance(prefs), isTrue);
+    expect(prefs.getBool('lyric_line_balance'), isTrue);
+    expect(prefs.containsKey('md3_lyric_line_balance'), isFalse);
+  });
 
-    await Md3LyricPreferences.instance.reset();
-    expect(Md3LyricPreferences.instance.lineBalance, isFalse);
+  test('迁移：AM 已有设置时以 AM 为准', () async {
+    SharedPreferences.setMockInitialValues({
+      'lyric_line_balance': false,
+      'md3_lyric_line_balance': true,
+    });
+    final prefs = await SharedPreferences.getInstance();
+    expect(await LyricPreferences.readLineBalance(prefs), isFalse);
+    expect(prefs.containsKey('md3_lyric_line_balance'), isFalse);
   });
 }

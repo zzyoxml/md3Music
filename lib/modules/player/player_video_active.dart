@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 /// 暂停的播放器上，用户退出 MV 再继续播放时会从被悄悄改动过的位置起播（视频里
 /// 按左右键看不出任何变化，纯属暗改）。
 ///
-/// 与 `playerDragActive` / `kSuppressResidentMiniPlayer` 同一套「宿主置位、全局层
+/// 与 `playerDragActive` 同一套「宿主置位、全局层
 /// 让行」模式：置位期间方向键整层放行，交给视频页自己的控件（TV 构建下是
 /// `_tvVideoFocus` 的 ←/→ ±10s）。
 ///

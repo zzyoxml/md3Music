@@ -13,6 +13,7 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../widgets/tv_dropdown_menu.dart';
 import '../../services/kugou_api/comment_sort.dart';
+import '../../widgets/theme_transition_scope.dart';
 
 /// 评论区顶栏三个控件共用的高度（逻辑像素）。
 ///
@@ -79,9 +80,9 @@ class CommentSortFilterBar extends StatelessWidget {
         children: [
           _buildSortGroup(context),
           const Spacer(),
-          SizedBox(width: 100, child: _buildScopeDropdown()),
+          SizedBox(width: 100, child: _buildScopeDropdown(context)),
           const SizedBox(width: 8),
-          if (showComposeButton) _buildComposeButton(),
+          if (showComposeButton) _buildComposeButton(context),
         ],
       ),
     );
@@ -108,13 +109,13 @@ class CommentSortFilterBar extends StatelessWidget {
         ? M3EToggleButtonDecoration(
             backgroundColor: WidgetStateProperty.resolveWith(
               (states) => states.contains(WidgetState.selected)
-                  ? const Color(0x2EFFFFFF)
-                  : const Color(0x14FFFFFF),
+                  ? amForegroundOf(context).withValues(alpha: 0x2E / 255)
+                  : amForegroundOf(context).withValues(alpha: 0x14 / 255),
             ),
             foregroundColor: WidgetStateProperty.resolveWith(
               (states) => states.contains(WidgetState.selected)
-                  ? Colors.white
-                  : const Color(0xB3FFFFFF),
+                  ? amForegroundOf(context)
+                  : amForegroundOf(context).withValues(alpha: 0xB3 / 255),
             ),
           )
         : (kLiquidGlassSupported && kLiquidGlassEnabled.value)
@@ -148,7 +149,7 @@ class CommentSortFilterBar extends StatelessWidget {
     );
   }
 
-  Widget _buildScopeDropdown() {
+  Widget _buildScopeDropdown(BuildContext context) {
     return TvDropdownMenu<CommentScope>(
       items: scopeItems,
       singleSelect: true,
@@ -167,21 +168,21 @@ class CommentSortFilterBar extends StatelessWidget {
         onScopeChanged(value);
       },
       fieldStyle: isAmStyle
-          ? const M3EDropdownFieldStyle(
+          ? M3EDropdownFieldStyle(
               padding: _kDropdownPadding,
-              backgroundColor: Color(0x14FFFFFF),
+              backgroundColor: amForegroundOf(context).withValues(alpha: 0x14 / 255),
               // 前景色同时驱动下拉箭头（fgColor），AM 皮肤下要求白色
-              foregroundColor: Colors.white,
+              foregroundColor: amForegroundOf(context),
               border: BorderSide.none,
               focusedBorder: BorderSide.none,
-              selectedTextStyle: TextStyle(color: Colors.white, fontSize: 12),
-              hintStyle: TextStyle(color: Color(0xB3FFFFFF), fontSize: 12),
+              selectedTextStyle: TextStyle(color: amForegroundOf(context), fontSize: 12),
+              hintStyle: TextStyle(color: amForegroundOf(context).withValues(alpha: 0xB3 / 255), fontSize: 12),
             )
           : const M3EDropdownFieldStyle(padding: _kDropdownPadding),
     );
   }
 
-  Widget _buildComposeButton() {
+  Widget _buildComposeButton(BuildContext context) {
     // tv: 同分段控件——`M3EFilledButton` 聚焦时同样由 M3E 的 FocusRing 绘制焦点环，
     // 与全局 `TvFocusHighlight` 叠成两层。TV 构建换自有按钮（单停点 + 自绘容器）。
     if (kTvBuild) {
@@ -202,9 +203,9 @@ class CommentSortFilterBar extends StatelessWidget {
               minimumSize: Size.square(kCommentBarControlHeight),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               backgroundColor: WidgetStateProperty.all(
-                const Color(0x1FFFFFFF),
+                amForegroundOf(context).withValues(alpha: 0x1F / 255),
               ),
-              foregroundColor: WidgetStateProperty.all(Colors.white),
+              foregroundColor: WidgetStateProperty.all(amForegroundOf(context)),
             )
           : const M3EButtonDecoration(
               padding: EdgeInsets.zero,
@@ -252,13 +253,13 @@ class _TvSortSegments extends StatelessWidget {
     final ColorScheme cs = Theme.of(context).colorScheme;
     // 配色口径与触屏分支的 M3E 分组一致：AM 皮肤用半透明白、MD3 用主题分组色。
     final Color selectedBg = isAmStyle
-        ? const Color(0x2EFFFFFF)
+        ? amForegroundOf(context).withValues(alpha: 0x2E / 255)
         : cs.secondaryContainer;
     final Color selectedFg = isAmStyle
-        ? Colors.white
+        ? amForegroundOf(context)
         : cs.onSecondaryContainer;
     final Color unselectedFg = isAmStyle
-        ? const Color(0xB3FFFFFF)
+        ? amForegroundOf(context).withValues(alpha: 0xB3 / 255)
         : cs.onSurfaceVariant;
 
     return DpadRegion(
@@ -311,9 +312,9 @@ class _TvComposeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final ColorScheme cs = Theme.of(context).colorScheme;
     final Color bg = isAmStyle
-        ? const Color(0x1FFFFFFF)
+        ? amForegroundOf(context).withValues(alpha: 0x1F / 255)
         : cs.surfaceContainerHighest;
-    final Color fg = isAmStyle ? Colors.white : cs.onSurfaceVariant;
+    final Color fg = isAmStyle ? amForegroundOf(context) : cs.onSurfaceVariant;
     return DpadFocusable(
       debugLabel: 'tv/comment-compose',
       onSelect: onCompose,

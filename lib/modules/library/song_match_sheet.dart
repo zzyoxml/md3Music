@@ -1,5 +1,6 @@
 import 'package:dpad/dpad.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 
 import '../../core/build_flags.dart';
@@ -327,7 +328,7 @@ class _SongMatchSheetState extends State<_SongMatchSheet> {
     if (_searching) {
       body = const Padding(
         padding: EdgeInsets.symmetric(vertical: 40),
-        child: Center(child: CircularProgressIndicator()),
+        child: Center(child: M3ELoadingIndicator()),
       );
     } else if (_error != null) {
       body = Padding(

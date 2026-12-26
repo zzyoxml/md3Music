@@ -11,6 +11,8 @@ import '../remote/tv_edge_nested_handoff.dart';
 import '../remote/tv_focus_debug.dart';
 import '../remote/tv_top_chrome_scope.dart';
 import 'adaptive_navigator.dart';
+import 'covered_navigation.dart';
+import 'ime_collapse.dart';
 import 'page_layout.dart';
 import 'tv_fab_focus_bridge.dart';
 import 'tv_nav_focus_bridge.dart';
@@ -22,9 +24,7 @@ class ResponsiveShell extends StatefulWidget {
     required this.visibleTabs,
     required this.selectedIndex,
     required this.pageBuilder,
-    this.persistentBarBuilder,
     this.onSecondaryRouteChanged,
-    this.onPageRouteEvent,
   });
 
   final List<TabItem> visibleTabs;
@@ -32,18 +32,6 @@ class ResponsiveShell extends StatefulWidget {
   /// 第二参 activationCount = 该 tab 被切到的次数（issue #279）：壳层递增后
   /// 传给 `ContentEntrance.replayToken`，让切回已保活的 tab 也重播入场动画。
   final Widget Function(String, int) pageBuilder;
-
-  /// 一级页面退回常驻条时的槽位构造器（按 tab id 生成，null = 不承载常驻条）。
-  ///
-  /// **必须挂在每个 tab 的根内容里**，而不是壳层 Column 底部：壳层位于每 tab 的
-  /// 内层 Navigator 之外，感知不到内层 push，从「发现」打开搜索页 / 每日推荐详情时
-  /// 会出现「常驻条 + 二级页悬浮条」同屏两条。挂在根内容里，不透明的二级路由自然
-  /// 把它整块盖住，返回时原样露出，无需监听路由栈。
-  ///
-  /// 双栏 tab 交给 [DesktopTwoPane.masterFooter]（只占左栏宽度，与右栏悬浮条共存），
-  /// 其余 tab 直接贴在内容底部。返回的控件自行决定是否真正渲染，因此可以无条件
-  /// 挂给每个 tab —— 路由内容在 push 时就固定了，传「算好的值」会读不到后续设置变更。
-  final Widget Function(String tabId)? persistentBarBuilder;
 
   /// 当前选中 tab 是否停在**二级页面（及以后）**时回调。
   ///
@@ -56,33 +44,8 @@ class ResponsiveShell extends StatefulWidget {
   /// 标题对齐与播放条样式不影响导航层级；封面流沉浸由主布局单独处理。
   ///
   /// **注意时机**：本上报经 [_scheduleDepthReport] 推迟到转场收敛（底栏收起会
-  /// 当场改变 Tab 栈高度，撞框架 Hero 的飞行盒子，见该方法的说明）。形态交棒
-  /// （底栏两形态交叉过渡）**不能**用本信号 —— 它必须在导航那一刻开跑，走
-  /// [onPageRouteEvent]。
+  /// 当场改变 Tab 栈高度，撞框架 Hero 的飞行盒子，见该方法的说明）。
   final ValueChanged<bool>? onSecondaryRouteChanged;
-
-  /// 中央栈**发生页面路由事件（push/pop/remove/replace）的当下**立即上报，
-  /// 不经 [_scheduleDepthReport] 的 `transitionSettling` 推迟。
-  ///
-  /// 为什么必须另开一条：[onSecondaryRouteChanged] 的推迟是给「底栏收起改变
-  /// Tab 栈高度 → 撞框架 Hero 飞行盒子」用的闸门（见 [_scheduleDepthReport]），
-  /// 而底栏形态交叉过渡（常驻条 ↔ 悬浮胶囊）的飞行窗口必须在**导航时刻**开跑，
-  /// 否则转场全程形态进度仍贴旧端点、转场收敛后才让位 —— 真机上表现为
-  /// 「胶囊已就位后常驻条凭空长出再变回胶囊」（2026-10-11 会诊结论 D1/D3）。
-  ///
-  /// 参数：
-  /// - `hasPushedPage`：本 tab 的中央栈**此刻**（事件已入栈/出栈后）是否停着
-  ///   push 出来的页面路由（不含 PopupRoute 弹层）；
-  /// - `route`：本次事件的页面路由本身（push 是新路由、pop 是被弹出的路由），
-  ///   供订阅方核对「这一页挂不挂播放条」；
-  /// - `transition`：该路由的转场时长（非 TransitionRoute / 测试里的直推路由
-  ///   为 [Duration.zero]）。
-  final void Function(
-    bool hasPushedPage,
-    Route<dynamic> route,
-    Duration transition,
-  )?
-  onPageRouteEvent;
 
   @override
   State<ResponsiveShell> createState() => ResponsiveShellState();
@@ -280,11 +243,35 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     if (detached.isEmpty) return;
     for (final id in detached) {
       _depths[id]?.forgetRoutes();
+      _covers[id]?.forgetRoutes();
+      _detailCovers[id]?.forgetRoutes();
       _detailExclusive.remove(id);
     }
   }
 
   /// 已上报的「处于二级页」状态，用于去重；以及把通知推迟到帧末的调度标记。
+  final Map<String, SecondaryCoverObserver> _covers = {};
+  final Map<String, SecondaryCoverObserver> _detailCovers = {};
+
+  SecondaryCoverObserver _coverObserver(
+    Map<String, SecondaryCoverObserver> map,
+    String id,
+  ) => map.putIfAbsent(id, () => SecondaryCoverObserver(_publishCover));
+
+  /// 目前 tab 被二級頁蓋住的進度（中央棧，或單欄時整屏的詳情面板）。
+  double _activeCover() {
+    if (!mounted || widget.visibleTabs.isEmpty) return 0;
+    final index = widget.selectedIndex.clamp(0, widget.visibleTabs.length - 1);
+    final id = widget.visibleTabs[index].id;
+    final central = _covers[id]?.value ?? 0;
+    final detail = _detailCovers[id]?.value ?? 0;
+    return central > detail ? central : detail;
+  }
+
+  void _publishCover() {
+    if (!kTvBuild) publishSecondaryCover(_activeCover);
+  }
+
   bool _reportedSecondary = false;
   bool _notifyScheduled = false;
 
@@ -299,6 +286,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     // 切 tab 后「哪个栈算当前栈」变了，但不会有路由事件进来，必须主动重算一次。
     if (oldWidget.selectedIndex != widget.selectedIndex ||
         oldWidget.visibleTabs != widget.visibleTabs) {
+      _publishCover();
       _scheduleDepthReport();
     }
     if (oldWidget.selectedIndex != widget.selectedIndex && kTvBuild) {
@@ -308,6 +296,16 @@ class ResponsiveShellState extends State<ResponsiveShell> {
       if (navFocus != null && TvNavFocusBridge.instance.isNavNode(navFocus)) {
         _scheduleNavFocusRetention(navFocus);
       }
+    }
+    if (oldWidget.selectedIndex != widget.selectedIndex && !kTvBuild) {
+      // 離開的 tab 仍保活，輸入框會一直握著焦點與鍵盤，這裡替它放掉。
+      final FocusNode? focus = FocusManager.instance.primaryFocus;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (identical(focus, FocusManager.instance.primaryFocus) &&
+            hasFocusedTextInput()) {
+          focus?.unfocus();
+        }
+      });
     }
     // 切 tab：递增新 tab 的入场重播令牌（见 [_activationCounters]）。
     if (oldWidget.selectedIndex != widget.selectedIndex) {
@@ -380,20 +378,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     // （返回歌单详情后焦点丢失、按键无效），故每次路由深度变化都做一次
     // 「焦点卡死检测 + 移交」。理由见 [_ensureFocusAfterTabSwitch]。
     if (kTvBuild) _ensureFocusNotStuck();
-  }
-
-  /// 页面路由事件的**当下**上报（不过闸门）——仅当前选中 tab 的事件参与，
-  /// 后台 tab 的栈变化不影响前台形态（切过去时 [didUpdateWidget] 会重算）。
-  void _onPageRouteEventForTab(String tabId, Route<dynamic> route) {
-    final tabs = widget.visibleTabs;
-    if (tabs.isEmpty) return;
-    final index = widget.selectedIndex.clamp(0, tabs.length - 1);
-    if (tabs[index].id != tabId) return;
-    final hasPushedPage = _depths[tabId]?.hasPushedRoute ?? false;
-    final transition = route is TransitionRoute
-        ? route.transitionDuration
-        : Duration.zero;
-    widget.onPageRouteEvent?.call(hasPushedPage, route, transition);
   }
 
   /// tv: 检测焦点是否落在"当前可见 tab 之外"，是则交回该 tab。
@@ -679,17 +663,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     });
   }
 
-  /// 当前选中 tab 的中央栈**此刻**是否停着 push 出来的页面路由。
-  ///
-  /// 供主布局在切 tab 后立即刷新形态交棒的事实（[onPageRouteEvent] 只在路由
-  /// 事件当下推送；切 tab 没有路由事件，但「哪个栈算当前栈」变了）。
-  bool currentTabHasPushedPage() {
-    final tabs = widget.visibleTabs;
-    if (tabs.isEmpty) return false;
-    final index = widget.selectedIndex.clamp(0, tabs.length - 1);
-    return _depths[tabs[index].id]?.hasPushedRoute ?? false;
-  }
-
   /// 当前选中 tab 的中央栈 Navigator 与栈顶路由（解析器只读）。
   NavigatorState? get activeTabNavigator {
     final tabs = widget.visibleTabs;
@@ -766,7 +739,9 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     if (isFirstBuild && kTvBuild) {
       _scheduleNavFocusRetentionForIndex(index);
     }
-    return IndexedStack(
+    return ActiveTabScope(
+      tabId: activeId,
+      child: IndexedStack(
       index: index,
       children: [
         for (final tab in widget.visibleTabs)
@@ -776,11 +751,15 @@ class ResponsiveShellState extends State<ResponsiveShell> {
             child: ExcludeFocus(
               excluding: tab.id != activeId,
               child: _visited.contains(tab.id)
-                  ? _buildTab(tab.id)
+                  ? ShellTabScope(
+                      tabId: tab.id,
+                      child: _buildTab(tab.id),
+                    )
                   : const SizedBox.shrink(),
             ),
           ),
       ],
+      ),
     );
   }
 
@@ -841,7 +820,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     BuildContext context,
     String id,
     Widget page,
-    Widget? persistentBar,
   ) {
     final detailObservers = <NavigatorObserver>[
       _tvFocusRecheckObservers.putIfAbsent(
@@ -860,7 +838,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           () => GlobalKey<NavigatorState>(),
         ),
         detailObservers: detailObservers,
-        masterFooter: persistentBar,
         onDetailFullscreenChanged: (exclusive) =>
             _onDetailExclusive(id, exclusive),
         master: page,
@@ -876,10 +853,10 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           id,
           () => _TabRouteDepthObserver(
             () => _onRouteDepthChanged(id),
-            onPageRouteEvent: (route) => _onPageRouteEventForTab(id, route),
           ),
         ),
         _tabStackObservers.putIfAbsent(id, RouteStackObserver.new),
+        _coverObserver(_covers, id),
       ],
       onGenerateRoute: (settings) => MaterialPageRoute<void>(
         settings: settings,
@@ -907,9 +884,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           // tv: 双栏 Master-Detail 保留（聚焦即选中的 tab 语义照常生效）。
           // 此前 TV 一度跳过它——但「黑边/内容加载出错」的真因是
           // ime_collapse 的 build 期元素树污染（已修），双栏无罪。
-          // TV 的 persistentBarBuilder 不传（app.dart），masterFooter 自然为
-          // null，不会出现每 tab 一条 MiniPlayer 与顶栏重复。
-          final persistentBar = widget.persistentBarBuilder?.call(id);
           if (kTwoPaneTabs.contains(id)) {
             // tv: 窄视口（< [kTwoPaneForcedMinWidth]，低密度/高 dpr 电视可能
             // 出现，如 1920/dpr2.5≈768）绕过双栏脚手架，与 A 类 tab 同构：
@@ -927,7 +901,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
                     constraints.maxWidth < kTwoPaneForcedMinWidth
                     ? page
                     : _buildTvTwoPane(
-                        context, id, page, persistentBar,
+                        context, id, page,
                       ),
               );
             }
@@ -939,6 +913,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
             final detailObservers = <NavigatorObserver>[
               if (history != null) ForwardHistoryObserver(history: history),
               _detailStackObservers.putIfAbsent(id, RouteStackObserver.new),
+              _coverObserver(_detailCovers, id),
             ];
             return DesktopTwoPane(
               responsive: true,
@@ -948,7 +923,10 @@ class ResponsiveShellState extends State<ResponsiveShell> {
               ),
               history: history,
               detailObservers: detailObservers,
-              masterFooter: persistentBar,
+              masterBuilder: (master) => RootPageChrome(
+                tabId: id,
+                child: master,
+              ),
               onDetailFullscreenChanged: (exclusive) =>
                   _onDetailExclusive(id, exclusive),
               master: page,
@@ -957,13 +935,11 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           final content = kConstrainedTabs.contains(id)
               ? ContentWidth(child: page)
               : page;
-          if (persistentBar == null) return content;
-          // 常驻条贴在根内容下方，随整页一起被 push 出来的二级路由盖住。
-          return Column(
-            children: [
-              Expanded(child: content),
-              persistentBar,
-            ],
+          if (kTvBuild) return content;
+          // 底栏贴在根内容下方，随整页一起被 push 出来的二级路由盖住。
+          return RootPageChrome(
+            tabId: id,
+            child: content,
           );
         },
       ),
@@ -1040,8 +1016,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           }
           if (direction == TraversalDirection.down) {
             // 下边缘只剩 FAB：MiniPlayer 已移到顶部第一层（tv_shell.dart），
-            // 不再从底部移交。页内常驻条（PrimaryPagePersistentBar）在本 scope
-            // 内，dpad 会自然落到它上面，不会走到这里。
+            // 不再从底部移交。
             if (TvFabFocusBridge.instance.focusFab()) return;
             return;
           }
@@ -1096,14 +1071,10 @@ class _TvFocusRecheckObserver extends NavigatorObserver {
 /// 标题对齐（`TabItem.pinnedTitle` / `isPrimaryNavTab`）只决定播放条形态，
 /// 不参与这里的定级。路由集合只在事件里增删，真值来自路由本身。
 class _TabRouteDepthObserver extends NavigatorObserver {
-  _TabRouteDepthObserver(this._onChanged, {this.onPageRouteEvent});
+  _TabRouteDepthObserver(this._onChanged);
 
   final VoidCallback _onChanged;
 
-  /// 页面路由事件（push/pop/remove/replace）的**当下**回调（不过
-  /// `transitionSettling` 闸门）——底栏形态交棒的飞行窗口据此在导航时刻开跑。
-  /// 转场收敛时 [settle] 的补报**不**走这里（那不是导航事件）。
-  final void Function(Route<dynamic> route)? onPageRouteEvent;
   final Set<Route<dynamic>> _present = <Route<dynamic>>{};
 
   /// 转场未收敛的页面路由。push 的进场（forward）与 pop 的出场（reverse——
@@ -1175,7 +1146,6 @@ class _TabRouteDepthObserver extends NavigatorObserver {
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _present.add(route);
     _watchTransition(route);
-    onPageRouteEvent?.call(route);
     _onChanged();
   }
 
@@ -1183,7 +1153,6 @@ class _TabRouteDepthObserver extends NavigatorObserver {
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _present.remove(route);
     _watchTransition(route);
-    onPageRouteEvent?.call(route);
     _onChanged();
   }
 
@@ -1191,7 +1160,6 @@ class _TabRouteDepthObserver extends NavigatorObserver {
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
     _present.remove(route);
     _watchTransition(route);
-    onPageRouteEvent?.call(route);
     _onChanged();
   }
 
@@ -1199,7 +1167,6 @@ class _TabRouteDepthObserver extends NavigatorObserver {
   void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
     if (oldRoute != null) _present.remove(oldRoute);
     if (newRoute != null) _present.add(newRoute);
-    onPageRouteEvent?.call(newRoute ?? oldRoute ?? _present.last);
     _onChanged();
   }
 }

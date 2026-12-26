@@ -1,219 +1,208 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SwipeEdge;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/navigation/back_coordinator.dart';
 import 'package:kupod_musicdisk/core/navigation/back_intent.dart';
 import 'package:kupod_musicdisk/core/navigation/back_target_registry.dart';
-import 'package:kupod_musicdisk/core/navigation/predictive_back_style.dart';
 import 'package:kupod_musicdisk/core/navigation/predictive_back_transition_builder.dart';
-import 'package:kupod_musicdisk/data/repositories/settings_repository.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../support/back_gesture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('PredictiveBackAnimationStyle 持久化', () {
-    setUp(() {
-      SharedPreferences.setMockInitialValues({});
-    });
-
-    test('未设置时默认系统默认', () async {
-      expect(
-        await SettingsRepository().getPredictiveBackAnimation(),
-        PredictiveBackAnimationStyle.systemDefault,
-      );
-    });
-
-    test('五种风格均可写入并读回', () async {
-      final repo = SettingsRepository();
-      for (final style in PredictiveBackAnimationStyle.values) {
-        await repo.setPredictiveBackAnimation(style);
-        expect(await repo.getPredictiveBackAnimation(), style);
-      }
-    });
-
-    test('未知/损坏的存量值回落到系统默认', () async {
-      SharedPreferences.setMockInitialValues({
-        SettingsRepository.predictiveBackAnimationPreferenceKey: 'removed-style',
-      });
-      expect(
-        await SettingsRepository().getPredictiveBackAnimation(),
-        PredictiveBackAnimationStyle.systemDefault,
-      );
-      expect(
-        PredictiveBackAnimationStyle.fromStorage(null),
-        PredictiveBackAnimationStyle.systemDefault,
-      );
-    });
-  });
-
   group('预测性返回动画视觉', () {
+    tearDown(
+      () => kPredictiveBackPointer.value = (edge: SwipeEdge.left, dy: 0),
+    );
+
     Future<void> pumpVisual(
       WidgetTester tester,
-      PredictiveBackAnimationStyle style,
-      double progress,
-    ) {
-      return tester.pumpWidget(
-        Directionality(
-          textDirection: TextDirection.ltr,
-          child: Builder(
-            builder: (context) => buildAppPredictiveBackVisual(
-              context: context,
-              style: style,
-              progress: progress,
-              child: const SizedBox(
-                key: ValueKey('page'),
-                width: 200,
-                height: 100,
-              ),
-            ),
+      double progress, {
+      double commitExit = 0,
+    }) => tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Builder(
+          builder: (context) => buildAppPredictiveBackVisual(
+            context: context,
+            progress: progress,
+            commitExit: commitExit,
+            child: const SizedBox(width: 200, height: 100),
           ),
         ),
-      );
+      ),
+    );
+
+    // 測試視窗 800×600：水平最大位移 800/20-8=32，垂直 600/20-8=22。
+    List<Transform> transforms(WidgetTester tester) =>
+        tester.widgetList<Transform>(find.byType(Transform)).toList();
+    double scale(WidgetTester tester) =>
+        transforms(tester).first.transform.storage[0];
+    Offset shift(WidgetTester tester) {
+      final m = transforms(tester).last.transform.storage;
+      return Offset(m[12], m[13]);
     }
 
-    testWidgets('各风格跟手中段视觉互不相同', (tester) async {
-      await pumpVisual(tester, PredictiveBackAnimationStyle.systemDefault, 0.5);
-      final defaultShift =
-          tester.widget<FractionalTranslation>(find.byType(FractionalTranslation)).translation.dx;
-      expect(defaultShift, closeTo(0.025, 0.001));
+    testWidgets('跟手中段：縮小、朝右輕移、圓角，不透明', (tester) async {
+      await pumpVisual(tester, 0.5);
+      expect(scale(tester), closeTo(0.95, 0.001));
+      expect(shift(tester).dx, closeTo(16, 0.01));
+      expect(shift(tester).dy, 0);
+      expect(find.byType(ClipRRect), findsOneWidget);
       expect(find.byType(Opacity), findsNothing);
-
-      await pumpVisual(tester, PredictiveBackAnimationStyle.classic, 0.5);
-      final classicShift =
-          tester.widget<FractionalTranslation>(find.byType(FractionalTranslation)).translation.dx;
-      final classicOpacity = tester.widget<Opacity>(find.byType(Opacity)).opacity;
-      expect(classicShift, closeTo(0.03, 0.001));
-      expect(classicOpacity, closeTo(0.94, 0.001));
-
-      await pumpVisual(tester, PredictiveBackAnimationStyle.slide, 0.5);
-      final slideShift =
-          tester.widget<FractionalTranslation>(find.byType(FractionalTranslation)).translation.dx;
-      final slideOpacity = tester.widget<Opacity>(find.byType(Opacity)).opacity;
-      expect(slideShift, closeTo(0.15, 0.001));
-      expect(slideOpacity, closeTo(0.96, 0.001));
-
-      await pumpVisual(tester, PredictiveBackAnimationStyle.zoom, 0.5);
-      expect(find.byType(FractionalTranslation), findsNothing);
-      final zoomOpacity = tester.widget<Opacity>(find.byType(Opacity)).opacity;
-      expect(zoomOpacity, closeTo(0.84, 0.001));
-
-      await pumpVisual(tester, PredictiveBackAnimationStyle.flip, 0.5);
-      final flipShift =
-          tester.widget<FractionalTranslation>(find.byType(FractionalTranslation)).translation.dx;
-      expect(flipShift, closeTo(0.04, 0.001));
-      expect(find.byType(Transform), findsWidgets);
     });
 
-    testWidgets('RTL 下侧滑方向反转', (tester) async {
-      await tester.pumpWidget(
-        Builder(
-          builder: (context) => Directionality(
-            textDirection: TextDirection.rtl,
-            child: Builder(
-              builder: (innerContext) => buildAppPredictiveBackVisual(
-                context: innerContext,
-                style: PredictiveBackAnimationStyle.slide,
-                progress: 0.5,
-                child: const SizedBox(width: 200, height: 100),
-              ),
-            ),
-          ),
-        ),
+    testWidgets('從右邊緣滑入時朝左移', (tester) async {
+      kPredictiveBackPointer.value = (edge: SwipeEdge.right, dy: 0);
+      await pumpVisual(tester, 0.5);
+      expect(shift(tester).dx, closeTo(-16, 0.01));
+    });
+
+    testWidgets('跟隨手指上下微移，且不超過上限', (tester) async {
+      kPredictiveBackPointer.value = (edge: SwipeEdge.left, dy: 100);
+      await pumpVisual(tester, 0.5);
+      expect(shift(tester).dy, inExclusiveRange(0, 22));
+      kPredictiveBackPointer.value = (edge: SwipeEdge.left, dy: -9999);
+      await pumpVisual(tester, 0.5);
+      await pumpVisual(tester, 0.6);
+      expect(shift(tester).dy, closeTo(-22, 0.01));
+    });
+
+    testWidgets('原位不加包裝；拖到底仍可見；提交完成才完全透明並恢復大小', (
+      tester,
+    ) async {
+      await pumpVisual(tester, 0);
+      expect(find.byType(Transform), findsNothing);
+      await pumpVisual(tester, 1);
+      expect(find.byType(Opacity), findsNothing);
+      await pumpVisual(tester, 0.5, commitExit: 1);
+      expect(
+        tester.widget<Opacity>(find.byType(Opacity)).opacity,
+        closeTo(0, 0.001),
       );
-      final shift =
-          tester.widget<FractionalTranslation>(find.byType(FractionalTranslation)).translation.dx;
-      expect(shift, closeTo(-0.15, 0.001));
-    });
-
-    testWidgets('进度到 1 时完全透明，提交末段不残留', (tester) async {
-      for (final style in PredictiveBackAnimationStyle.values) {
-        await tester.pumpWidget(
-          Builder(
-            builder: (context) => Directionality(
-              textDirection: TextDirection.ltr,
-              child: Builder(
-                builder: (innerContext) => buildAppPredictiveBackVisual(
-                  context: innerContext,
-                  style: style,
-                  progress: 1.0,
-                  child: const SizedBox(width: 200, height: 100),
-                ),
-              ),
-            ),
-          ),
-        );
-        final opacity = tester.widget<Opacity>(find.byType(Opacity)).opacity;
-        expect(opacity, closeTo(0.0, 0.001), reason: 'style=$style');
-      }
+      expect(scale(tester), closeTo(1, 0.001));
     });
   });
 
-  group('各动画风格接入路由后的完整手势', () {
-    for (final style in PredictiveBackAnimationStyle.values) {
-      testWidgets('style=$style 起手跟手→取消→再次提交只弹一次', (tester) async {
-        final navKey = GlobalKey<NavigatorState>();
-        final registry = BackTargetRegistry();
-        final coordinator = BackCoordinator(
-          registry: registry,
-          platformOverride: TargetPlatform.android,
-          isEnabled: () => true,
-          resolver: () {
-            final nav = navKey.currentState;
-            final top = registry.rootTopRoute;
-            if (nav == null || top == null || top.isFirst) {
-              return const StateBackIntent('root');
-            }
-            return intentForTopRoute(top, nav);
-          },
-        )..attach();
-        addTearDown(coordinator.dispose);
+  group('接入路由后的完整手势', () {
+    testWidgets('起手跟手→取消→再次提交只弹一次', (tester) async {
+      final navKey = GlobalKey<NavigatorState>();
+      final registry = BackTargetRegistry();
+      final coordinator = BackCoordinator(
+        registry: registry,
+        platformOverride: TargetPlatform.android,
+        isEnabled: () => true,
+        resolver: () {
+          final nav = navKey.currentState;
+          final top = registry.rootTopRoute;
+          if (nav == null || top == null || top.isFirst) {
+            return const StateBackIntent('root');
+          }
+          return intentForTopRoute(top, nav);
+        },
+      )..attach();
+      addTearDown(coordinator.dispose);
 
-        await tester.pumpWidget(
-          MaterialApp(
-            navigatorKey: navKey,
-            navigatorObservers: [registry.rootObserver],
-            theme: ThemeData(
-              pageTransitionsTheme: PageTransitionsTheme(
-                builders: {
-                  TargetPlatform.android:
-                      AppPredictiveBackPageTransitionsBuilder(style: style),
-                },
-              ),
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navKey,
+          navigatorObservers: [registry.rootObserver],
+          theme: ThemeData(
+            pageTransitionsTheme: PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android:
+                    const AppPredictiveBackPageTransitionsBuilder(),
+              },
             ),
-            home: const Scaffold(body: Text('root-page')),
           ),
+          home: const Scaffold(body: Text('root-page')),
+        ),
+      );
+      final route = MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('second-page')),
+      );
+      navKey.currentState!.push(route);
+      await tester.pumpAndSettle();
+
+      final sim = BackGestureSimulator();
+      await sim.start(progress: 0.0);
+      await sim.update(progress: 0.5);
+      await tester.pump();
+      expect(coordinator.activeRoute, same(route));
+      expect(route.animation!.value, closeTo(0.5, 0.001));
+      expect(tester.takeException(), isNull);
+
+      await sim.cancel();
+      await tester.pumpAndSettle();
+      expect(find.text('second-page'), findsOneWidget);
+      expect(route.animation!.value, closeTo(1.0, 0.001));
+
+      await sim.start(progress: 0.1);
+      await sim.update(progress: 0.6);
+      await tester.pump();
+      await sim.commit();
+      await tester.pumpAndSettle();
+      expect(find.text('second-page'), findsNothing);
+      expect(find.text('root-page'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('只退当前 tab，隐藏 tab 的二级页不受影响', (tester) async {
+      final visible = GlobalKey<NavigatorState>();
+      final hidden = GlobalKey<NavigatorState>();
+      final observer = RouteStackObserver();
+      final coordinator = BackCoordinator(
+        platformOverride: TargetPlatform.android,
+        resolver: () =>
+            intentForTopRoute(observer.topRoute, visible.currentState),
+      )..attach();
+      addTearDown(coordinator.dispose);
+      Widget tab(
+        GlobalKey<NavigatorState> key, [
+        List<NavigatorObserver> observers = const [],
+      ]) => Navigator(
+        key: key,
+        observers: observers,
+        onGenerateRoute: (_) =>
+            MaterialPageRoute<void>(builder: (_) => const Text('root')),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            platform: TargetPlatform.android,
+            pageTransitionsTheme: const PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android:
+                    AppPredictiveBackPageTransitionsBuilder(),
+              },
+            ),
+          ),
+          home: IndexedStack(
+            children: [
+              tab(visible, [observer]),
+              tab(hidden),
+            ],
+          ),
+        ),
+      );
+      for (final key in [visible, hidden]) {
+        key.currentState!.push(
+          MaterialPageRoute<void>(builder: (_) => const Text('second')),
         );
-        final route = MaterialPageRoute<void>(
-          builder: (_) => const Scaffold(body: Text('second-page')),
-        );
-        navKey.currentState!.push(route);
-        await tester.pumpAndSettle();
+      }
+      await tester.pumpAndSettle();
 
-        final sim = BackGestureSimulator();
-        await sim.start(progress: 0.0);
-        await sim.update(progress: 0.5);
-        await tester.pump();
-        expect(coordinator.activeRoute, same(route));
-        expect(route.animation!.value, closeTo(0.5, 0.001));
-        expect(tester.takeException(), isNull);
+      final sim = BackGestureSimulator();
+      await sim.start();
+      await sim.update(progress: 0.5);
+      await tester.pump();
+      await sim.commit();
+      await tester.pumpAndSettle();
 
-        await sim.cancel();
-        await tester.pumpAndSettle();
-        expect(find.text('second-page'), findsOneWidget);
-        expect(route.animation!.value, closeTo(1.0, 0.001));
-
-        await sim.start(progress: 0.1);
-        await sim.update(progress: 0.6);
-        await tester.pump();
-        await sim.commit();
-        await tester.pumpAndSettle();
-        expect(find.text('second-page'), findsNothing);
-        expect(find.text('root-page'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      });
-    }
+      expect(visible.currentState!.canPop(), isFalse);
+      expect(hidden.currentState!.canPop(), isTrue);
+    });
   });
 
   group('提交退场速度', () {
@@ -230,7 +219,6 @@ void main() {
         PredictiveBackProgressBuilder(
           animation: controller,
           commitExitFraction: 0.25,
-          builder: (context, value, child) => child,
           frameBuilder: (context, value, exit, child) {
             progress = value;
             commitExit = exit;
@@ -256,35 +244,14 @@ void main() {
       // 25% 反向时长（50ms）后视觉已完全退出。
       await tester.pump(const Duration(milliseconds: 25));
       expect(commitExit, closeTo(0.5, 0.05));
-      expect(progress, closeTo(0.7, 0.05));
+      expect(progress, closeTo(0.4, 0.001));
       await tester.pump(const Duration(milliseconds: 25));
       expect(commitExit, closeTo(1.0, 0.001));
-      expect(progress, closeTo(1.0, 0.001));
+      expect(progress, closeTo(0.4, 0.001));
       await tester.pump(const Duration(milliseconds: 100));
       expect(commitExit, closeTo(1.0, 0.001));
-      expect(progress, closeTo(1.0, 0.001));
+      expect(progress, closeTo(0.4, 0.001));
       await tester.pumpAndSettle();
-    });
-
-    testWidgets('commitExit 直接参与透明度淡出', (tester) async {
-      await tester.pumpWidget(
-        Builder(
-          builder: (context) => Directionality(
-            textDirection: TextDirection.ltr,
-            child: Builder(
-              builder: (innerContext) => buildAppPredictiveBackVisual(
-                context: innerContext,
-                style: PredictiveBackAnimationStyle.classic,
-                progress: 0.5,
-                commitExit: 0.5,
-                child: const SizedBox(width: 200, height: 100),
-              ),
-            ),
-          ),
-        ),
-      );
-      final opacity = tester.widget<Opacity>(find.byType(Opacity)).opacity;
-      expect(opacity, closeTo(0.94 * 0.5, 0.001));
     });
   });
 }

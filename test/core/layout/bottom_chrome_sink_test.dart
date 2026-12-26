@@ -78,6 +78,28 @@ void main() {
       expect(offset, closeTo(30, 0.001));
     });
 
+    test('keepGap：全程與面板下沿保持靜止時的間距，展開後完全離開畫面', () {
+      double offset(double p) => resolveBottomChromeSinkOffset(
+        progress: p,
+        screenHeight: _kScreen,
+        slotHeight: _kSlot,
+        anchorTop: 644,
+        anchorBottom: 708,
+        keepGap: true,
+      );
+      for (final double p in <double>[0, 0.01, 0.1, 0.3, 0.6, 0.9, 1]) {
+        final g = playerPanelGeometry(
+          progress: p,
+          origin: 644,
+          miniHeight: 64,
+          screenHeight: _kScreen,
+        );
+        final barTop = _kScreen - _kSlot + offset(p);
+        expect(barTop - (g.top + g.height), closeTo(12, 0.001), reason: '$p');
+      }
+      expect(offset(1), greaterThan(_kSlot));
+    });
+
     test('锚点未登记时用兜底条高（贴屏幕底一条 72）', () {
       final offset = resolveBottomChromeSinkOffset(
         progress: 0.5,

@@ -103,6 +103,49 @@ Color _deepenPigment(Color color) => _scaleHsl(
       saturationScale: FlowingPaletteTone.pigmentSaturationScale,
     );
 
+/// 浅色模式档的亮度 / 饱和度口径（跟随主题的宿主使用，见
+/// [buildLightFlowingPalette]）。
+class FlowingLightTone {
+  FlowingLightTone._();
+
+  /// 原亮度 0..1 线性压缩到 `[minLightness, minLightness + lightnessRange]`：
+  /// 保留明暗次序（`pigments[2]` 仍最暗），但整体足够浅，能承载深色文字。
+  static const double minLightness = 0.80;
+  static const double lightnessRange = 0.14;
+
+  /// 高亮度下的高饱和色仍然刺眼，封顶收敛成柔和的粉彩。
+  static const double maxSaturation = 0.70;
+
+  /// base 取最浅一档：作为 pigment 之间的「留白」。
+  static const double baseLightness = 0.95;
+}
+
+/// 浅色模式档：整份调色板提亮成粉彩，色相保持不变。
+///
+/// 与 [buildDeepFlowingPalette] 一样返回**新实例**，绝不就地改写共享输入。
+/// 注意 base 在本档是最**亮**的颜色（深色档相反），两档都表示「底色」。
+FlowingPalette buildLightFlowingPalette(FlowingPalette palette) {
+  return FlowingPalette(
+    pigments: List<Color>.unmodifiable(palette.pigments.map(_lightenPigment)),
+    baseColor: HSLColor.fromColor(_lightenPigment(palette.pigments[2]))
+        .withLightness(FlowingLightTone.baseLightness)
+        .toColor(),
+    motionColors:
+        List<Color>.unmodifiable(palette.motionColors.map(_lightenPigment)),
+  );
+}
+
+Color _lightenPigment(Color color) {
+  final hsl = HSLColor.fromColor(color);
+  return HSLColor.fromAHSL(
+    hsl.alpha,
+    hsl.hue,
+    math.min(hsl.saturation, FlowingLightTone.maxSaturation),
+    FlowingLightTone.minLightness +
+        FlowingLightTone.lightnessRange * hsl.lightness,
+  ).toColor();
+}
+
 /// 按 HSL 缩放亮度/饱和度（色相与 alpha 不动），结果保证落在色域内。
 Color _scaleHsl(
   Color color, {

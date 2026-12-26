@@ -9,6 +9,8 @@ import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/data/repositories/local_music_repository.dart';
 import 'package:kupod_musicdisk/modules/library/folders_page.dart';
 import 'package:kupod_musicdisk/modules/player/secondary_mini_player.dart';
+import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/favorites_provider.dart';
 import 'package:kupod_musicdisk/providers/library_provider.dart';
 import 'package:kupod_musicdisk/providers/local_favorites_provider.dart';
@@ -69,6 +71,8 @@ Future<void> _pump(
       providers: [
         ChangeNotifierProvider<LibraryProvider>.value(value: library),
         ChangeNotifierProvider<PlayerProvider>.value(value: player),
+        ChangeNotifierProvider(create: (_) => CarModeProvider()),
+        ChangeNotifierProvider(create: (_) => DeviceProvider()),
         ChangeNotifierProvider(create: (_) => FavoritesProvider()),
         ChangeNotifierProvider(create: (_) => LocalFavoritesProvider()),
       ],

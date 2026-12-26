@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../core/layout/adaptive_navigator.dart';
-import '../core/layout/responsive_layout.dart';
 import '../core/layout/ui_density.dart';
 import 'playlist_cover_flight_bus.dart';
 
@@ -171,14 +170,10 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
       destReady?.addListener(_onDestReadyChanged);
     }
     final route = ModalRoute.of(context);
-    // 开关关闭、或本实例不走自绘飞行（单栏框架 Hero 路径）时连来源都不登记：
-    // 省下条目内存、省下武装时的遍历。
-    // 已知边界：关闭期间**已挂载**的行不会被重新注册，重开后要等该行下次重建
-    // 才成为来源——列表滚动/翻页本来就会重建，且此刻原件与飞行都不参与，
-    // 不会出现"半开"状态；不为这点给每个 Hero 挂全局监听（那反而是常驻成本）。
-    // 几何翻转（单↔双栏）无此边界：dependOn 会在 didChangeDependencies 重估并
+    // 本实例不走自绘飞行（单栏框架 Hero 路径）时不登记来源。
+    // 几何翻转（单↔双栏）：dependOn 会在 didChangeDependencies 重估并
     // 立即补登记/注销。
-    if (kPlaylistCoverTransitionEnabled.value && _flightOnPane) {
+    if (_flightOnPane) {
       if (_sourceEntry == null) {
         _sourceEntry = _bus.registerSource(
           widget.tag,
@@ -201,6 +196,7 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
     _listenedRoute?.animation?.removeStatusListener(_onRouteStatus);
     _listenedRoute = route;
     route?.animation?.addStatusListener(_onRouteStatus);
+    _routeSettled = route?.animation?.isCompleted ?? false;
     // 首次挂进一个「正在进场」的路由（监听挂上时动画已在跑，forward 状态
     // 事件不会再发）：标记待起飞，等首帧探针量到矩形后真正起飞。
     if (route != null && _flightOnPane && !_reducedMotion) {
@@ -218,6 +214,14 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
     // ignore: avoid_print
     print('[CoverHero] route $status '
         'v=${_listenedRoute?.animation?.value.toStringAsFixed(2)}');
+    // 系统返回手势直接改写路由动画：起手、取消会再报 forward，提交报 reverse。
+    // 此时页面自己跟手，封面随页面走，不得再起飞（页面在缩放，终点也量不准）。
+    // 起手那次 forward 早于 userGestureInProgress，故另用「已落位」识别。
+    if (_routeSettled &&
+        (status == AnimationStatus.forward ||
+            (_listenedRoute?.navigator?.userGestureInProgress ?? false))) {
+      return;
+    }
     if (status == AnimationStatus.forward) {
       // 进场：探针首帧量到矩形后起飞（此刻页面可能还没 paint）。
       _pendingFlightBegin = true;
@@ -228,6 +232,7 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
       _beginFlight(isPop: true);
       setState(() {});
     } else if (status == AnimationStatus.completed) {
+      _routeSettled = true;
       // 只收尾**骑路由**的进场飞行；本地 300ms 自驱飞行由自己的控制器收尾，
       // 否则会在路由先落位时把补飞掐掉一半。
       final flight = _myFlight;
@@ -492,7 +497,6 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
   /// 转场结束/慢首帧时的补飞：本地 300ms 控制器驱动，落位后自行收尾。
   void _beginSelfDrivenFlight() {
     if (_myFlight != null || _selfDrive != null) return;
-    if (!kPlaylistCoverTransitionEnabled.value) return;
     final bounds = _visibleBounds();
     final source = _bus.freshestSource(
       widget.tag,
@@ -551,10 +555,11 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
 
   bool _beginScheduled = false;
 
+  /// 所在路由是否已进场完毕；之后的 forward 只可能来自系统返回手势。
+  bool _routeSettled = false;
+
   void _beginFlight({required bool isPop}) {
     if (_myFlight != null) return;
-    // 开关可能在原件已经登记之后才被关掉：起飞处再判一次，别留下半程飞行。
-    if (!kPlaylistCoverTransitionEnabled.value) return;
     final anim = _listenedRoute?.animation;
     // 实时实测（不是最后一次 paint 的快照）：转场中的位移只改祖先变换，
     // 子级不重跑 paint，快照会停在页面被壳层推走前的旧位置。
@@ -652,9 +657,6 @@ class _PlaylistCoverHeroState extends State<PlaylistCoverHero>
     );
     // 系统「减弱动态效果」：不飞、不隐藏，转场退化为页面自身过渡。
     if (_reducedMotion) return clipped;
-    // 设置项「封面连贯过渡」关闭：与减弱动态效果同一降级——不包 Hero、不挂探针，
-    // 既不登记来源也不起飞，转场只剩页面自身的动画。
-    if (!kPlaylistCoverTransitionEnabled.value) return clipped;
     // 探针包在 Opacity 外层：隐藏期间（Opacity 0）探针照常 paint 上报。
     final cover = _CoverRectProbe(
       onPaint: _onProbePaint,

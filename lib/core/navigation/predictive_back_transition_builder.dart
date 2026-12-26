@@ -1,7 +1,13 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show SwipeEdge;
 import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
-import 'predictive_back_style.dart';
+import '../../providers/theme_provider.dart';
+import '../layout/ui_density.dart';
+import '../widgets/app_background.dart';
 
 /// 本地纯视觉预测转场 builder。
 ///
@@ -13,11 +19,7 @@ import 'predictive_back_style.dart';
 /// 普通 push/pop（未处于预测手势）仍复用框架 `FadeForwardsPageTransitionsBuilder`，
 /// 保持与改造前一致的页面转场观感。
 class AppPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
-  const AppPredictiveBackPageTransitionsBuilder({
-    this.style = PredictiveBackAnimationStyle.systemDefault,
-  });
-
-  final PredictiveBackAnimationStyle style;
+  const AppPredictiveBackPageTransitionsBuilder();
 
   @override
   Widget buildTransitions<T>(
@@ -27,15 +29,6 @@ class AppPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (style == PredictiveBackAnimationStyle.systemDefault) {
-      return const PredictiveBackPageTransitionsBuilder().buildTransitions(
-        route,
-        context,
-        animation,
-        secondaryAnimation,
-        child,
-      );
-    }
     if (!route.popGestureInProgress) {
       return const FadeForwardsPageTransitionsBuilder().buildTransitions(
         route,
@@ -47,12 +40,11 @@ class AppPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
     }
     return PredictiveBackProgressBuilder(
       animation: animation,
-      commitExitFraction: 0.25,
+      commitExitFraction: 0.5,
       child: RepaintBoundary(child: child),
       frameBuilder: (context, progress, commitExit, content) =>
           buildAppPredictiveBackVisual(
             context: context,
-            style: style,
             progress: progress,
             commitExit: commitExit,
             child: content,
@@ -63,8 +55,7 @@ class AppPredictiveBackPageTransitionsBuilder extends PageTransitionsBuilder {
 
 /// 带提交退出进度的预测转场构建器。
 ///
-/// [commitExit] 仅在提交退场阶段从 0→1：页面应按与普通返回相同的节奏快速
-/// 淡出，不再只依赖整体 [progress] 的末段淡出，避免松手后页面残留在画面上。
+/// commitExit 仅在提交退场阶段从 0→1，此时 progress 停在松手时的值。
 typedef PredictiveBackFrameBuilder = Widget Function(
   BuildContext context,
   double progress,
@@ -72,82 +63,200 @@ typedef PredictiveBackFrameBuilder = Widget Function(
   Widget child,
 );
 
-/// 按所选风格把预测手势进度（0=原位，1=完全退出）渲染成页面视觉。
+/// 目前手勢從哪一側滑入，以及手指相對起點的垂直位移（邏輯像素）。
+typedef PredictiveBackPointer = ({SwipeEdge edge, double dy});
+
+/// 由 `BackCoordinator` 寫入；手勢結束後保留最後的值，讓退場從原處接續。
+final ValueNotifier<PredictiveBackPointer> kPredictiveBackPointer =
+    ValueNotifier((edge: SwipeEdge.left, dy: 0.0));
+
+// 以下數值與 Flutter `PredictiveBackPageTransitionsBuilder` 一致。
+const double _kMinScale = 0.90;
+const double _kDivisionFactor = 20.0;
+const double _kMargin = 8.0;
+const double _kExitShiftFactor = 0.1;
+const double _kFallbackCornerRadius = 32.0;
+
+/// 把預測手勢渲染成 Android 標準的返回視覺：縮小、朝滑動方向輕移、
+/// 跟隨手指上下微移，並套上螢幕圓角。
 ///
-/// 所有风格在末段收敛到透明，保证提交退场时不会在路由被移除的瞬间突兀消失；
-/// 取消手势时进度原路返回，透明度也会平滑恢复。
+/// [progress] 是手勢進度（0=原位，1=拖到底）；提交後停在鬆手時的值，
+/// 由 [commitExit]（0→1）接手淡出、滑出並恢復大小。
+///
+/// App 內頁面都在同一個 Activity，系統無法代為繪製，只能由這裡處理；
+/// 「返回桌面」則由系統繪製，見 `SystemBackScope`。
 Widget buildAppPredictiveBackVisual({
   required BuildContext context,
-  required PredictiveBackAnimationStyle style,
   required double progress,
   double commitExit = 0.0,
   required Widget child,
 }) {
+  final pane = _PaneRef();
+  child = _WallpaperBacked(pane: pane, child: child);
   final p = progress.clamp(0.0, 1.0);
-  final exit = commitExit.clamp(0.0, 1.0);
-  if (p <= 0.001 && exit <= 0.001) return child;
-  final direction = Directionality.maybeOf(context) ?? TextDirection.ltr;
-  final sign = direction == TextDirection.ltr ? 1.0 : -1.0;
-  // 末段快速淡出，补完提交退场最后一段。
-  final endFade = Curves.easeInCubic.transform(
-    ((p - 0.82) / 0.18).clamp(0.0, 1.0),
+  final exit = Curves.easeInOutCubicEmphasized.transform(
+    commitExit.clamp(0.0, 1.0),
   );
-  final endOpacity = 1.0 - endFade;
+  if (p <= 0.001 && exit <= 0.001) return _PaneMarker(pane: pane, child: child);
 
-  double dx = 0;
-  double scale = 1.0;
-  double opacity = 1.0;
-  double flipAngle = 0.0;
+  final size = MediaQuery.sizeOf(context);
+  final pointer = kPredictiveBackPointer.value;
+  double maxShift(double extent) =>
+      (extent / _kDivisionFactor - _kMargin).clamp(0.0, double.infinity);
+  final dx =
+      (pointer.edge == SwipeEdge.right ? -1 : 1) * maxShift(size.width) * p;
+  // 接近原位時收斂到 0，取消回彈才不會在最後一幀跳動。
+  final dy =
+      Curves.easeOut.transform(
+        (pointer.dy.abs() / size.height).clamp(0.0, 1.0),
+      ) *
+      pointer.dy.sign *
+      maxShift(size.height) *
+      (p * 4).clamp(0.0, 1.0);
+  final shrink = p * (1.0 - exit);
 
-  switch (style) {
-    case PredictiveBackAnimationStyle.systemDefault:
-      dx = sign * 0.05 * p;
-      scale = 1.0 - 0.10 * p;
-      opacity = 1.0;
-    case PredictiveBackAnimationStyle.classic:
-      dx = sign * 0.06 * p;
-      scale = 1.0 - 0.08 * p;
-      opacity = 1.0 - 0.12 * p;
-    case PredictiveBackAnimationStyle.slide:
-      dx = sign * 0.30 * p;
-      scale = 1.0 - 0.02 * p;
-      opacity = 1.0 - 0.08 * p;
-    case PredictiveBackAnimationStyle.zoom:
-      scale = 1.0 - 0.16 * p;
-      opacity = 1.0 - 0.32 * p;
-    case PredictiveBackAnimationStyle.flip:
-      dx = sign * 0.08 * p;
-      scale = 1.0 - 0.015 * p;
-      opacity = 1.0 - 0.15 * p;
-      flipAngle = -sign * 0.42 * p;
-  }
+  final Widget visual = Transform.scale(
+    scale: 1.0 - (1.0 - _kMinScale) * shrink,
+    child: Transform.translate(
+      offset: Offset.lerp(
+        Offset(dx, dy),
+        Offset(size.height * _kExitShiftFactor, 0),
+        exit,
+      )!,
+      child: ClipRRect(
+        borderRadius:
+            MediaQuery.maybeDisplayCornerRadiiOf(context) ??
+            BorderRadius.circular(_kFallbackCornerRadius * shrink),
+        child: child,
+      ),
+    ),
+  );
+  return _PaneMarker(
+    pane: pane,
+    child: exit > 0.001
+        ? Opacity(opacity: 1.0 - exit, child: visual)
+        : visual,
+  );
+}
 
-  Widget visual = child;
-  if (style == PredictiveBackAnimationStyle.flip) {
-    visual = Transform(
-      alignment: direction == TextDirection.ltr
-          ? Alignment.centerLeft
-          : Alignment.centerRight,
-      transform: Matrix4.identity()
-        ..setEntry(3, 2, 0.0012)
-        ..rotateY(flipAngle),
-      child: visual,
+/// 自訂壁紙開啟時頁面是透明的，手勢期間上一頁會直接透出來。
+///
+/// 這裡讓移動中的頁面自帶一份不透明壁紙，並與全域壁紙逐像素對齊：雙欄面板
+/// 只佔部分螢幕，也必須按整屏鋪再裁切，否則起手與收尾會跳一次。
+class _WallpaperBacked extends StatelessWidget {
+  const _WallpaperBacked({required this.pane, required this.child});
+
+  final _PaneRef pane;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final wallpaper =
+        context.watch<ThemeProvider?>()?.useBackgroundImage ?? false;
+    if (!wallpaper) return child;
+
+    final anchor = DisplayScaleReference.anchorOf(context);
+    const Widget background = AppBackground();
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: anchor is RenderBox && anchor.hasSize
+              ? _ScreenAligned(
+                  pane: pane,
+                  anchor: anchor,
+                  screenSize: anchor.size,
+                  child: background,
+                )
+              : background,
+        ),
+        child,
+      ],
     );
   }
-  if (dx != 0) {
-    visual = FractionalTranslation(
-      translation: Offset(dx, 0),
-      child: visual,
-    );
+}
+
+/// 指向頁面未經手勢變換的外框，供內層背景量測原位。
+class _PaneRef {
+  RenderBox? box;
+}
+
+class _PaneMarker extends SingleChildRenderObjectWidget {
+  const _PaneMarker({required this.pane, required super.child});
+
+  final _PaneRef pane;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      pane.box = RenderProxyBox();
+
+  @override
+  void updateRenderObject(BuildContext context, RenderProxyBox renderObject) =>
+      pane.box = renderObject;
+}
+
+/// 以整屏尺寸排版 child，再按頁面原位反向偏移，使它與全域壁紙重合。
+class _ScreenAligned extends SingleChildRenderObjectWidget {
+  const _ScreenAligned({
+    required this.pane,
+    required this.anchor,
+    required this.screenSize,
+    required super.child,
+  });
+
+  final _PaneRef pane;
+  final RenderBox anchor;
+  final Size screenSize;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderScreenAligned(pane, anchor, screenSize);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderScreenAligned renderObject,
+  ) => renderObject.update(pane, anchor, screenSize);
+}
+
+class _RenderScreenAligned extends RenderShiftedBox {
+  _RenderScreenAligned(this._pane, this._anchor, this._screenSize)
+    : super(null);
+
+  _PaneRef _pane;
+  RenderBox _anchor;
+  Size _screenSize;
+
+  void update(_PaneRef pane, RenderBox anchor, Size screenSize) {
+    _pane = pane;
+    _anchor = anchor;
+    if (_screenSize != screenSize) {
+      _screenSize = screenSize;
+      markNeedsLayout();
+    }
+    markNeedsPaint();
   }
-  if (scale != 1.0) {
-    visual = Transform.scale(scale: scale, child: visual);
+
+  @override
+  void performLayout() {
+    size = constraints.biggest;
+    child?.layout(BoxConstraints.tight(_screenSize));
   }
-  final totalOpacity = (opacity * endOpacity * (1.0 - exit)).clamp(0.0, 1.0);
-  if (totalOpacity < 0.999) {
-    visual = Opacity(opacity: totalOpacity, child: visual);
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null) return;
+    // 只有繪製時外框的位置才確定。
+    final pane = _pane.box;
+    if (pane != null && pane.attached && _anchor.attached) {
+      (child.parentData! as BoxParentData).offset = -MatrixUtils.transformPoint(
+        pane.getTransformTo(_anchor),
+        Offset.zero,
+      );
+    }
+    super.paint(context, offset);
   }
-  return visual;
 }
 
 /// 把 `route.animation` 的原始值换算成连续的预测手势进度（0=原位，1=完全退出）。
@@ -156,29 +265,20 @@ Widget buildAppPredictiveBackVisual({
 /// 在 `navigator.pop()` 之后会 `reverse(from: upperBound)`，把 controller.value
 /// 瞬间重置为 1.0；若直接按 `1 - animation.value` 渲染，提交首帧会从当前跟手
 /// 位移跳回原位再重播退场。这里在状态转 `reverse` 的瞬间记住已拖到的进度，
-/// 提交阶段从该进度连续补完到 1.0；取消回弹仍按 `1 - animation.value` 回原位。
+/// 提交阶段停在该进度，由 commitExit 从 0 走到 1；取消回弹仍按 `1 - animation.value` 回原位。
 class PredictiveBackProgressBuilder extends StatefulWidget {
   const PredictiveBackProgressBuilder({
     super.key,
     required this.animation,
-    this.builder,
-    this.frameBuilder,
-    this.commitExitFraction = 0.25,
+    required this.frameBuilder,
+    this.commitExitFraction = 0.5,
     required this.child,
-  }) : assert(builder != null || frameBuilder != null);
+  });
 
   final Animation<double> animation;
-  final Widget Function(
-    BuildContext context,
-    double progress,
-    Widget child,
-  )? builder;
+  final PredictiveBackFrameBuilder frameBuilder;
 
-  /// 可选：带提交退出进度的构建器（用于让提交阶段按普通返回的速度快速淡出）。
-  final PredictiveBackFrameBuilder? frameBuilder;
-
-  /// 提交退场在反向动画前多少比例内完成；与 FadeForwards 普通返回的
-  /// 淡出区间（前 25%）对齐，避免松手后页面残留在画面上。
+  /// 提交退场在反向动画前多少比例内完成；与 Flutter 內建預測返回一致（前 50%）。
   final double commitExitFraction;
 
   final Widget child;
@@ -266,17 +366,6 @@ class _PredictiveBackProgressBuilderState
     _lastDragProgress = raw;
   }
 
-  double get _progress {
-    final raw = (1.0 - _animation.value).clamp(0.0, 1.0);
-    if (_committing) {
-      final start = _commitStartProgress;
-      if (start != null) {
-        return (start + (1.0 - start) * raw).clamp(0.0, 1.0);
-      }
-    }
-    return raw;
-  }
-
   ({double progress, double commitExit}) get _frame {
     final raw = (1.0 - _animation.value).clamp(0.0, 1.0);
     if (!_committing) {
@@ -287,29 +376,22 @@ class _PredictiveBackProgressBuilderState
         ? 1.0
         : widget.commitExitFraction;
     final exit = (raw / fraction).clamp(0.0, 1.0);
-    return (
-      progress: (start + (1.0 - start) * exit).clamp(0.0, 1.0),
-      commitExit: exit,
-    );
+    return (progress: start, commitExit: exit);
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _animation,
+      animation: Listenable.merge([_animation, kPredictiveBackPointer]),
       child: widget.child,
       builder: (context, child) {
-        final frameBuilder = widget.frameBuilder;
-        if (frameBuilder != null) {
-          final frame = _frame;
-          return frameBuilder(
-            context,
-            frame.progress,
-            frame.commitExit,
-            child!,
-          );
-        }
-        return widget.builder!(context, _progress, child!);
+        final frame = _frame;
+        return widget.frameBuilder(
+          context,
+          frame.progress,
+          frame.commitExit,
+          child!,
+        );
       },
     );
   }

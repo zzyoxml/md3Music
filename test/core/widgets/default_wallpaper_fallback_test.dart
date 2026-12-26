@@ -134,7 +134,6 @@ void main() {
       'lib/modules/player/mini_player.dart': '迷你播放器',
       'lib/modules/player/secondary_mini_player.dart': '悬浮播放器',
       'lib/modules/player/player_panel_frame.dart': '播放面板底',
-      'lib/modules/player/bottom_bar_morph_overlay.dart': '底栏底色',
     };
 
     test('渲染分支不再使用 isBackgroundImageEffective', () {

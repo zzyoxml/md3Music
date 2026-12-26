@@ -131,6 +131,9 @@ class PlayerPanelSignal {
 /// [progress] ≤ 0 / 非有限、屏高或槽位高非法时返回 0（不动）。
 /// 结果钳在 `[0, slotHeight]`：等于 slotHeight 时底栏整体离开屏幕
 /// （面板此时已铺满全屏）。
+///
+/// [keepGap]：懸浮底欄用。底欄從一開始就跟著面板下沿走，兩者全程保持靜止時的
+/// 間距；否則間距會先被吃到 0，看起來像播放條黏在底欄上。貼邊的底欄不需要。
 double resolveBottomChromeSinkOffset({
   required double progress,
   required double screenHeight,
@@ -138,6 +141,7 @@ double resolveBottomChromeSinkOffset({
   required double anchorTop,
   required double anchorBottom,
   double fallbackBarHeight = BottomChromeDimens.discReservedBottom,
+  bool keepGap = false,
 }) {
   if (!screenHeight.isFinite || screenHeight <= 0) return 0.0;
   if (!slotHeight.isFinite || slotHeight <= 0) return 0.0;
@@ -164,7 +168,8 @@ double resolveBottomChromeSinkOffset({
     bottom + (screenHeight - bottom) * p,
   );
   final double barTop = screenHeight - slotHeight;
-  return (panelBottom - barTop).clamp(0.0, slotHeight);
+  final double gap = keepGap ? math.max(0.0, barTop - bottom) : 0.0;
+  return (panelBottom + gap - barTop).clamp(0.0, slotHeight + gap);
 }
 
 /// 把底部 chrome 本体按面板下沿的下沉量整体下移。
@@ -177,6 +182,7 @@ class BottomChromeSink extends StatelessWidget {
     super.key,
     required this.slotHeight,
     this.progress,
+    this.keepGap = false,
     required this.child,
   });
 
@@ -185,6 +191,9 @@ class BottomChromeSink extends StatelessWidget {
 
   /// 展开进度源（生产传 [PlayerPanelSignal.expansion]）。null = 不参与面板下沉。
   final ValueListenable<double>? progress;
+
+  /// 與面板全程保持靜止時的間距（懸浮底欄），見 [resolveBottomChromeSinkOffset]。
+  final bool keepGap;
 
   final Widget child;
 
@@ -203,6 +212,7 @@ class BottomChromeSink extends StatelessWidget {
             slotHeight: slotHeight,
             anchorTop: PlayerPanelSignal.anchorTop,
             anchorBottom: PlayerPanelSignal.anchorBottom,
+            keepGap: keepGap,
           ),
         ),
         child: child,

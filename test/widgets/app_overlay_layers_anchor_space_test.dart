@@ -24,7 +24,6 @@ void main() {
 
   const layers = <String>[
     'DlnaCastingOverlay',
-    'BottomBarMorphOverlay',
     'PlayerDragOverlay',
     'PlayerCoverMorphLayer',
     'PlaylistCoverFlightLayer',

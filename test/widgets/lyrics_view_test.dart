@@ -2,8 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../lib/modules/player/lyrics_view.dart';
-import '../../lib/widgets/md3_lyric_preferences.dart';
+import 'package:kupod_musicdisk/modules/player/lyrics_view.dart';
+import 'package:kupod_musicdisk/widgets/md3_lyric_preferences.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:kupod_musicdisk/core/utils/lyric_wrap_plan.dart';
 
 /// MD3 歌词视图行高自适应 + 完整显示测试。
@@ -128,7 +130,8 @@ void main() {
   testWidgets('开启平衡：长行按计划硬断点，且比贪心更均匀', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = Md3LyricPreferences.instance;
-    await prefs.setLineBalance(true);
+    await LyricPreferences.instance.setLineBalance(true);
+    addTearDown(() => LyricPreferences.instance.setLineBalance(false));
     const longText = '这是一段足够长的中文歌词用于测试平衡换行'; // 20 字
     const viewWidth = 300.0;
     final availableWidth = viewWidth - 48; // 与 LyricsView 内部一致（水平 padding 24*2）
@@ -167,14 +170,12 @@ void main() {
     await tester.pump();
 
     final rendered = tester.widget<Text>(find.textContaining('词用于测试'));
-    expect(rendered.data, plan.rowTexts.join('\n'));
+    expect(rendered.textSpan!.toPlainText(), plan.rowTexts.join('\n'));
   });
 
   testWidgets('关闭平衡：展示文本不含硬断点（与改造前一致）', (tester) async {
     SharedPreferences.setMockInitialValues({});
-    final prefs = Md3LyricPreferences.instance;
-    await prefs.setLineBalance(false);
-    addTearDown(() => prefs.setLineBalance(true));
+    await LyricPreferences.instance.setLineBalance(false);
     const longText = '这是一段足够长的中文歌词用于测试平衡换行';
     await tester.pumpWidget(
       _harness(
@@ -192,8 +193,105 @@ void main() {
     await tester.pump();
 
     final rendered = tester.widget<Text>(find.textContaining(longText));
-    expect(rendered.data, isNotNull);
-    expect(rendered.data!.contains('\n'), isFalse, reason: '关闭态不得插入硬断点');
+    expect(rendered.textSpan!.toPlainText(), isNotNull);
+    expect(rendered.textSpan!.toPlainText().contains('\n'), isFalse, reason: '关闭态不得插入硬断点');
+  });
+
+  testWidgets('中英文自动间距：中英交界加字距、不改文本，开关即时生效', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await LyricPreferences.instance.setAutoSpace(true);
+    addTearDown(() => LyricPreferences.instance.setAutoSpace(true));
+    await tester.pumpWidget(
+      _harness(
+        SizedBox(
+          width: 400,
+          height: 400,
+          child: LyricsView(
+            lyrics: '[00:00.000]我love你',
+            position: Duration.zero,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Finder line() => findLyricText('我love你');
+    final double spaced = tester.getSize(line()).width;
+    final gaps = <String>[];
+    tester.widget<Text>(line()).textSpan!.visitChildren((span) {
+      if ((span.style?.letterSpacing ?? 0) > 0) gaps.add(span.toPlainText());
+      return true;
+    });
+    expect(gaps, <String>['我', 'e']);
+
+    await LyricPreferences.instance.setAutoSpace(false);
+    await tester.pump();
+    final double plain = tester.getSize(line()).width;
+    // 两处间距，各 0.125em
+    expect(
+      spaced - plain,
+      closeTo(Md3LyricPreferences.instance.fontSize * 0.125 * 2, 1.1),
+    );
+  });
+
+  testWidgets('逐字歌词按 word 换行，切换共用开关即时重排', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = Md3LyricPreferences.instance;
+    await LyricPreferences.instance.setLineBalance(false);
+    addTearDown(() => LyricPreferences.instance.setLineBalance(false));
+    const words = <String>['这是一段', '足够长的', '中文歌词', '用于测试', '换行'];
+    final style = TextStyle(
+      fontSize: prefs.fontSize,
+      height: _expectedWrapLineHeight(prefs),
+      fontWeight: prefs.fontWeight,
+      fontFamily: prefs.effectiveFontFamily,
+    );
+    String expected({required bool balanced}) => LyricWrapPlanner.forUnits(
+      words,
+      style,
+      300 - 48,
+      balanced: balanced,
+      space: LyricUnitSpace.words,
+    ).rowTexts.join('\n');
+
+    await tester.pumpWidget(
+      _harness(
+        SizedBox(
+          width: 300,
+          height: 400,
+          child: LyricsView(
+            lyrics: '[00:00.000]${words.join()}',
+            parsedLyrics: [
+              LyricLine(
+                startTime: 0,
+                duration: 5000,
+                text: words.join(),
+                words: [
+                  for (var i = 0; i < words.length; i++)
+                    LyricWord(
+                      startTime: i * 1000,
+                      duration: 1000,
+                      text: words[i],
+                    ),
+                ],
+              ),
+            ],
+            position: Duration.zero,
+            onSeek: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    String shown() => tester.widget<Text>(findLyricText(words.join())).textSpan!.toPlainText();
+    // 每行最多 11 字：第三个 word 放不下，整个移到下一行而不是从中间断开
+    expect(shown(), expected(balanced: false));
+    expect(shown().split('\n').first, '这是一段足够长的');
+
+    await LyricPreferences.instance.setLineBalance(true);
+    await tester.pump();
+    expect(shown(), expected(balanced: true));
   });
 }
 
@@ -202,7 +300,9 @@ void main() {
 /// 开启平衡后长行会把 DP 断点落成 `\n`，`find.text(原文)` 的精确匹配随之失效；
 /// 本 finder 保留「完整内容都在、没被省略号截断」的原意，只容忍插入的换行符。
 Finder findLyricText(String expected) => find.byWidgetPredicate(
-  (Widget w) => w is Text && (w.data?.replaceAll('\n', '') ?? '') == expected,
+  (Widget w) => w is Text &&
+      (w.data ?? w.textSpan?.toPlainText() ?? '').replaceAll('\n', '') ==
+          expected,
 );
 
 /// 与 LyricsView._wrapLineHeight 同式的期望值：行间距 × 0.8，下限 1.4。

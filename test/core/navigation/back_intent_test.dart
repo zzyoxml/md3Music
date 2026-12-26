@@ -135,11 +135,13 @@ void main() {
       );
       addTearDown(controller.dispose);
       double? progress;
+      double? commitExit;
       await tester.pumpWidget(
         PredictiveBackProgressBuilder(
           animation: controller,
-          builder: (context, value, child) {
+          frameBuilder: (context, value, exit, child) {
             progress = value;
+            commitExit = exit;
             return child;
           },
           child: const SizedBox(),
@@ -157,10 +159,10 @@ void main() {
       expect(progress, closeTo(0.6, 0.01));
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 1));
-      expect(progress, greaterThan(0.6));
-      expect(progress, lessThan(1.0));
+      expect(progress, closeTo(0.6, 0.01));
+      expect(commitExit, greaterThan(0.9));
       await tester.pumpAndSettle();
-      expect(progress, closeTo(1.0, 0.001));
+      expect(commitExit, closeTo(1.0, 0.001));
     });
 
     testWidgets('取消回弹按 1 - animation.value 平滑回到 0', (tester) async {
@@ -174,7 +176,7 @@ void main() {
       await tester.pumpWidget(
         PredictiveBackProgressBuilder(
           animation: controller,
-          builder: (context, value, child) {
+          frameBuilder: (context, value, exit, child) {
             progress = value;
             return child;
           },

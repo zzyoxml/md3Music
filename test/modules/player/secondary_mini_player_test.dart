@@ -15,9 +15,7 @@ import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
 import 'package:kupod_musicdisk/core/services/player_frame_driver.dart';
 import 'package:kupod_musicdisk/data/repositories/settings_repository.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
-import 'package:kupod_musicdisk/modules/player/bottom_bar_morph_overlay.dart';
 import 'package:kupod_musicdisk/modules/player/full_player_route.dart';
-import 'package:kupod_musicdisk/modules/player/mini_player.dart';
 import 'package:kupod_musicdisk/modules/player/player_cover_morph.dart';
 import 'package:kupod_musicdisk/modules/player/player_morph_scene.dart';
 import 'package:kupod_musicdisk/modules/player/secondary_mini_player.dart';
@@ -74,7 +72,7 @@ const Size _kPhonePortrait = Size(400, 869);
 const Size _kPadPortrait = Size(800, 1280);
 
 /// [SecondaryMiniPlayer] 的既有约定：
-/// - 帧率：唱片旋转必须走共享 60fps 节拍（不得用 Ticker），不可见时必须解绑（AGENTS.md §10）；
+/// - 帧率：圆盘封面不旋转，静止时不得挂共享 60fps 节拍或启动 Ticker（AGENTS.md §10）；
 /// - 停靠：手机水平居中（原行为），Pad 右下停靠且限宽；
 /// - 几何：封面圆与胶囊左半圆**同心**，四周留等宽背景，不得顶穿/溢出圆角；
 /// - 收缩：滚动自动收缩只作用于**二级页面**，一级页面常驻展开态。
@@ -100,9 +98,7 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     // 全局开关/进度是跨用例共享的 ValueNotifier，必须显式复位。
     playerExpansion.value = 0.0;
-    kSecondaryPlayerEnabled.value = true;
     kSecondaryPlayerProgressEnabled.value = true;
-    kSecondaryPlayerOnPrimaryPages.value = true;
     kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
     collapsed = ValueNotifier<bool>(true);
     player = _FakePlayer()..simulate(song: song('s0'), playing: true);
@@ -114,9 +110,7 @@ void main() {
     player.dispose();
     carMode.dispose();
     playerExpansion.value = 0.0;
-    kSecondaryPlayerEnabled.value = true;
     kSecondaryPlayerProgressEnabled.value = true;
-    kSecondaryPlayerOnPrimaryPages.value = true;
     kSecondaryPlayerDock.value = SecondaryPlayerDockSide.center;
     kLiquidGlassEnabled.value = false;
   });
@@ -284,81 +278,32 @@ void main() {
 
   // —— 帧率约定（AGENTS.md §10）——
 
-  testWidgets('播放中且可见：挂共享 60fps 驱动，且不启动 Ticker', (tester) async {
+  /// 封面当前旋转角（度，0–360 归一）：从祖先变换矩阵第一列的极角还原。
+  double coverAngleOf(WidgetTester tester) {
+    final m = tester
+        .renderObject<RenderBox>(
+          find.descendant(of: capsule(tester), matching: find.byType(ClipOval)),
+        )
+        .getTransformTo(null);
+    final a = math.atan2(m.entry(1, 0), m.entry(0, 0)) * 180 / math.pi;
+    return (a + 360) % 360;
+  }
+
+  testWidgets('圆盘态播放中：封面不旋转，且不产帧', (tester) async {
     _setViewport(tester, _kPhonePortrait);
+    collapsed.value = true;
     await tester.pumpWidget(host());
     await tester.pump();
 
-    expect(
-      PlayerFrameDriver.instance.hasListeners,
-      isTrue,
-      reason: '唱片旋转应挂共享 60fps 节拍（§10.3）',
-    );
-    expect(
-      tester.binding.transientCallbackCount,
-      0,
-      reason: '唱片旋转不得由 Ticker 驱动（AGENTS.md §10.4.1）',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('暂停：解绑驱动（保留当前角度）', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await tester.pumpWidget(host());
-    await tester.pump();
-    expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-    player.simulate(playing: false);
-    await tester.pump();
-
+    // 逐帧 pump：若有人挂回共享 16ms 节拍，单次大步长 pump 推不动它。
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(coverAngleOf(tester), closeTo(0.0, 1e-6));
+    }
     expect(PlayerFrameDriver.instance.hasListeners, isFalse);
+    expect(tester.binding.transientCallbackCount, 0);
 
     await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('全屏播放器已展开（卡片 opacity=0）：解绑驱动', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await tester.pumpWidget(host());
-    await tester.pump();
-    expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-    playerExpansion.value = 1.0;
-    await tester.pump();
-
-    expect(
-      PlayerFrameDriver.instance.hasListeners,
-      isFalse,
-      reason: 'DraggablePlayerRoute 是 opaque=false，TickerMode 不会自动关，'
-          '必须按 playerExpansion 停帧（§10.4.3）',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('TickerMode 关闭（被覆盖 / 切走）：解绑驱动', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await tester.pumpWidget(host());
-    await tester.pump();
-    expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-    await tester.pumpWidget(host(tickerEnabled: false));
-    await tester.pump();
-
-    expect(PlayerFrameDriver.instance.hasListeners, isFalse);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('dispose 后解绑，不留 pending timer', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await tester.pumpWidget(host());
-    await tester.pump();
-    expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-    await tester.pumpWidget(const SizedBox());
-
-    expect(PlayerFrameDriver.instance.hasListeners, isFalse);
   });
 
   // —— 停靠位置（手机居中 / Pad 右下限宽）——
@@ -426,7 +371,7 @@ void main() {
 
   // —— 悬浮播放器总开关（设置页可关）——
 
-  testWidgets('默认开启：宿主渲染悬浮条并注入底部预留（+76）', (tester) async {
+  testWidgets('宿主渲染悬浮条并注入底部预留（+76）', (tester) async {
     _setViewport(tester, _kPhonePortrait);
     double probedBottom = -1;
     await tester.pumpWidget(
@@ -441,7 +386,6 @@ void main() {
     );
     await tester.pump();
 
-    expect(kSecondaryPlayerEnabled.value, isTrue);
     expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
     expect(
       probedBottom,
@@ -455,8 +399,7 @@ void main() {
   /// 键盘弹出（`windowSoftInputMode=adjustResize` 会把 body 整块抬高）时，播放条
   /// 不应骑在键盘上沿：整条收没、且宿主注入的底部预留同步归零。
   ///
-  /// 收起是 260ms 的一次性转场动画，用显式 pump 推进——悬浮条的唱片旋转挂在
-  /// 共享 60fps 节拍上，`pumpAndSettle` 永远等不到静止帧。
+  /// 收起是 260ms 的一次性转场动画，用显式 pump 推进。
   testWidgets('键盘弹出：悬浮条整条收没且不预留底部高度', (tester) async {
     _setViewport(tester, _kPhonePortrait);
     double probedBottom = -1;
@@ -503,84 +446,9 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('键盘弹出（常驻条形态）：回落的底部常驻条同样收没', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerEnabled.value = false;
-    final ValueNotifier<double> ime = ValueNotifier<double>(0);
-    addTearDown(ime.dispose);
+  // —— 一级页面（主页）同样由悬浮播放器承载 ——
 
-    await tester.pumpWidget(hostOnSecondaryRoute(imeInset: ime));
-    await tester.pump();
-    expect(find.byType(MiniPlayer), findsOneWidget);
-
-    ime.value = 300;
-    await tester.pump();
-    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    ime.value = 0;
-    await tester.pump();
-    await tester.pump(kBottomChromeToggleDuration + const Duration(milliseconds: 100));
-    expect(find.byType(MiniPlayer), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('关闭开关（二级页面）：回退为底部常驻播放条', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerEnabled.value = false;
-    double probedBottom = -1;
-    await tester.pumpWidget(
-      hostOnSecondaryRoute(
-        child: Builder(
-          builder: (context) {
-            probedBottom = MediaQuery.paddingOf(context).bottom;
-            return const SizedBox.expand();
-          },
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsNothing,
-      reason: '关闭后二级页面不再渲染悬浮播放器',
-    );
-    expect(
-      find.byType(MiniPlayer),
-      findsOneWidget,
-      reason: '关闭后二级页面应回退为底部常驻播放条（与主页同一条）',
-    );
-    expect(
-      probedBottom,
-      closeTo(0.0, 0.5),
-      reason: '回落形态用 Column（真实布局空间）承载，无需注入底部预留',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('运行时切换开关：即时生效（无需重建整页）', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await tester.pumpWidget(hostOnSecondaryRoute());
-    await tester.pump();
-    expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
-
-    kSecondaryPlayerEnabled.value = false;
-    await tester.pump();
-    expect(find.byType(SecondaryMiniPlayer), findsNothing);
-
-    kSecondaryPlayerEnabled.value = true;
-    await tester.pump();
-    expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  // —— 一级页面（主页）同样由悬浮播放器承载，受同一开关控制 ——
-
-  testWidgets('一级页面 + 开关开启：渲染悬浮播放器（不再退化为透传）', (tester) async {
+  testWidgets('一级页面同样渲染悬浮播放器', (tester) async {
     _setViewport(tester, _kPhonePortrait);
     double probedBottom = -1;
     await tester.pumpWidget(
@@ -609,27 +477,12 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('一级页面 + 开关关闭：不渲染悬浮播放器（底部条由 shell 承载）', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerEnabled.value = false;
-    await tester.pumpWidget(hostOnPrimaryRoute());
-    await tester.pump();
-
-    expect(find.byType(SecondaryMiniPlayer), findsNothing);
-    // 主页的底部常驻条由 _MainLayout 的 shell 渲染（不在本测试宿主内），
-    // 宿主不得再补一条，否则主页会出现两条播放器。
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
   // —— 折叠态拖拽 + 三点吸附 ——
 
   /// 把圆盘水平拖动 [dx] 并松手（一次拖拽含触发吸附）。
   Future<void> dragDisc(WidgetTester tester, double dx) async {
     await tester.drag(capsule(tester), Offset(dx, 0));
-    // 吸附动画 220ms，用固定时长 pump 而非 pumpAndSettle：
-    // 播放中时共享帧驱动（PlayerFrameDriver 的 Timer）会让 pumpAndSettle 难以收敛。
+    // 吸附动画 220ms，固定时长 pump 即可收敛。
     await tester.pump(const Duration(milliseconds: 300));
   }
 
@@ -1008,10 +861,8 @@ void main() {
   /// 封面圆的**可视**矩形（外接正方形）。
   ///
   /// 不能直接用 `tester.getRect(ClipOval)`：它返回「变换后的左上角 + 未变换的尺寸」，
-  /// 而封面外层有 `Transform.scale`（收起态 scale≠1）与 `Transform.rotate`（圆盘随
-  /// 播放旋转），混用得到的矩形既不对称也不可信。这里从祖先变换矩阵取**缩放分量**
-  /// （旋转不影响圆：旋转后的圆仍是圆），圆心取裁剪盒中心——它在旋转轴上，
-  /// 因此旋转后仍映射到同一位置。
+  /// 而封面外层有 `Transform.scale`（收起态 scale≠1），混用得到的矩形既不对称也不可信。这里从祖先变换矩阵取**缩放分量**，
+  /// 圆心取裁剪盒中心。
   Rect coverVisualRect(WidgetTester tester) {
     final ro = tester.renderObject<RenderBox>(
       find.descendant(of: capsule(tester), matching: find.byType(ClipOval)),
@@ -1029,17 +880,6 @@ void main() {
       width: visual,
       height: visual,
     );
-  }
-
-  /// 封面当前旋转角（度，0–360 归一）：从祖先变换矩阵第一列的极角还原。
-  double coverAngleOf(WidgetTester tester) {
-    final m = tester
-        .renderObject<RenderBox>(
-          find.descendant(of: capsule(tester), matching: find.byType(ClipOval)),
-        )
-        .getTransformTo(null);
-    final a = math.atan2(m.entry(1, 0), m.entry(0, 0)) * 180 / math.pi;
-    return (a + 360) % 360;
   }
 
   testWidgets('展开态：封面圆与胶囊左半圆同心，四周留等宽背景（不顶穿圆角）', (
@@ -1163,98 +1003,6 @@ void main() {
       lessThan(250.0),
       reason: '宽度到位到停机之间的空转必须很短：旧写法实测 464ms/58 帧，'
           '收紧容差 + snapToEnd 后应 ≤ 约 180ms',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  // —— 封面旋转与形变进度解耦 ——
-
-  testWidgets('展开后封面角度不回退（旧写法会被形变进度强行扫过再倒带）', (
-    tester,
-  ) async {
-    // ⚠️ 必须**逐帧 pump**：圆盘旋转挂在共享 16ms 节拍上，单次 `pump(900ms)`
-    // 不会推进它（实测两种实现都读出 0°，断言就失去区分力）。
-    // 逐帧下实测：旧写法收起后 280.8°，新实现 24.3°。
-    Future<void> step(int frames) async {
-      for (var i = 0; i < frames; i++) {
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-    }
-
-    _setViewport(tester, _kPhonePortrait);
-    collapsed.value = false;
-    await tester.pumpWidget(host());
-    await tester.pump();
-    await step(30);
-
-    // 播放 ~3s 让圆盘积累相位（旧写法会把这份相位在收起瞬间当成角度）
-    await step(190);
-    collapsed.value = true;
-    await step(60);
-    final collapsedAngle = coverAngleOf(tester);
-    expect(
-      collapsedAngle,
-      lessThan(60.0),
-      reason: '收起过程只允许按转速渐入推进少量角度；旧写法此处实测 280.8°'
-          '（= 当时的播放相位 × 360°），且展开时原路倒回',
-    );
-
-    collapsed.value = false;
-    await step(60);
-    // 展开过程中圆盘仍在转（转速随 t 渐出），所以角度允许**继续向前**走一点；
-    // 关键是不许倒退。取环形差：旧写法此处 280.8° → 0°，环形前向量为 79.2°。
-    final forward = ((coverAngleOf(tester) - collapsedAngle) % 360 + 360) % 360;
-    expect(
-      forward,
-      lessThan(20.0),
-      reason: '展开必须停在当前角度继续向前，不能把封面倒回原位',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('共存：一级退回常驻条不得连带抑制内层导航的二级路由（双栏详情面板）', (
-    tester,
-  ) async {
-    // DesktopTwoPane 的详情面板 = 另一条内层 Navigator 上 push 出来的路由，
-    // 它在元素树上仍是外壳宿主的后代。所以退回分支**不能**打 scope 标记，
-    // 否则右栏的悬浮条会被一起抑制，共存形态消失。
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-    final detailNav = GlobalKey<NavigatorState>();
-
-    await tester.pumpWidget(
-      hostOnPrimaryRoute(
-        child: Navigator(
-          key: detailNav,
-          onGenerateRoute: (settings) => MaterialPageRoute<void>(
-            settings: settings,
-            builder: (_) => const SizedBox.shrink(),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsNothing,
-      reason: '一级页面已退回常驻条，外壳宿主不该渲染悬浮条',
-    );
-
-    detailNav.currentState!.push(
-      MaterialPageRoute<void>(
-        builder: (_) => const SecondaryMiniPlayerHost(child: SizedBox()),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsOneWidget,
-      reason: '内层导航的二级路由（详情面板）必须无视一级的退回，照常出悬浮条',
     );
 
     await tester.pumpWidget(const SizedBox());
@@ -1460,379 +1208,6 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1200));
     await tester.pumpWidget(const SizedBox());
     playerExpansion.value = 0.0;
-  });
-
-  // —— 一级页面形态分级（设置项：一级页面是否使用悬浮底栏）——
-
-  /// 在一级页面宿主下挂一个探针，读出宿主注入的底部预留（渲染悬浮条 = 76，透传 = 0）。
-  Future<double> probePrimaryRouteBottom(WidgetTester tester) async {
-    double probedBottom = -1;
-    await tester.pumpWidget(
-      hostOnPrimaryRoute(
-        child: Builder(
-          builder: (context) {
-            probedBottom = MediaQuery.paddingOf(context).bottom;
-            return const SizedBox.expand();
-          },
-        ),
-      ),
-    );
-    await tester.pump();
-    return probedBottom;
-  }
-
-  testWidgets('一级页面退回常驻条：不渲染悬浮播放器也不注入底部预留', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-
-    final probedBottom = await probePrimaryRouteBottom(tester);
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsNothing,
-      reason: '关掉一级页面悬浮底栏后，主页应由 shell 的常驻条承载',
-    );
-    // 常驻条占真实布局空间（Column），宿主不该再注入预留，否则底部空出一条
-    expect(probedBottom, closeTo(0.0, 0.5));
-    // 常驻条由 _MainLayout 渲染，不在本测试宿主内；宿主也不该自己补一条
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('一级页面退回常驻条：自包裹的 tab 页同样被抑制', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-
-    // 模拟 DiscoverPage / ChartsPage：页面自身又包了一层宿主。
-    // 一二级归属是**按路由**判定的，内层宿主同属栈底路由 → 自行得出同样结论。
-    double probedBottom = -1;
-    await tester.pumpWidget(
-      hostOnPrimaryRoute(
-        child: SecondaryMiniPlayerHost(
-          // DiscoverPage 与其 AppBar 同源声明 tabId（否则会被判成二级页面）
-          tabId: 'discover',
-          child: Builder(
-            builder: (context) {
-              probedBottom = MediaQuery.paddingOf(context).bottom;
-              return const SizedBox.expand();
-            },
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsNothing,
-      reason: '内层自包裹的宿主也必须透传，否则主页会出现两条播放器',
-    );
-    expect(probedBottom, closeTo(0.0, 0.5));
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('退回常驻条时，标题居中的可见 tab 仍用悬浮条（判据与不回缩同源）', (
-    tester,
-  ) async {
-    // charts 在导航栏可见（下方显式把它放进 tab_order）但标题居中 → 归二级。
-    // 若退回条件只看栈底路由，它会被 shell 补一条常驻条、自己又画一条悬浮条 → 同屏两条。
-    // （历史用例用 library，但 library 已改标 pinnedTitle=true → 归一级，不再适配，
-    //  换成仍保持标题居中的 charts，覆盖「可见但居中」这一档。）
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'settings_tab_order': <String>['discover', 'charts'],
-      'settings_hidden_tabs': <String>[],
-    });
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-    double probedBottom = -1;
-    await tester.pumpWidget(
-      hostOnPrimaryRoute(
-        tabId: 'charts',
-        child: Builder(
-          builder: (context) {
-            probedBottom = MediaQuery.paddingOf(context).bottom;
-            return const SizedBox.expand();
-          },
-        ),
-      ),
-    );
-    await tester.pump();
-    // 让 TabConfigProvider 异步 _load 落地，charts 进入 visibleTabs 后再断言。
-    await tester.pump();
-    await tester.pump();
-
-    expect(
-      find.byType(SecondaryMiniPlayer),
-      findsOneWidget,
-      reason: '居中标题 = 二级页面，设置关着也该保留悬浮条',
-    );
-    expect(
-      probedBottom,
-      closeTo(76.0, 0.5),
-      reason: '渲染了悬浮条就必须注入底部预留，否则末项被遮挡',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('二级页面不受该开关影响：仍渲染悬浮条并预留底部', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-    double probedBottom = -1;
-    await tester.pumpWidget(
-      hostOnSecondaryRoute(
-        child: Builder(
-          builder: (context) {
-            probedBottom = MediaQuery.paddingOf(context).bottom;
-            return const SizedBox.expand();
-          },
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
-    expect(probedBottom, closeTo(76.0, 0.5));
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('运行时切换该开关：一级页面形态即时生效', (tester) async {
-    _setViewport(tester, _kPhonePortrait);
-    await probePrimaryRouteBottom(tester);
-    expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
-
-    kSecondaryPlayerOnPrimaryPages.value = false;
-    await tester.pump();
-    expect(find.byType(SecondaryMiniPlayer), findsNothing);
-
-    kSecondaryPlayerOnPrimaryPages.value = true;
-    await tester.pump();
-    expect(find.byType(SecondaryMiniPlayer), findsOneWidget);
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  // —— 退回常驻条时的槽位（PrimaryPagePersistentBar，挂在每个 tab 根内容底部）——
-
-  /// 与 [hostOnPrimaryRoute] 同一套 provider，但内容放进 tab 根路由的 Column 里。
-  ///
-  /// [navigatorKey] 非空时用它建 MaterialApp，便于再 push 一条二级路由验证槽位
-  /// 会自动让位（二级页面归自己的悬浮条承载）。
-  Widget persistentBarRoute({
-    String tabId = 'discover',
-    GlobalKey<NavigatorState>? navigatorKey,
-  }) {
-    return MultiProvider(
-      providers: [
-        ChangeNotifierProvider<PlayerProvider>.value(value: player),
-        ChangeNotifierProvider<CarModeProvider>.value(value: carMode),
-        ChangeNotifierProvider<DeviceProvider>(create: (_) => DeviceProvider()),
-        ChangeNotifierProvider<ThemeProvider>(create: (_) => ThemeProvider()),
-        ChangeNotifierProvider<TabConfigProvider>(
-          create: (_) => TabConfigProvider(),
-        ),
-      ],
-      child: MaterialApp(
-        navigatorKey: navigatorKey,
-        home: Scaffold(
-          body: Column(
-            children: [
-              const Expanded(child: SizedBox()),
-              PrimaryPagePersistentBar(tabId: tabId),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  testWidgets('槽位只在「总开关开 + 一级退回 + 该 tab 为一级页面」时渲染常驻条', (
-    tester,
-  ) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-
-    await tester.pumpWidget(persistentBarRoute());
-    await tester.pump();
-    expect(
-      find.byType(MiniPlayer),
-      findsOneWidget,
-      reason: '一级页面退回常驻条，槽位必须真的把 MiniPlayer 画出来',
-    );
-
-    // 一级页面改用悬浮条：常驻条整条消失，由外层宿主画悬浮条。
-    kSecondaryPlayerOnPrimaryPages.value = true;
-    await tester.pump();
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    // 总开关关：常驻条由壳层最外层统一承载，槽位不能再各挂一份。
-    kSecondaryPlayerOnPrimaryPages.value = false;
-    kSecondaryPlayerEnabled.value = false;
-    await tester.pump();
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    kSecondaryPlayerEnabled.value = true;
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('槽位对标题居中的 tab 与二级路由都让位（改由悬浮条承载）', (
-    tester,
-  ) async {
-    _setViewport(tester, _kPhonePortrait);
-    kSecondaryPlayerOnPrimaryPages.value = false;
-
-    // charts 标题居中 → 归二级，常驻条槽位必须让位，否则与它的悬浮条同屏两条。
-    await tester.pumpWidget(persistentBarRoute(tabId: 'charts'));
-    await tester.pump();
-    expect(find.byType(MiniPlayer), findsNothing);
-
-    // 同一个一级 tab，被 push 成二级路由后同样要让位。
-    final navKey = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(persistentBarRoute(navigatorKey: navKey));
-    await tester.pump();
-    expect(find.byType(MiniPlayer), findsOneWidget);
-
-    navKey.currentState!.push(
-      MaterialPageRoute<void>(
-        builder: (_) => const Scaffold(
-          body: Column(
-            children: [
-              Expanded(child: SizedBox()),
-              PrimaryPagePersistentBar(tabId: 'discover'),
-            ],
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.byType(MiniPlayer),
-      findsNothing,
-      reason: '二级页面的可见树里不得再有常驻条，否则与它的悬浮条同屏两条',
-    );
-    expect(
-      find.byType(MiniPlayer, skipOffstage: false),
-      findsOneWidget,
-      reason: '栈底那条只是被不透明路由盖住，返回时原样露出',
-    );
-
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  // —— H2 绑定/解绑矩阵（批次 0：形变维度收口 + 收敛解绑 + 折半角速度）——
-
-  group('H2 旋转驱动绑定/解绑矩阵', () {
-    testWidgets('展开态（_morph=0）播放：不挂旋转驱动', (tester) async {
-      // 展开态圆盘角度被 morph 乘成 0，本不该产帧；批次 0 前 _spin 作为唯一
-      // 通知源仍每 16ms 提交一帧。收口条件加了 `_morph.value > 0`，展开态必须不订阅。
-      _setViewport(tester, _kPhonePortrait);
-      collapsed.value = false; // 展开态
-      await tester.pumpWidget(host());
-      await tester.pump();
-
-      expect(
-        PlayerFrameDriver.instance.hasListeners,
-        isFalse,
-        reason: '展开态圆盘不转，不得挂共享 60fps 节拍（否则画面静止仍每 16ms 产帧）',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('圆盘态（_morph=1）播放：挂旋转驱动', (tester) async {
-      _setViewport(tester, _kPhonePortrait);
-      collapsed.value = true; // 圆盘态（setUp 默认也是 true，显式写明语义）
-      await tester.pumpWidget(host());
-      await tester.pump();
-
-      expect(
-        PlayerFrameDriver.instance.hasListeners,
-        isTrue,
-        reason: '圆盘真在转才挂共享节拍（§10.3）',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('从圆盘切到展开、弹簧收敛后自动解绑（末帧无 build 的收口）', (
-      tester,
-    ) async {
-      // 展开动画收敛不保证伴随末帧 build，[_onMorphStatusChanged]（completed/dismissed）
-      // 是唯一解绑时机——漏掉即共享节拍绑定残留（§10.4.3，批次 0 修复点）。
-      _setViewport(tester, _kPhonePortrait);
-      collapsed.value = true;
-      await tester.pumpWidget(host());
-      await tester.pump();
-      expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-      // 切到展开：弹簧把 _morph 收敛到 0。播放中共享 Timer 会让 pumpAndSettle 不
-      // 收敛，故逐帧 pump 并以其退出循环（收敛即解绑）。
-      collapsed.value = false;
-      var guard = 0;
-      while (PlayerFrameDriver.instance.hasListeners && guard < 200) {
-        await tester.pump(const Duration(milliseconds: 16));
-        guard++;
-      }
-
-      expect(
-        PlayerFrameDriver.instance.hasListeners,
-        isFalse,
-        reason: '形变收敛到 0 后必须以同一组输入重算收口并解绑驱动',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    });
-
-    testWidgets('折半角速度不变：奇数 tick 丢弃、偶数 tick 用 2×stepRatio 步进', (
-      tester,
-    ) async {
-      // 圆盘 12s/圈。60fps 下单帧角度差远小于视觉分辨力，故奇数 tick 整帧丢弃、
-      // 偶数 tick 用 2×stepRatio 同时步进 _spin.value 与 _discAngle：帧提交减半、
-      // 角速度守恒（每产出帧 = 60fps 两帧的量）。用 [coverAngleOf]（读渲染矩阵）
-      // 观测 _discAngle，避免依赖真实挂钟。
-      const int spinMs = 12 * 1000; // = _spin 的 duration（见被测源码）
-      final double degPerProducedFrame =
-          (2 * PlayerFrameDriver.step.inMilliseconds / spinMs) * 360;
-
-      _setViewport(tester, _kPhonePortrait);
-      collapsed.value = true; // 圆盘态
-      player.simulate(playing: true);
-      await tester.pumpWidget(host());
-      // pumpWidget 与无参 pump 都不推进 fake 时钟：此刻共享节拍计时器刚随绑定建立
-      // （首拍在 t=16ms），_spinTickCount 仍为 0（首拍必为偶数→步进）。
-      await tester.pump();
-      expect(PlayerFrameDriver.instance.hasListeners, isTrue);
-
-      final a0 = coverAngleOf(tester); // 起始 0°
-      await tester.pump(const Duration(milliseconds: 16)); // tick#1 偶→步进
-      final a1 = coverAngleOf(tester);
-      await tester.pump(const Duration(milliseconds: 16)); // tick#2 奇→丢弃
-      final a2 = coverAngleOf(tester);
-      await tester.pump(const Duration(milliseconds: 16)); // tick#3 偶→步进
-      final a3 = coverAngleOf(tester);
-
-      final forward = (double v) => ((v % 360) + 360) % 360;
-      expect(
-        forward(a1 - a0),
-        closeTo(degPerProducedFrame, 0.2),
-        reason: '单个产出帧步进 2×stepRatio（60fps 两帧的量），角速度守恒',
-      );
-      expect(
-        forward(a2 - a1),
-        closeTo(0.0, 0.05),
-        reason: '奇数 tick 整帧丢弃：不产生任何角度推进',
-      );
-      expect(
-        forward(a3 - a2),
-        closeTo(degPerProducedFrame, 0.2),
-        reason: '下一个偶数 tick 再步进同样的一份，帧提交减半而速率不变',
-      );
-
-      await tester.pumpWidget(const SizedBox());
-    });
   });
 
   // —— reduced-motion 代表性用例（计划 §1.3 矩阵）——
@@ -2252,35 +1627,6 @@ void main() {
         isNull,
         reason: '上拉收尾不得被 sweep 出来的 tap 二次触发 push',
       );
-      await tester.pumpWidget(const SizedBox());
-    });
-  });
-
-  group('收缩态登记（交棒端点冻结取值）', () {
-    // 回归：收缩动画只重建卡片内层 AnimatedBuilder，卡片本体不 rebuild ——
-    // 若收缩态走 build/postFrame 登记，值会停在收缩前的 0，交棒冻结取到 0、
-    // 浮层首帧按展开胶囊盖住圆盘（真机报障「返回一瞬间变展开态」）。
-    testWidgets('收缩/展开全程登记簿跟随 _morph（终值 1 → 0 → 1）', (tester) async {
-      _setViewport(tester, _kPhonePortrait);
-      final registry = BottomBarMorphRegistry.instance;
-      // 初始即收起：initState 直接落端点 1，靠卡片 build 的同步登记兜住。
-      collapsed.value = true;
-      await tester.pumpWidget(host());
-      await tester.pump();
-      expect(registry.capsuleCollapseT, 1.0);
-
-      // 展开动画：listener 每 tick + 落定都要同步登记。
-      collapsed.value = false;
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(registry.capsuleCollapseT, 0.0);
-
-      // 再收起：这是真机报障路径（收起后卡片不再 rebuild）。
-      collapsed.value = true;
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(registry.capsuleCollapseT, 1.0);
-      expect(registry.capsuleDockSide, SecondaryPlayerDockSide.center);
       await tester.pumpWidget(const SizedBox());
     });
   });

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -264,7 +265,7 @@ class _MusicPreferencePageState extends State<MusicPreferencePage> {
       body: !loggedIn
           ? _buildLoginPrompt(cs)
           : _loading
-              ? const Center(child: CircularProgressIndicator())
+              ? const Center(child: M3ELoadingIndicator())
               : _loadFailed
                   ? _buildErrorView(cs)
                   : _buildForm(),
@@ -337,34 +338,35 @@ class _MusicPreferencePageState extends State<MusicPreferencePage> {
       ),
       children: [
         _buildSectionLabel('推荐模式'),
-        SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 0, label: Text('默认')),
-            ButtonSegment(value: 1, label: Text('熟悉')),
-            ButtonSegment(value: 2, label: Text('尝鲜')),
+        M3EToggleButtonGroup(
+          actions: const [
+            M3EToggleButtonGroupAction(label: Text('默认')),
+            M3EToggleButtonGroupAction(label: Text('熟悉')),
+            M3EToggleButtonGroupAction(label: Text('尝鲜')),
           ],
-          selected: {_mode.isEmpty ? 0 : (int.tryParse(_mode) ?? 0)},
-          onSelectionChanged: (selection) =>
-              setState(() => _mode = selection.first.toString()),
+          selectedIndex: int.tryParse(_mode) ?? 0,
+          onSelectedIndexChanged: (index) {
+            if (index == null) return;
+            setState(() => _mode = index.toString());
+          },
         ),
         const Gap(AppSpacing.sm),
         _buildCaption('熟悉偏向常听的内容，尝鲜会引入更多新内容'),
         const Gap(AppSpacing.lg),
         _buildSectionLabel('性别'),
-        SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 1, label: Text('女'), icon: Icon(Icons.female)),
-            ButtonSegment(value: 2, label: Text('男'), icon: Icon(Icons.male)),
+        M3EToggleButtonGroup(
+          // 账号未设置性别时为空选择；再点一次已选项即清除（回传 null）。
+          actions: const [
+            M3EToggleButtonGroupAction(label: Text('女'), icon: Icon(Icons.female)),
+            M3EToggleButtonGroupAction(label: Text('男'), icon: Icon(Icons.male)),
           ],
-          // 未设置性别时账号回传空串，selected 只能是空集；SegmentedButton 默认
-          // 断言 selected 非空（debug 包整页被全局 _FallbackErrorWidget 顶成
-          // 「此处内容加载出错」，2026-10-12 真机堆栈），故显式允许空选择，
-          // 并靠 onSelectionChanged 的 isEmpty 分支实现「再点一次=清除」。
-          emptySelectionAllowed: true,
-          selected: _gender.isEmpty ? {} : {int.tryParse(_gender) ?? 0},
-          onSelectionChanged: (selection) => setState(() {
-            _gender = selection.isEmpty ? '' : selection.first.toString();
-          }),
+          selectedIndex: switch (_gender) {
+            '1' => 0,
+            '2' => 1,
+            _ => null,
+          },
+          onSelectedIndexChanged: (index) =>
+              setState(() => _gender = index == null ? '' : '${index + 1}'),
         ),
         const Gap(AppSpacing.lg),
         _buildSectionLabel('年龄段'),
@@ -483,20 +485,22 @@ class _MusicPreferencePageState extends State<MusicPreferencePage> {
           ),
           const Gap(AppSpacing.md),
           Expanded(
-            child: SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, label: Text('屏蔽')),
-                ButtonSegment(value: 50, label: Text('默认')),
-                ButtonSegment(value: 100, label: Text('加大')),
+            child: M3EToggleButtonGroup(
+              actions: const [
+                M3EToggleButtonGroupAction(label: Text('屏蔽')),
+                M3EToggleButtonGroupAction(label: Text('默认')),
+                M3EToggleButtonGroupAction(label: Text('加大')),
               ],
-              selected: {_songLang[id] ?? 50},
-              showSelectedIcon: false,
-              style: const ButtonStyle(
-                visualDensity: VisualDensity.compact,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onSelectionChanged: (selection) =>
-                  setState(() => _songLang[id] = selection.first),
+              selectedIndex: switch (_songLang[id] ?? 50) {
+                0 => 0,
+                50 => 1,
+                100 => 2,
+                _ => null,
+              },
+              onSelectedIndexChanged: (index) {
+                if (index == null) return;
+                setState(() => _songLang[id] = const [0, 50, 100][index]);
+              },
             ),
           ),
         ],

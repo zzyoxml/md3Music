@@ -795,6 +795,9 @@ class _VerticalVideoPageState extends State<_VerticalVideoPage> {
                               )
                             : SliderTheme(
                                 data: SliderTheme.of(context).copyWith(
+                                  // 此處軌道與滑塊是自訂的，維持舊版幾何。
+                                  // ignore: deprecated_member_use
+                                  year2023: true,
                                   trackHeight: 2,
                                   thumbShape: const RoundSliderThumbShape(
                                     enabledThumbRadius: 6,

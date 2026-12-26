@@ -426,15 +426,6 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
         themeIndex < ThemeMode.values.length) {
       initialThemeMode = ThemeMode.values[themeIndex];
     }
-    // TV 构建强制关悬浮形态、首帧即常驻条（悬浮条本体无 DpadFocusable 停点，
-    // 见 app.dart _loadSecondaryPlayerEnabled 同一门控）；只门控播种值，
-    // 不回写 prefs——切回手机版不丢用户设置。
-    kSecondaryPlayerEnabled.value = kTvBuild
-        ? false
-        : prefs.getBool(
-                SettingsRepository.secondaryPlayerEnabledPreferenceKey,
-              ) ??
-              false;
     kSecondaryPlayerProgressEnabled.value =
         prefs.getBool(
           SettingsRepository.secondaryPlayerProgressPreferenceKey,
@@ -446,19 +437,13 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
                 ) ??
                 1.0)
             .clamp(0.2, 1.0);
-    kSecondaryPlayerOnPrimaryPages.value =
-        prefs.getBool(
-          SettingsRepository.secondaryPlayerOnPrimaryPreferenceKey,
-        ) ??
-        true;
     kHideNavBarOnSecondaryPages.value =
         prefs.getBool(SettingsRepository.hideNavBarOnSecondaryPreferenceKey) ??
         true;
-    // 主界面滚动时底栏跟手收起：默认关。首帧前播种，避免开关打开的用户
+    // 主界面滚动时底栏跟手收起。首帧前播种，避免开关打开的用户
     // 冷启动后先按「关」渲染、再异步载入后跳一下。
     final bool navBarScrollCollapse =
-        prefs.getBool(SettingsRepository.navBarScrollCollapsePreferenceKey) ??
-        false;
+        SettingsRepository.navBarScrollCollapseOf(prefs);
     kNavBarScrollCollapseEnabled.value = navBarScrollCollapse;
     // 滚动时播放条下沉为胶囊：默认开。与上一项**互斥** —— 两项都为真只可能来自
     // 旧版本遗留的「滚动时收起导航栏」，尊重用户显式选择：保留旧开关、本项置假。
@@ -479,7 +464,6 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
     // .getWindowsTwoPaneEnabled 的回退值保持一致。
     // TV 构建强制 true（不回写 prefs）：TV 焦点体系以双栏 master-detail 为
     // 前提，单栏下焦点无法进入列表；切回手机版不丢用户设置。
-    // 同 kSecondaryPlayerEnabled 的 TV 门控播种模式（见上方注释）。
     kWindowsTwoPaneEnabled.value = kTvBuild
         ? true
         : prefs.getBool(

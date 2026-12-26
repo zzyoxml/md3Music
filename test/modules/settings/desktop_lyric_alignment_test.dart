@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart' show M3EToggleButtonGroup;
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
@@ -28,14 +29,16 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final segments = find.byType(SegmentedButton<bool>);
+      final segments = find.byType(M3EToggleButtonGroup);
       await tester.ensureVisible(segments);
       final center = tester.getCenter(segments).dy;
       for (final label in ['单行', '双行']) {
         expect(
           tester
               .getCenter(
-                find.descendant(of: segments, matching: find.text(label)),
+                find
+                    .descendant(of: segments, matching: find.text(label))
+                    .hitTestable(),
               )
               .dy,
           closeTo(center, .5),

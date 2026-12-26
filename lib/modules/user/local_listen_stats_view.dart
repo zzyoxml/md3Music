@@ -159,22 +159,30 @@ class _LocalListenStatsViewState extends State<LocalListenStatsView> {
 
   /// 时间范围切换（本周/本月/今年/全部）。
   ///
-  /// tv 核对（2026-10-24）：[SegmentedButton] 的段是 TextButton（InkWell
+  /// tv 核对（2026-10-24）：[M3EToggleButtonGroup] 的段是按钮（InkWell
   /// 焦点停点 + ActivateIntent 动作，WidgetsApp 默认 Shortcuts 含
   /// select→ActivateIntent），dpad 光束遍历天然可达、OK 可激活，
   /// 无需再包 DpadFocusable（同 sounds_page 等既有用法）。
   /// 切范围期间整视图换成 loading、焦点节点随之销毁：dpad 会在
   /// 焦点空缺时按记忆矩形自愈落焦（dpad _restoreFocus），无需额外接线。
   Widget _buildRangeSwitch(LocalListenStatsRange current) {
-    return SegmentedButton<LocalListenStatsRange>(
-      segments: const [
-        ButtonSegment(value: LocalListenStatsRange.week, label: Text('本周')),
-        ButtonSegment(value: LocalListenStatsRange.month, label: Text('本月')),
-        ButtonSegment(value: LocalListenStatsRange.year, label: Text('今年')),
-        ButtonSegment(value: LocalListenStatsRange.all, label: Text('全部')),
+    const ranges = [
+      LocalListenStatsRange.week,
+      LocalListenStatsRange.month,
+      LocalListenStatsRange.year,
+      LocalListenStatsRange.all,
+    ];
+    return M3EToggleButtonGroup(
+      actions: const [
+        M3EToggleButtonGroupAction(label: Text('本周')),
+        M3EToggleButtonGroupAction(label: Text('本月')),
+        M3EToggleButtonGroupAction(label: Text('今年')),
+        M3EToggleButtonGroupAction(label: Text('全部')),
       ],
-      selected: {current},
-      onSelectionChanged: (selection) => _selectRange(selection.first),
+      selectedIndex: ranges.indexOf(current),
+      onSelectedIndexChanged: (index) {
+        if (index != null) _selectRange(ranges[index]);
+      },
     );
   }
 

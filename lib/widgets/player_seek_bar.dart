@@ -20,7 +20,7 @@ import '../core/theme/app_dimens.dart';
 ///
 /// 用全局 [ValueNotifier] 而非 Provider：MD3 播放页（full_player.dart）把进度条
 /// 挂在 `Listenable.merge` 上，读 `.value` 即可在开关切换的同一帧重建，不需要在
-/// 播放页 State 里再存一份镜像状态（与 [kSecondaryPlayerEnabled] 同模式）。
+/// 播放页 State 里再存一份镜像状态（与 [kSecondaryPlayerProgressEnabled] 同模式）。
 /// 由设置页开关运行时写入，启动时由 `app.dart` 从持久化载入。
 final ValueNotifier<bool> kSeekBarWaveEnabled = ValueNotifier<bool>(true);
 

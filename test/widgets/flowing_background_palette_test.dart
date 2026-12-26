@@ -192,6 +192,51 @@ void main() {
     });
   });
 
+  group('浅色模式档（buildLightFlowingPalette）', () {
+    final sources = <FlowingPalette>[
+      FlowingPalette.fallback,
+      buildFlowingPalette(const [Color(0xFFE0B060)]),
+      buildFlowingPalette(const [Color(0xFF1010E0), Color(0xFFCC3366)]),
+    ];
+
+    test('全部颜色足够浅，且 4 个 pigment 仍互不相同、pigments[2] 仍最暗', () {
+      for (final source in sources) {
+        final light = buildLightFlowingPalette(source);
+        for (final c in [
+          ...light.pigments,
+          ...light.motionColors,
+          light.baseColor,
+        ]) {
+          expect(lightness(c), greaterThan(0.79));
+        }
+        expect(light.pigments.toSet().length, 4);
+        expect(lightness(light.pigments[2]),
+            lessThanOrEqualTo(lightness(light.pigments[0])));
+        expect(lightness(light.baseColor),
+            greaterThan(lightness(light.pigments[0])));
+      }
+    });
+
+    test('叠上经典流光薄罩后，深色正文对比度 ≥ 7:1', () {
+      const surface = Color(0xFFFEF7FF);
+      const onSurface = Color(0xFF1D1B20);
+      for (final source in sources) {
+        for (final c in buildLightFlowingPalette(source).motionColors) {
+          final bg = Color.alphaBlend(surface.withValues(alpha: 0.30), c);
+          final contrast = (bg.computeLuminance() + 0.05) /
+              (onSurface.computeLuminance() + 0.05);
+          expect(contrast, greaterThanOrEqualTo(7.0), reason: '$c');
+        }
+      }
+    });
+
+    test('不改写共享输入', () {
+      final before = List<Color>.of(FlowingPalette.fallback.pigments);
+      buildLightFlowingPalette(FlowingPalette.fallback);
+      expect(FlowingPalette.fallback.pigments, equals(before));
+    });
+  });
+
   /// 深色模式档（`Theme.brightness == Brightness.dark` 时使用）。
   ///
   /// AM 播放页恒为深色背景，深色档只压低流光的亮度/饱和度来减少夜间眩光；

@@ -55,21 +55,21 @@ class BottomChromeDimens {
 
   /// 悬浮播放器胶囊（及其宿主）距屏幕左右缘的内缩（dp）。
   ///
-  /// 三处必须同源：宿主 `Padding(16, 0, 16, 12)`、形态交棒端点的
+  /// 三处必须同源：宿主 `Padding(16, 0, 16, 12)`、可见本体的
   /// `resolveCapsuleBodyRect`、以及宽屏同排布局的整组留白
   /// （`glass_wide_row.dart` 的 [kGlassRowSideInset]）。取值与迁移前逐值一致。
   static const double capsuleSideInset = 16.0;
 
   /// 底部导航栏在「仅图标」（`labelBehavior == alwaysHide`）时的高度（dp）。
   ///
-  /// Material 默认 `NavigationBar` 高 80，本仓压到 44 让底栏在仅图标时更紧凑；
+  /// Material 默认 `NavigationBar` 高 80，本仓压到 48（M3 最小触控目标）让底栏在仅图标时更紧凑；
   /// 该值同时进入底栏槽位高（`barHeight + MediaQuery.padding.bottom`），
   /// 因此它决定 body 的可用高度，不只是导航栏自身的外观。
-  static const double navBarIconOnlyHeight = 44.0;
+  static const double navBarIconOnlyHeight = 48.0;
 
   /// 底部导航栏在「显示文字」（alwaysShow / onlyShowSelected）时的高度（dp）。
   ///
-  /// 同样是从默认 80 压下来的紧凑档：比 [navBarIconOnlyHeight] 高 20，
+  /// 同样是从默认 80 压下来的紧凑档：比 [navBarIconOnlyHeight] 高 16，
   /// 刚好容纳 icon + label。与 [navBarIconOnlyHeight] 一样参与底栏槽位高计算。
   static const double navBarWithLabelHeight = 64.0;
 

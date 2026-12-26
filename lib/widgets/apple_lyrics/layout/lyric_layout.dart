@@ -666,6 +666,11 @@ class LyricLayout {
   /// - 浅色背景（非 AM 风格 + 亮色主题）→ 黑色 0xFF000000
   static int textColorValue = 0xFFFFFFFF;
 
+  /// 歌词背景的深色程度（1 = 深底，0 = 浅色流光背景），由 [AppleLyricsView] 设置。
+  ///
+  /// 「过曝成白」类效果只在深底上可读，浅底上按此退回已播色。
+  static double backgroundDarkness = 1;
+
   /// 文字颜色的 RGB 分量（0-255），供 Color.fromRGBO 使用
   static int get textRed => (textColorValue >> 16) & 0xFF;
   static int get textGreen => (textColorValue >> 8) & 0xFF;

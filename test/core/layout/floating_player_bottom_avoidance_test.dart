@@ -22,14 +22,12 @@ void main() {
   Future<String> pumpAvoidance(
     WidgetTester tester, {
     required bool glass,
-    required bool playerEnabled,
     required bool hasBottomChrome,
     required double collapse,
     required bool includeCapsule,
   }) async {
     await usePortrait(tester);
     kLiquidGlassEnabled.value = glass;
-    kSecondaryPlayerEnabled.value = playerEnabled;
     glassDockSlotHeight = dock;
     await tester.pumpWidget(MaterialApp(
       home: BottomChromeScope(
@@ -50,24 +48,13 @@ void main() {
 
   tearDown(() {
     kLiquidGlassEnabled.value = false;
-    kSecondaryPlayerEnabled.value = false;
     glassDockSlotHeight = 0.0;
   });
 
-  testWidgets('玻璃关 / 悬浮条关：恒零', (tester) async {
+  testWidgets('玻璃关：恒零', (tester) async {
     expect(
       await pumpAvoidance(tester,
           glass: false,
-          playerEnabled: true,
-          hasBottomChrome: true,
-          collapse: 0.0,
-          includeCapsule: false),
-      '0.0',
-    );
-    expect(
-      await pumpAvoidance(tester,
-          glass: true,
-          playerEnabled: false,
           hasBottomChrome: true,
           collapse: 0.0,
           includeCapsule: false),
@@ -75,13 +62,12 @@ void main() {
     );
   });
 
-  testWidgets('玻璃开 + 悬浮条开：快照 collapse 参与抬升', (tester) async {
+  testWidgets('玻璃开：快照 collapse 参与抬升', (tester) async {
     // 注意：helper 用 collapseStateOf（动画源），无 collapseProgress 时
     // 按 hasBottomChrome 兜底为 0 → 全抬。
     expect(
       await pumpAvoidance(tester,
           glass: true,
-          playerEnabled: true,
           hasBottomChrome: true,
           collapse: 0.5,
           includeCapsule: false),
@@ -93,7 +79,6 @@ void main() {
     expect(
       await pumpAvoidance(tester,
           glass: true,
-          playerEnabled: true,
           hasBottomChrome: true,
           collapse: 0.0,
           includeCapsule: true),
@@ -105,7 +90,6 @@ void main() {
     expect(
       await pumpAvoidance(tester,
           glass: true,
-          playerEnabled: true,
           hasBottomChrome: false,
           collapse: 1.0,
           includeCapsule: true),
@@ -121,7 +105,6 @@ void main() {
     tester.view.physicalSize = const Size(1280 * 3, 800 * 3);
     addTearDown(tester.view.reset);
     kLiquidGlassEnabled.value = true;
-    kSecondaryPlayerEnabled.value = true;
     glassDockSlotHeight = dock;
     for (final include in [false, true]) {
       await tester.pumpWidget(MaterialApp(

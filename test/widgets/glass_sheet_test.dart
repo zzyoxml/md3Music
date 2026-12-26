@@ -5,7 +5,6 @@ import 'package:kupod_musicdisk/core/glass/glass_localizations.dart';
 import 'package:kupod_musicdisk/core/glass/glass_mode.dart';
 import 'package:kupod_musicdisk/core/glass/glass_style.dart';
 import 'package:kupod_musicdisk/core/layout/bottom_chrome_scope.dart';
-import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/main.dart' show appNavigatorKey;
 import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
@@ -152,7 +151,6 @@ Future<void> openSheet(WidgetTester tester) async {
 void main() {
   tearDown(() {
     kLiquidGlassEnabled.value = false;
-    kSecondaryPlayerEnabled.value = false;
   });
 
   testWidgets('玻璃关：回落原生 showModalBottomSheet', (tester) async {
@@ -330,7 +328,6 @@ void main() {
     await usePortrait(tester);
     kLiquidGlassEnabled.value = true;
     // 悬浮播放器总开关是胶囊在场的另一前提（避让函数的第一道门）。
-    kSecondaryPlayerEnabled.value = true;
     await tester.pumpWidget(_shellHost(player: _PlayerWithSong()));
     await openSheet(tester);
 

@@ -63,7 +63,9 @@ Widget _buildRawLyricsView(String raw) {
 /// `find.text(原文)` 的精确匹配随之失效。本 finder 保留原用例「完整内容都在、
 /// 没被省略号截断、副行归属正确」的意图，只容忍插入的换行符。
 Finder findLyricText(String expected) => find.byWidgetPredicate(
-  (Widget w) => w is Text && (w.data?.replaceAll('\n', '') ?? '') == expected,
+  (Widget w) => w is Text &&
+      (w.data ?? w.textSpan?.toPlainText() ?? '').replaceAll('\n', '') ==
+          expected,
 );
 
 void main() {

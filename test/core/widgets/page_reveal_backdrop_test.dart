@@ -9,8 +9,6 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:kupod_musicdisk/core/layout/responsive_layout.dart'
-    show kSecondaryPlayerEnabled;
 import 'package:kupod_musicdisk/core/widgets/page_reveal_backdrop.dart'
     show PageRevealBackdrop, kPageRevealScaleEnd, trustedScreenRadii;
 
@@ -78,9 +76,7 @@ void main() {
   });
 
   testWidgets('缩放线性跟随展开进度，外层按屏幕 r 角裁剪', (tester) async {
-    // 普通 miniplayer 形态：仅上两角按屏幕 r 角裁，下两角恒方角。
-    addTearDown(() => kSecondaryPlayerEnabled.value = false);
-    kSecondaryPlayerEnabled.value = false;
+    // 內容底邊在螢幕內部時：仅上两角按屏幕 r 角裁，下两角恒方角。
     const reported = BorderRadius.only(
       topLeft: Radius.circular(28),
       topRight: Radius.circular(28),
@@ -92,6 +88,7 @@ void main() {
       _host(
         PageRevealBackdrop(
           expansion: expansion,
+          clipBottom: false,
           child: _CountingChild(<int>[0]),
         ),
         cornerRadii: reported,
@@ -154,11 +151,8 @@ void main() {
     }
   });
 
-  testWidgets('悬浮 miniplayer 形态：下方两角也按设备 r 角裁', (tester) async {
-    // 悬浮形态（kSecondaryPlayerEnabled）：常驻条不存在、内容区底边落到屏幕
-    // 底缘，下方两角必须适配设备 r 角——普通形态「只裁上两角」的口径不适用。
-    addTearDown(() => kSecondaryPlayerEnabled.value = false);
-    kSecondaryPlayerEnabled.value = true;
+  testWidgets('默认下方两角也按设备 r 角裁', (tester) async {
+    // 内容区底边落到屏幕底缘，下方两角必须适配设备 r 角。
     const reported = BorderRadius.only(
       topLeft: Radius.circular(28),
       topRight: Radius.circular(28),
@@ -208,19 +202,6 @@ void main() {
         reason: 'p=$p 下角视觉半径应适配设备 r 角',
       );
     }
-
-    // 开关切回普通形态：下方两角立即回到方角（开关订阅生效）。
-    kSecondaryPlayerEnabled.value = false;
-    await tester.pump();
-    final clip = tester.widget<ClipRRect>(
-      find.descendant(
-        of: find.byType(PageRevealBackdrop),
-        matching: find.byType(ClipRRect),
-      ),
-    );
-    final radius = clip.borderRadius as BorderRadius;
-    expect(radius.bottomLeft, Radius.zero, reason: '切回普通形态下角应方角');
-    expect(radius.bottomRight, Radius.zero, reason: '切回普通形态下角应方角');
   });
 
   testWidgets('活页子树一次构建（性能口径）', (tester) async {

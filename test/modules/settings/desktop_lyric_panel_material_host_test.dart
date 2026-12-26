@@ -144,7 +144,7 @@ void main() {
     // `doubleLine` 默认 false（单行）；点「双行」才是有效变更。
     final before = DesktopLyricService.instance.doubleLine;
     expect(before, isFalse, reason: '默认应为单行，否则本用例的变更方向无效');
-    await tester.tap(find.text('双行'));
+    await tester.tap(find.text('双行').hitTestable());
     await tester.pumpAndSettle();
     expect(DesktopLyricService.instance.doubleLine, isTrue);
   });

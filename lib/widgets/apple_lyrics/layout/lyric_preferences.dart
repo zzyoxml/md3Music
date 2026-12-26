@@ -61,7 +61,7 @@ enum LyricFillStyle { lineUniform, wordGradient, backgroundBloom }
 /// 与 [LyricFillMode] 一样，持久化时存 `name`，未知值回退默认。
 enum GlowThresholdMode { adaptive, fixed }
 
-/// AM 歌词整体水平位置（三选一，默认置左）。
+/// 歌词整体水平位置（三选一；AM 默认置左，MD3 默认居中，分别保存）。
 ///
 /// 与「男女对唱歌词优化」互斥：对唱开启时逐行性别/歌手对齐接管，本设置
 /// 不生效（设置页同时禁用下拉，但保留用户已选的值）；关闭对唱后所有歌词行
@@ -519,6 +519,9 @@ class LyricPreferences extends ChangeNotifier {
   ///   预测失效（快歌/seek/暂停）时回落为固定窗口压缩（滞后恒 3×步长）。
   static const bool defaultStaggerFromCurrentLine = true;
 
+  /// 「歌词异步移动」默认开启（= 引入开关前 AM 的行为）。
+  static const bool defaultLineStagger = true;
+
   /// 已播 / 未播歌词透明度：alpha 物理上限为 1.0，各平台同值，
   /// 不套用「默认值居中」约定（见 docs/lyric-animation-params.md 物理边界优先）。
   static double get minPlayedOpacityForCurrentPlatform => minPlayedOpacity;
@@ -745,6 +748,9 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyLyricPosition = 'lyric_position';
   static const String _keyLineBalance = 'lyric_line_balance';
 
+  /// 旧版 MD3 播放页独立的换行开关；已并入 [_keyLineBalance]，仅供迁移读取。
+  static const String _legacyKeyMd3LineBalance = 'md3_lyric_line_balance';
+
   /// 中英文自动间距开关（P2-3）：CJK 与拉丁/数字之间插入全角空格。
   static const String _keyAutoSpace = 'lyric_auto_space';
 
@@ -769,6 +775,7 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyCascadeDecayX = 'lyric_cascade_decay_x';
   static const String _keyPreStartBiasMs = 'lyric_prestart_bias_ms';
   static const String _keyLiftHeightPx = 'lyric_lift_height_px';
+  static const String _keyLineStagger = 'lyric_line_stagger';
   static const String _keyStaggerFromCurrentLine =
       'lyric_stagger_from_current';
   static const String _keyFillMode = 'lyric_fill_mode';
@@ -858,6 +865,7 @@ class LyricPreferences extends ChangeNotifier {
   double _liftHeightPx = defaultLiftHeightPxForCurrentPlatform;
   // 级联错峰起点：true = 从当前行开始（默认），false = 从视口顶部开始（历史行为）
   bool _staggerFromCurrentLine = defaultStaggerFromCurrentLine;
+  bool _lineStagger = defaultLineStagger;
   // 字内渐变模型：默认 sweep（myune 扫光移植），classic 为本仓原有观感
   LyricFillMode _fillMode = LyricFillMode.sweep;
   /// 「渐变赋色」过曝轨迹使用的取色混白比例（0~1）。
@@ -1002,7 +1010,7 @@ class LyricPreferences extends ChangeNotifier {
   /// 仅在 [useDuetLayout] 关闭时生效；对唱开启时逐行对齐优先。
   LyricPosition get lyricPosition => _lyricPosition;
 
-  /// 平衡行换行是否开启（默认关闭）。
+  /// 平衡行换行是否开启（默认关闭；AM 与 MD3 播放页共用）。
   ///
   /// 开启后长歌词行的断点由 `LyricWrapPlanner` 用 DP 求「各行宽度最均匀」的方案；
   /// 关闭则退回旧的「累加宽度超可用宽即换行」贪心（行为与改造前逐字一致）。
@@ -1030,7 +1038,9 @@ class LyricPreferences extends ChangeNotifier {
   /// 歌词省电模式是否开启（默认关闭）。
   bool get ecoMode => _ecoMode;
 
-  /// 歌词动态字体颜色是否开启（默认关闭，仅 AM 播放器生效）。
+  /// 歌词动态字体颜色是否开启（默认关闭）。
+  ///
+  /// M3E 播放页开启后，页内所有主题色也一并取自封面（见 PlayerCoverTheme）。
   bool get useDynamicLyricColor => _useDynamicLyricColor;
 
   /// 动态颜色混色比例（范围 [minDynamicColorMixRatio]~[maxDynamicColorMixRatio]）。
@@ -1096,6 +1106,9 @@ class LyricPreferences extends ChangeNotifier {
   /// 当前行中"已唱过"的字（word 索引小于当前演唱字）稳定停留在这个上浮量上，
   /// 未唱字保持 0；渲染侧使用的 Y 偏移为其负值。
   double get liftHeightPx => _liftHeightPx;
+
+  /// 切行时各行是否先后错开移动（AM 与 MD3 共用）；false = 整体同步移动。
+  bool get lineStagger => _lineStagger;
 
   /// 级联错峰是否从当前行开始（默认 true）。
   bool get staggerFromCurrentLine => _staggerFromCurrentLine;
@@ -1212,6 +1225,20 @@ class LyricPreferences extends ChangeNotifier {
   double get lineHeightMultiplier =>
       (_fontSize / defaultFontSize) * _lineSpacing;
 
+  /// 读取换行开关，并迁移旧 MD3 播放页的独立开关（两套已合并）。
+  ///
+  /// AM 从未设置过时沿用旧 MD3 开关的选择；迁移后删除旧 key，只发生一次。
+  @visibleForTesting
+  static Future<bool> readLineBalance(SharedPreferences prefs) async {
+    final bool? legacy = prefs.getBool(_legacyKeyMd3LineBalance);
+    final bool value = prefs.getBool(_keyLineBalance) ?? legacy ?? false;
+    if (legacy != null) {
+      await prefs.setBool(_keyLineBalance, value);
+      await prefs.remove(_legacyKeyMd3LineBalance);
+    }
+    return value;
+  }
+
   /// 从 SharedPreferences 加载。App 启动时调用一次。
   Future<void> load() async {
     if (_loaded) return;
@@ -1266,7 +1293,7 @@ class LyricPreferences extends ChangeNotifier {
     _useDuetLayout = prefs.getBool(_keyUseDuetLayout) ?? false;
     _lyricPosition =
         lyricPositionFromName(prefs.getString(_keyLyricPosition));
-    _lineBalance = prefs.getBool(_keyLineBalance) ?? false;
+    _lineBalance = await readLineBalance(prefs);
     _autoSpace = prefs.getBool(_keyAutoSpace) ?? defaultAutoSpace;
     _showTranslation = prefs.getBool(_keyShowTranslation) ?? true;
     _showRuby = prefs.getBool(_keyShowRuby) ?? defaultShowRuby;
@@ -1330,6 +1357,7 @@ class LyricPreferences extends ChangeNotifier {
                 defaultLiftHeightPxForCurrentPlatform)
             .clamp(minLiftHeightPxForCurrentPlatform,
                 maxLiftHeightPxForCurrentPlatform);
+    _lineStagger = prefs.getBool(_keyLineStagger) ?? defaultLineStagger;
     _staggerFromCurrentLine =
         prefs.getBool(_keyStaggerFromCurrentLine) ??
             defaultStaggerFromCurrentLine;
@@ -1830,6 +1858,15 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyAuxUnplayedOpacity, _auxUnplayedOpacity);
+  }
+
+  /// 设置「歌词异步移动」并持久化。
+  Future<void> setLineStagger(bool enabled) async {
+    if (_lineStagger == enabled) return;
+    _lineStagger = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLineStagger, enabled);
   }
 
   /// 设置级联错峰起点（从当前行开始）并持久化。
@@ -2344,6 +2381,7 @@ class LyricPreferences extends ChangeNotifier {
     _preStartBiasMs = defaultPreStartBiasMs;
     _liftHeightPx = defaultLiftHeightPxForCurrentPlatform;
     _staggerFromCurrentLine = defaultStaggerFromCurrentLine;
+    _lineStagger = defaultLineStagger;
     _fillMode = LyricFillMode.sweep;
     _fillStyle = LyricFillStyle.lineUniform;
     _gradientFillRatio = defaultGradientFillRatio;
@@ -2397,6 +2435,7 @@ class LyricPreferences extends ChangeNotifier {
     await prefs.remove(_keyPreStartBiasMs);
     await prefs.remove(_keyLiftHeightPx);
     await prefs.remove(_keyStaggerFromCurrentLine);
+    await prefs.remove(_keyLineStagger);
     await prefs.remove(_keyFillMode);
     await prefs.remove(_keyFillStyle);
     await prefs.remove(_keyGradientFillRatio);

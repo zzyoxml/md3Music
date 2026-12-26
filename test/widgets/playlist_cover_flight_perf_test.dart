@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/layout/adaptive_navigator.dart';
-import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
 import 'package:kupod_musicdisk/core/theme/app_dimens.dart';
 import 'package:kupod_musicdisk/widgets/playlist_cover_hero.dart';
 
@@ -135,30 +134,4 @@ void main() {
     expect(stale.restRect, const Rect.fromLTWH(-9999, 0, 52, 52));
   });
 
-  testWidgets('开关关闭时不登记来源', (tester) async {
-    final bus = PlaylistCoverFlightBus.instance;
-    kPlaylistCoverTransitionEnabled.value = false;
-    addTearDown(() => kPlaylistCoverTransitionEnabled.value = true);
-
-    await tester.pumpWidget(MaterialApp(
-      home: DetailPaneScope(
-        detailKey: GlobalKey<NavigatorState>(),
-        child: Scaffold(
-          body: SizedBox(
-            width: 52,
-            height: 52,
-            child: PlaylistCoverHero(
-              tag: playlistCoverHeroTag('off'),
-              radius: AppRadius.smAll,
-              child: const ColoredBox(color: Colors.red),
-            ),
-          ),
-        ),
-      ),
-    ));
-    await tester.pump();
-
-    expect(bus.debugSourceCount(playlistCoverHeroTag('off')), 0);
-    expect(coverFlightDebugMeasureCalls, 0);
-  });
 }

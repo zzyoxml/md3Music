@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show PathMetric;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
@@ -16,6 +15,9 @@ import '../../core/glass/glass_style.dart';
 import '../../core/layout/bottom_chrome_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
 import '../../core/layout/bottom_chrome_sink.dart';
+import '../../core/layout/covered_navigation.dart';
+import '../../core/layout/floating_chrome_drop.dart'
+    show FloatingNavScope, kPlayerDiscProgress;
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/glass_sink_row.dart';
 import '../../core/layout/glass_wide_row.dart';
@@ -24,7 +26,6 @@ import '../../core/layout/ime_collapse.dart';
 import '../../core/layout/page_title_alignment.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../core/layout/ui_density.dart';
-import '../../core/services/player_frame_driver.dart';
 import '../../core/utils/app_haptics.dart';
 import '../../core/widgets/page_reveal_backdrop.dart' show pageRevealRestingRect;
 import '../../data/repositories/settings_repository.dart';
@@ -34,8 +35,9 @@ import '../../providers/tab_config_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
-import 'bottom_bar_morph_overlay.dart';
-import 'mini_player.dart';
+import 'player_cover_theme.dart';
+import 'player_bar_progress_painter.dart';
+import 'player_bar_widgets.dart';
 import 'player_cover_morph.dart';
 import 'player_morph_scene.dart';
 import 'player_panel_frame.dart';
@@ -53,8 +55,7 @@ import 'player_panel_frame.dart';
 /// 自行决定是否渲染悬浮播放器——
 /// - **一级页面**（路由栈底主布局内的 tab 页）与**二级页面**（push 出来的
 ///   路由）：渲染悬浮条，并给内容底部预留其高度。一级页面由 `_MainLayout`
-///   统一包裹，且悬浮条接管后底部常驻 [MiniPlayer] 隐藏（避免两套播放器并存）；
-///   一级页面可用设置项退回底部常驻条（见 [kSecondaryPlayerOnPrimaryPages]）；
+///   统一包裹；
 /// - **桌面布局**：底部已有全宽 [NowPlayingBar]，直接透传内容；
 /// - **沉浸态**（[SecondaryMiniPlayerHost.immersive]，封面流全屏浏览）：透传内容；
 /// - **嵌套**：若上层已有一个正在承载悬浮条的宿主，则本层透传内容（幂等，
@@ -88,11 +89,10 @@ class SecondaryMiniPlayerHost extends StatefulWidget {
   /// 仅二级页面参与收缩，一级页面不受本阈值影响（见 [_buildHost]）。
   final double collapseThreshold;
 
-  /// 是否处于沉浸态（封面流横屏全屏浏览）。为 true 时不渲染悬浮条，
-  /// 与底部常驻条在同一场景下隐藏的行为保持一致（见 `_MainLayout._buildBody`）。
+  /// 是否处于沉浸态（封面流横屏全屏浏览）。为 true 时不渲染悬浮条。
   final bool immersive;
 
-  /// 外壳已承载常驻播放条，嵌套路由无需重复添加。
+  /// 本宿主就是外壳（`_MainLayout`）那一层。
   final bool ownsBottomBar;
 
   @override
@@ -106,8 +106,56 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
   double _accum = 0.0;
   int _accumSign = 0;
 
+  // ── 底欄在一級頁裡時（[RootNavigationScope]）──
+  // 二級頁上的播放器：預設是圓形，點一下展開成膠囊，再往下看又收回圓形。
+  final ValueNotifier<bool> _discCollapsed = ValueNotifier<bool>(true);
+  ValueListenable<double>? _cover;
+
+  @override
+  void initState() {
+    super.initState();
+    // 這一層不一定掛著 ImeCollapse，但彈窗等處仍要讀輸入焦點信號。
+    TextInputFocusTracker.attach();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final cover = widget.ownsBottomBar
+        ? RootNavigationScope.of(context)?.cover
+        : null;
+    if (identical(cover, _cover)) return;
+    _cover?.removeListener(_onCover);
+    _cover = cover?..addListener(_onCover);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _cover != null) _onCover();
+    });
+  }
+
+  void _onCover() {
+    // 回到一級頁後重置，下次進二級頁仍從圓形開始。
+    if (_cover!.value <= 0) _discCollapsed.value = true;
+  }
+
+  bool _onCoveredScroll(ScrollNotification n) {
+    if (n is! ScrollUpdateNotification || n.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (_discCollapsed.value || (_cover?.value ?? 0) < 1) return false;
+    final d = n.scrollDelta ?? 0.0;
+    _accum = d > 0 ? _accum + d : 0.0;
+    if (_accum > widget.collapseThreshold) {
+      _accum = 0.0;
+      _discCollapsed.value = true;
+    }
+    return false;
+  }
+
   @override
   void dispose() {
+    TextInputFocusTracker.detach();
+    _cover?.removeListener(_onCover);
+    _discCollapsed.dispose();
     _collapsed.dispose();
     super.dispose();
   }
@@ -143,19 +191,13 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
 
   @override
   Widget build(BuildContext context) {
-    // tv: MiniPlayer 已移入顶栏第一层（tv_shell.dart），页面级的悬浮条 /
-    // 底部常驻条一律退场 —— 与桌面布局的透传同语义，且必须在形态开关之前
-    // 判定（开关开着时 _buildHost 会渲染悬浮胶囊，详情双栏底部就会浮出一条，
-    // 2026-10-16 真机实锤）。
+    // tv: MiniPlayer 已移入顶栏第一层（tv_shell.dart），页面级的悬浮条退场，
+    // 与桌面布局的透传同语义。
     if (kTvBuild) return widget.child;
-    // 播放器形态的两个开关（设置页可关）：关闭时直渲染内容、不预留底部空间。
-    // 用 ListenableBuilder 订阅全局开关，切换后各页宿主即时生效，不依赖上层重建。
+    // 用 ListenableBuilder 订阅外观开关，切换后各页宿主即时生效，不依赖上层重建。
     return ListenableBuilder(
       listenable: Listenable.merge([
-        kSecondaryPlayerEnabled,
-        kSecondaryPlayerOnPrimaryPages,
-        // 液态玻璃开关切换时也要重建宿主：胶囊表面在玻璃/不透明底之间换型，
-        // 若只订阅上面两个开关，玻璃开关单独翻转的那次不会刷新表面。
+        // 胶囊表面在玻璃/不透明底之间换型。
         kLiquidGlassEnabled,
         // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
         kGlassStyleOverrides,
@@ -163,45 +205,17 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
         kMiniPlayerScrollSinkEnabled,
       ]),
       builder: (context, child) {
-        // 沉浸态（封面流横屏全屏浏览）：不渲染任何播放器，保持全屏无遮挡
-        // （此时 shell 也隐藏底部常驻条，见 _MainLayout._buildBody）。
+        // 沉浸态（封面流横屏全屏浏览）：不渲染任何播放器，保持全屏无遮挡。
         if (widget.immersive) return child!;
-        // 开关是**播放器形态**选择，全局一致：
-        // - 开：悬浮播放器（一级页面是否参与由 [kSecondaryPlayerOnPrimaryPages]
-        //   决定，二级页面恒用悬浮条，见 [_buildHost]）；
-        // - 关：底部常驻播放条（主页由 shell 承载，二级页面由本宿主补上同一条），
-        //   保证任何页面都有播放器、且两种形态下不出现两套并存。
-        if (kSecondaryPlayerEnabled.value) return _buildHost(context, child!);
-        return _buildBottomBarFallback(context, child!);
+        final navigation = widget.ownsBottomBar
+            ? RootNavigationScope.of(context)
+            : null;
+        if (navigation != null && !isDesktopLayout(context)) {
+          return _buildCoveredHost(context, child!, navigation);
+        }
+        return _buildHost(context, child!);
       },
       child: widget.child,
-    );
-  }
-
-  /// 开关关闭时的回落形态：底部常驻播放条（与主页 shell 同一条 [MiniPlayer]）。
-  ///
-  /// 只在二级页面补上 —— 主页由 `_MainLayout` 的 shell 直接承载同一条，若此处
-  /// 再渲染会出现两条，故按 `isSecondaryRoutePage` 区分。
-  ///
-  /// 放进 `Column`（真实布局空间）而非悬浮 `Stack`：MiniPlayer 占据的高度由
-  /// 内容自动让位，无需再注入底部预留 padding，也与 shell 的承载方式同构。
-  Widget _buildBottomBarFallback(BuildContext context, Widget child) {
-    // 桌面布局：底部已有全宽 NowPlayingBar，透传即可。
-    if (isDesktopLayout(context)) return child;
-    // 外壳（`_MainLayout`）自己带着常驻条：打标记，抑制双栏详情面板等嵌套层重复补一条。
-    if (widget.ownsBottomBar) return _SecondaryPlayerHostScope(child: child);
-    // 幂等：上层宿主已承载时透传。
-    if (_SecondaryPlayerHostScope.of(context)) return child;
-    // 主页（一级页面）：shell 已渲染同一条，本宿主透传，避免双条。
-    if (!isSecondaryRoutePage(context)) return child;
-
-    return _SecondaryPlayerHostScope(
-      child: Column(
-        children: [
-          Expanded(child: child),
-          const ImeCollapse(child: MiniPlayer()),
-        ],
-      ),
     );
   }
 
@@ -215,30 +229,6 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     // 幂等：上层已有正在承载悬浮条的宿主（如路由包裹 + 页面自包裹并存）时，
     // 本层退化为透传，避免嵌套出现双份悬浮条。
     if (_SecondaryPlayerHostScope.of(context)) return child;
-
-    // 【一级页面退回底部常驻条】设置里关掉「一级页面使用悬浮底栏」后，**一级页面**
-    // 不用悬浮条，改由该 tab 根内容底部的 [PrimaryPagePersistentBar] 槽承载常驻
-    // MiniPlayer（它挂在二级路由下方，会被 push 出来的页面整块盖住）。
-    //
-    // 判据与"不回缩"同源：[isPrimaryNavPage]（标题左对齐）。所以标题居中的 tab 页
-    // （排行榜 / 搜索 / 本地音乐）即使设置关着也照常用悬浮条 —— 它们本就归为二级。
-    // 若沿用 `isSecondaryRoutePage`（只看栈底路由）会把它们当成一级，于是 shell 补
-    // 一条常驻条、页面自己又画一条悬浮条，同屏两条。
-    //
-    // 这里**故意不打 `_SecondaryPlayerHostScope` 标记**：scope 是 InheritedWidget，
-    // 而双栏详情面板在元素树上也是本宿主的后代（ResponsiveShell → 每 tab 的内层
-    // Navigator → DesktopTwoPane → 详情 Navigator）。一旦打标，右栏那些
-    // `isFirst == false` 的真·二级页面会被连带抑制，「左栏常驻条 + 右栏悬浮条」的
-    // 共存形态就没了。tab 页里自包裹的宿主（DiscoverPage / ChartsPage...）同属
-    // 栈底路由，会各自做出同样判定而同样透传，不依赖本标记。
-    if (!kSecondaryPlayerOnPrimaryPages.value &&
-        isPrimaryNavPage(context, widget.tabId)) {
-      return child;
-    }
-
-    // 一级页面（路由栈底主布局内的 tab 页）现在同样走悬浮播放器：由 `_MainLayout`
-    // 把页面主体包进本宿主，并同步隐藏底部常驻 MiniPlayer（app.dart `_buildBody`），
-    // 避免出现两个播放器。故这里不再按 isSecondaryRoutePage 区分一/二级。
 
     // 【一级页面不自动收缩】滚动收起是为「二级页面内容优先」设计的（详情页列表长，
     // 播放器该给正文让位）。主页下方本就有常驻导航栏，再把悬浮条收成一枚圆盘等于
@@ -281,18 +271,8 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     // （逐像素不变）。判定提前到此处，供电容条与下方 Dock 抬升共用。
     final bool glassShell = kLiquidGlassSupported && kLiquidGlassEnabled.value;
     final Widget capsuleBar = ImeCollapse(
-      child: ValueListenableBuilder<double>(
-        valueListenable: kSecondaryPlayerOpacity,
-        builder: (context, opacity, child) => glassShell
-            ? prism.LiquidGlassFade(
-                opacity: AlwaysStoppedAnimation<double>(opacity),
-                child: child,
-              )
-            : Opacity(
-                opacity: opacity,
-                child: child,
-              ),
-        child: SecondaryMiniPlayer(
+      child: _capsuleBar(
+        SecondaryMiniPlayer(
           collapsed: _collapsed,
           onRequestExpand: _expandManually,
         ),
@@ -310,7 +290,7 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
         builder: (BuildContext context, Widget? _) {
           final mq = MediaQuery.of(context);
           // 宽屏同排（玻璃 + 宽 > 高）：胶囊与底部 Dock 并排一行，槽位由
-          // [resolveGlassCapsuleSlot] 一次算出，与壳层 Dock / 形态交棒端点
+          // [resolveGlassCapsuleSlot] 一次算出，与壳层 Dock
           // 共用同一份几何（见 glass_wide_row.dart）。
           final GlassCapsuleSlot slot = _glassCapsuleSlot(context, mq);
           // 竖屏滚动收起的**平滑净空**（非玻璃路径专用，见下方 Positioned）。
@@ -416,6 +396,159 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
     );
   }
 
+  /// 套上使用者設定的不透明度。
+  Widget _capsuleBar(Widget player) {
+    final bool glassShell = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    return ValueListenableBuilder<double>(
+      valueListenable: kSecondaryPlayerOpacity,
+      builder: (context, opacity, child) => glassShell
+          ? prism.LiquidGlassFade(
+              opacity: AlwaysStoppedAnimation<double>(opacity),
+              child: child,
+            )
+          : Opacity(
+              opacity: opacity,
+              child: child,
+            ),
+      child: player,
+    );
+  }
+
+  /// 底欄在一級頁裡時的播放器：整個 tab 區共用一份，浮在底欄上方。
+  ///
+  /// 往下滑或二級頁蓋上來時，同一顆膠囊跟著進度下沉並收成圓形。鍵盤彈出時
+  /// 和底欄一樣留在原位被鍵盤蓋住，不另外收起。
+  Widget _buildCoveredHost(
+    BuildContext context,
+    Widget child,
+    RootNavigation navigation,
+  ) {
+    final hasSong = context.select<PlayerProvider, bool>(
+      (p) => p.currentSong != null,
+    );
+    final carMode = context.select<CarModeProvider, bool>((p) => p.enabled);
+    final bool shown = hasSong && !carMode;
+    return _SecondaryPlayerHostScope(
+      child: ListenableBuilder(
+        listenable: navigation.playerShrink,
+        builder: (context, _) {
+          final body = MediaQuery.of(context);
+          // Scaffold 會從 viewPadding 扣掉鍵盤高度，這裡補回真正的手勢條高度。
+          final mq = navigation.keyboard > 0
+              ? body.copyWith(
+                  viewPadding: body.viewPadding.copyWith(
+                    bottom: navigation.systemInset,
+                  ),
+                )
+              : body;
+          final double t = navigation.playerShrink.value.clamp(0.0, 1.0);
+          final double system = glassSystemBottomInset(mq);
+          final bool glassShell =
+              kLiquidGlassSupported && kLiquidGlassEnabled.value;
+          final double sinkInset = _sinkInsetOf(context);
+          // 設定類頁面不放播放器：隨頁面進場沉到螢幕外。
+          final bool leaves = ResidentBarSuppressor.suppresses(widget.tabId);
+          final double leave = leaves
+              ? navigation.cover.value.clamp(0.0, 1.0)
+              : 0.0;
+
+          // 底欄浮在所有頁面上時，每一頁都要替它留位置。
+          final double navExtent = navigation.kept
+              ? navigation.playerBottom(system, 0) - system
+              : 0.0;
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: MediaQuery(
+                  data: mq.copyWith(
+                    padding: mq.padding.copyWith(
+                      bottom:
+                          mq.padding.bottom +
+                          navExtent +
+                          (shown
+                              ? math.max(
+                                  0.0,
+                                  _kReservedBottom - navigation.keyboard,
+                                )
+                              : 0.0),
+                    ),
+                  ),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: _onCoveredScroll,
+                    child: navigation.kept
+                        ? _keptScope(navigation, navExtent, child)
+                        : child,
+                  ),
+                ),
+              ),
+              if (navigation.kept)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: MediaQuery(
+                    data: mq
+                        .copyWith(padding: mq.padding.copyWith(bottom: system))
+                        .removePadding(removeTop: true),
+                    child: KeyedSubtree(
+                      key: navigation.navBarKey,
+                      child: navigation.navBar,
+                    ),
+                  ),
+                ),
+              if (shown && leave < 1)
+                Positioned(
+                  key: const ValueKey('covered-player-capsule'),
+                  left: glassShell ? sinkInset : 0.0,
+                  right: glassShell ? sinkInset : 0.0,
+                  bottom:
+                      (glassShell
+                          ? _glassCapsuleSlot(context, mq).bottomOffset -
+                                navigation.keyboard
+                          : navigation.playerOffset(t)) -
+                      leave * (_kReservedBottom + system),
+                  child: MediaQuery(
+                    data: mq.copyWith(
+                      padding: mq.padding.copyWith(bottom: 0.0),
+                    ),
+                    child: _capsuleBar(
+                      SecondaryMiniPlayer(
+                        collapsed: _discCollapsed,
+                        cover: navigation.playerShrink,
+                        onRequestExpand: () {
+                          if (navigation.cover.value < 1) {
+                            navigation.onExpand();
+                            return;
+                          }
+                          _accum = 0.0;
+                          _discCollapsed.value = false;
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// 一級頁與二級頁都看得到底欄時，給每一頁同樣的底欄資訊。
+  Widget _keptScope(RootNavigation navigation, double extent, Widget child) =>
+      BottomChromeScope(
+        hasBottomChrome: true,
+        bottomChromeCollapse: 0,
+        collapseProgress: navigation.scrollCollapse,
+        scrollCollapseProgress: navigation.scrollCollapse,
+        child: FloatingNavScope(
+          extent: extent,
+          hidden: navigation.hidden!,
+          child: child,
+        ),
+      );
+
   /// 胶囊**左右内缩**（dp）：玻璃态由宿主接管（静止 16dp），上划下沉时内收到
   /// 补位圆钮之间。
   ///
@@ -496,7 +629,7 @@ class _SecondaryMiniPlayerHostState extends State<SecondaryMiniPlayerHost> {
 
 /// 标记「上层已有一个正在承载悬浮条的 [SecondaryMiniPlayerHost]」的作用域。
 ///
-/// 只在宿主真的渲染悬浮条时提供（桌面布局 / 沉浸态 / 一级页面退回常驻条都是
+/// 只在宿主真的渲染悬浮条时提供（桌面布局 / 沉浸态都是
 /// "本层不承载"的透传，不打标记——一二级归属由路由判定，下层宿主自会得出同样结论）。
 /// 子树内的嵌套宿主一旦检测到本作用域即可安全退化为透传，避免路由包裹 + 页面
 /// 自包裹时出现双份悬浮条。
@@ -512,20 +645,16 @@ class _SecondaryPlayerHostScope extends InheritedWidget {
   bool updateShouldNotify(_SecondaryPlayerHostScope oldWidget) => false;
 }
 
-/// 包在「不保留播放栏」的二级路由页外层：挂载期间置位
-/// [kSuppressResidentMiniPlayer]，让 `_MainLayout` 底部常驻 MiniPlayer 隐藏。
+/// 包在「不保留播放栏」的二级路由页外层（目前只有设置页）。
 ///
-/// 适用对象是**二级路由形态**的纯界面页（当前只有设置页，见 `lib/app.dart`
-/// `_pageForTabAsRoute`）：这类页没有悬浮播放器宿主（「设置页除外：不挂播放栏」），
-/// 而常驻条挂在壳层之外、中央栈的路由盖不住它 —— 不置位就会在页底露出一条
-/// 播放栏。tab 一级形态不经过此包装，常驻条照常显示。
-///
-/// 生命周期用挂载/卸载表达：push 时路由构建即置位，pop 动画结束路由销毁时复位；
-/// 被同 tab 更深的路由盖住或被 IndexedStack 切到别的 tab 后台时仍保持置位，
-/// 由消费方与「当前 tab 停在二级页面」合取兜住（见 [kSuppressResidentMiniPlayer]）。
+/// 手机竖屏的播放器宿主读 [suppresses]，让播放器随页面进场沉到屏幕外。
 /// 多实例（两个 tab 各停着一个该页）按引用计数，最后一个卸载才复位。
 class ResidentBarSuppressor extends StatefulWidget {
   const ResidentBarSuppressor({super.key, required this.child});
+
+  /// [tabId] 這個 tab 裡是否開著不放播放器的頁面。
+  static bool suppresses(String? tabId) =>
+      (_ResidentBarSuppressorState._byTab[tabId] ?? 0) > 0;
 
   final Widget child;
 
@@ -534,73 +663,25 @@ class ResidentBarSuppressor extends StatefulWidget {
 }
 
 class _ResidentBarSuppressorState extends State<ResidentBarSuppressor> {
-  static int _activeCount = 0;
+  /// 各 tab 目前開著的設定類頁面數；null = 不在任何 tab 內。
+  static final Map<String?, int> _byTab = <String?, int>{};
+  String? _tabId;
 
   @override
   void initState() {
     super.initState();
-    _activeCount++;
-    _sync();
+    _tabId = ShellTabScope.of(context);
+    _byTab.update(_tabId, (n) => n + 1, ifAbsent: () => 1);
   }
 
   @override
   void dispose() {
-    _activeCount--;
-    _sync();
+    _byTab.update(_tabId, (n) => n - 1);
     super.dispose();
-  }
-
-  static void _sync() {
-    kSuppressResidentMiniPlayer.value = _activeCount > 0;
   }
 
   @override
   Widget build(BuildContext context) => widget.child;
-}
-
-/// 「一级页面使用悬浮底栏」关闭时，由**每个 tab 根内容的底部**承载的常驻播放条。
-///
-/// 位置是关键：它必须挂在 tab 根路由**内部**，而不是 `_MainLayout` 的 Column 底部。
-/// 壳层位于每 tab 的内层 Navigator 之外，感知不到内层 push —— 从「发现」打开搜索页 /
-/// 每日推荐详情时，壳层那条常驻条依然挂在底部，而二级页面按 [isPrimaryNavPage] 判为
-/// 二级、自画一条悬浮条 → 同屏两条音乐栏（本次修复的 Bug）。挂在根内容里之后，
-/// 不透明的二级路由会整块盖住它，返回时原样露出，无需监听路由栈。
-///
-/// 自身订阅形态开关与 [isPrimaryNavPage]，因此可以被壳层**无条件**挂给每个 tab：
-/// 槽位随路由一次性建好，判定在 build 里现算，设置页切换即时生效（不存在把
-/// 「算好的控件」传进子树导致切换设置后不更新的问题）。
-class PrimaryPagePersistentBar extends StatelessWidget {
-  const PrimaryPagePersistentBar({super.key, required this.tabId});
-
-  /// 本槽所属 tab 的 id，用于一级页面判定（详见 [isPrimaryNavPage]）。
-  final String tabId;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([
-        kSecondaryPlayerEnabled,
-        kSecondaryPlayerOnPrimaryPages,
-        // 液态玻璃开关切换时也要重建宿主：胶囊表面在玻璃/不透明底之间换型，
-        // 若只订阅上面两个开关，玻璃开关单独翻转的那次不会刷新表面。
-        kLiquidGlassEnabled,
-        // 自定义档拖动参数即时生效；标准 / 极致档下该值被 glassPillStyleOf 忽略。
-        kGlassStyleOverrides,
-      ]),
-      builder: (context, child) {
-        // 总开关关闭：全部页面（含二级）统一由 `_MainLayout` 最外层那一条常驻条
-        // 承载，此处再挂一份就是每 tab 一条。
-        if (!kSecondaryPlayerEnabled.value) return const SizedBox.shrink();
-        // 一级页面也用悬浮条：由外层 SecondaryMiniPlayerHost 承载。
-        if (kSecondaryPlayerOnPrimaryPages.value) {
-          return const SizedBox.shrink();
-        }
-        // 标题居中的 tab 页归二级，由它自己的悬浮条承载。
-        if (!isPrimaryNavPage(context, tabId)) return const SizedBox.shrink();
-        return const ImeCollapse(child: MiniPlayer());
-      },
-    );
-  }
 }
 
 /// 悬浮播放器高度（唱片/圆角条 64 + 底部内边距 12）：内容底部据此预留。
@@ -624,7 +705,7 @@ double _lerp(double a, double b, double t) => a + (b - a) * t;
 const double kCapsuleChromeFadeProgress = 0.15;
 
 /// 胶囊展开到此进度时整条已完全不可见（与 [_SecondaryMiniPlayerState]
-/// 的 [_kInvisibleExpansion] 同源，收口的旋转/进度采样也读它）。
+/// 的 [_kInvisibleExpansion] 同源，进度采样的收口也读它）。
 const double kCapsuleInvisibleExpansion = 0.99;
 
 /// 底色与文字的交接透明度（纯函数，端点/中点可直接断言）。
@@ -677,20 +758,11 @@ PlayerMorphScene capsuleMorphScene({
 /// 两端半圆的跑道形，同样取它。两者同值不是巧合，而是同一个几何量的两种形态。
 const double kCapsuleOutlineRadius = BottomChromeDimens.discDiameter / 2;
 
-// —— 悬浮播放器进度指示的几何（State 与 [_SecondaryProgressPainter] 共用）——
+// —— 悬浮播放器进度指示的几何（State 与 [PlayerRingProgressPainter] 共用）——
 
 /// 进度采样周期：AGENTS §10.2 的「进度条档」。包边周长在展开态约 470dp，
 /// 一首 4 分钟的歌每 500ms 只走约 2dp，再高的帧率视觉等价、只是多产帧。
 const Duration _kProgressInterval = Duration(milliseconds: 500);
-
-/// 包边描边宽度（dp）。
-///
-/// 封面半径 29（展开态直径 58）、胶囊边缘半径 32 → 中间正好是一圈 3dp 的 bezel。
-/// 描边取 3dp 且中心线内缩一半（[_kProgressInset]），于是描边恰好铺满 29–32 环带：
-/// 既不会被封面圆盖住，也不会被 Material 的圆角裁掉；收起成圆盘时封面缩到 56
-/// （半径 28），环带留 1dp 余量，同一条描边正好落在圆盘 bezel 上。
-const double _kProgressStroke = 3.0;
-const double _kProgressInset = _kProgressStroke / 2;
 
 /// Pad 下悬浮播放器的**轨道最大宽度**（展开态胶囊宽）。
 ///
@@ -712,14 +784,18 @@ enum _DiscDragSource {
 /// 二级页面悬浮播放器本体（[MiniPlayer] 的二级悬浮模式）。
 ///
 /// 展开态：扁平圆角悬浮条（封面 + 歌曲信息 + 播放控制 + 切歌，点击进
-/// 完整播放页）。收起态：底部居中圆形唱片，封面随播放旋转，点击仅展开
+/// 完整播放页）。收起态：底部居中圆形唱片（封面静止不转），点击仅展开
 /// 播放器。两态之间用圆角/尺寸/透明度连续过渡。
 class SecondaryMiniPlayer extends StatefulWidget {
   const SecondaryMiniPlayer({
     super.key,
     required this.collapsed,
     required this.onRequestExpand,
+    this.cover,
   });
+
+  /// 二級頁的覆蓋進度；有值時未蓋滿前的收縮逐幀跟著它，蓋滿後才由彈簧接手。
+  final ValueListenable<double>? cover;
 
   final ValueListenable<bool> collapsed;
   final VoidCallback onRequestExpand;
@@ -732,12 +808,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   // 形变进度：0=展开圆角条，1=收起圆盘（弹簧一次性过渡，保留 vsync）
   late final AnimationController _morph;
-  // 唱片旋转：播放中且可见且处于圆盘态（_morph>0，展开态不转）时由共享节拍
-  // 折半到 30fps 步进，暂停/不可见时停住保留角度
-  late final AnimationController _spin;
-  // 圆盘累计角度（弧度，只增不减）：形变进度只调制转速，不参与角度本身，
-  // 因此收起→展开不会把封面倒回原位。见 [_onSpinTick]。
-  double _discAngle = 0;
 
   // 圆盘直径 / 胶囊高度（跨文件底栏几何收口，见 BottomChromeDimens.discDiameter）
   static const double _disc = BottomChromeDimens.discDiameter;
@@ -771,25 +841,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   /// 上一次登记锚点时的**视口高度**（见 [_syncAnchorToViewport]）。
   double _anchorViewportHeight = 0.0;
 
-  /// 本胶囊所属的页面路由（挂载期登记进 [BottomBarMorphRegistry]，卸载时移除）。
-  Route<dynamic>? _capsuleRoute;
-
-  /// 是否已挂在共享 60fps 帧驱动上。
-  bool _boundToDriver = false;
-
-  /// 由 build 计算出的「播放中 + 卡片可见」（含无歌 / 车机模式 / 全屏已展开）。
-  bool _shouldSpin = false;
-
-  /// 最近一次收口的输入（expansion / isPlaying）：供形变收敛回调
-  /// [_onMorphStatusChanged] 用**同一组输入**重算。build 的两条早退也会写进来
-  /// (0, false)，收敛回调因此不可能把已被早退收口掉的旋转复活。
-  double _lastSpinExpansion = 0.0;
-  bool _lastSpinPlaying = false;
-
-  /// 共享节拍计帧奇偶：奇数帧整帧丢弃、偶数帧步进（圆盘 30fps 折半，
-  /// 见 [_onSpinTick]）。归属 State 实例，解绑/重绑不归零。
-  int _spinTickCount = 0;
-
   /// TickerMode 是否被关闭（被不透明路由覆盖 / TabBarView 切走）。
   bool _tickerModeMuted = false;
 
@@ -798,7 +849,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
 
   /// 系统「移除动画」（reduced-motion）：在 [didChangeDependencies] 缓存
   /// `MediaQuery.disableAnimationsOf`（该值经 dependencies 传播），各动画**驱动前**
-  /// 判一次，不在每帧读 MediaQuery。命中时形变/吸附/浮起瞬时落位、圆盘停转
+  /// 判一次，不在每帧读 MediaQuery。命中时形变/吸附/浮起瞬时落位
   /// （计划 §1.3 矩阵；跟手交互本身不受影响，只是去掉补间）。
   bool _reduceMotion = false;
 
@@ -872,11 +923,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   /// 横偏 16，拿它当展开起点会让面板一上来就比真身宽一圈。
   final GlobalKey _pillKey = GlobalKey();
 
-  // 收起为圆盘时，环形进度/封面需要跟随唱片旋转。
-  // 若把 _spin 直接驱动在动画链上：展开态旋转为 0（_spin.value*0），
-  // 但 kAnimationListener 仍会被 controller 通知；而 FadeTransition 只是
-  // 视觉 alpha=0，底座仍在布局，整个环每秒 12 次重建而无谓开销。
-
   /// 封面的基准尺寸：既是解码名义尺寸，也是封面圆内层布局盒的边长。
   /// 取两态封面可见尺寸的最大值（展开 58），保证放大清晰；实际可见尺寸由 raster
   /// 上的 Transform.scale 承担，解码尺寸与布局盒恒定不重解码，
@@ -884,7 +930,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   static const double _kCoverDecode = 58.0;
 
   // —— 进度指示（设置页可关，见 [kSecondaryPlayerProgressEnabled]）——
-  // 几何常量见文件作用域（State 与 [_SecondaryProgressPainter] 共用）。
+  // 几何常量见文件作用域（State 与 [PlayerRingProgressPainter] 共用）。
 
   /// 播放进度（0..1）。只驱动 [CustomPaint] 重绘，不走 setState（§10.4.2）。
   final ValueNotifier<double> _progress = ValueNotifier<double>(0);
@@ -903,18 +949,16 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     _morph = AnimationController(
       vsync: this,
       duration: kBottomChromeToggleDuration,
-      value: widget.collapsed.value ? 1.0 : 0.0,
+      value: _restMorph,
     );
-    // 弹簧终态重算收口：形变收敛不保证伴随末帧 build，漏掉会让展开态的
-    // 共享节拍订阅残留（见 [_onMorphStatusChanged]）。dispose 成对解绑。
-    _morph.addStatusListener(_onMorphStatusChanged);
-    // 收缩态逐 tick 直写登记簿（交棒端点冻结取值，见 _registerCollapseState）。
-    _morph.addListener(_registerCollapseState);
-    _spin = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 12),
-    );
+    if (widget.cover != null) {
+      _morph.addListener(_publishDisc);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _publishDisc();
+      });
+    }
     widget.collapsed.addListener(_onCollapsedChanged);
+    widget.cover?.addListener(_onCover);
     // 进度指示开关是设置页的离散操作，切换时整条 bar 重建一次即可（不参与动效帧）。
     kSecondaryPlayerProgressEnabled.addListener(_onProgressSwitchChanged);
     WidgetsBinding.instance.addObserver(this);
@@ -957,27 +1001,14 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 登记「本胶囊所属的页面路由」，供形态交棒核对「被 push/pop 的那一页挂不挂
-    // 播放条」（挂不成胶囊的页面 —— 设置子页等 —— 要撤销交棒，见
-    // BottomBarMorphRegistry.hasCapsuleForRoute）。必须在 dependencies 时机取：
-    // ModalRoute.of 是 InheritedWidget 依赖，initState 里不能用。
-    final route = ModalRoute.of(context);
-    if (!identical(route, _capsuleRoute)) {
-      BottomBarMorphRegistry.instance.detachCapsuleRoute(_capsuleRoute);
-      _capsuleRoute = route;
-      BottomBarMorphRegistry.instance.attachCapsuleRoute(route);
-    }
     // 设计像素锚点每帧都可能被回填（DisplayScaleAnchor 第 2 帧才挂上），
     // 必须在早退之前无条件刷新（与常驻条一致）。
     _scaleAnchor = DisplayScaleReference.anchorOf(context);
     final bool muted = !TickerMode.valuesOf(context).enabled;
     final bool reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (muted == _tickerModeMuted && reduceMotion == _reduceMotion) return;
-    // reduced-motion 翻转必须重算一次收口：圆盘旋转（_syncSpin）把它当作收口
-    // 条件，开关在页面停留期间被系统切换时不能等下一次 build 才停转/复转。
     _tickerModeMuted = muted;
     _reduceMotion = reduceMotion;
-    _syncSpin();
     _syncProgress();
   }
 
@@ -988,21 +1019,41 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
         state == AppLifecycleState.detached;
     if (suspended == _appSuspended) return;
     _appSuspended = suspended;
-    _syncSpin();
     _syncProgress();
   }
 
+  double get _restMorph {
+    final double rest = widget.collapsed.value ? 1.0 : 0.0;
+    return rest * (widget.cover?.value ?? 1.0).clamp(0.0, 1.0);
+  }
+
+  void _onCover() => _morph.value = _restMorph;
+
+  void _publishDisc() => kPlayerDiscProgress.value = _morph.value;
+
+  @override
+  void didUpdateWidget(SecondaryMiniPlayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (identical(oldWidget.cover, widget.cover)) return;
+    oldWidget.cover?.removeListener(_onCover);
+    widget.cover?.addListener(_onCover);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onCover();
+    });
+  }
+
   void _onCollapsedChanged() {
+    if ((widget.cover?.value ?? 1.0) < 1.0) {
+      _morph.value = _restMorph;
+      return;
+    }
     // 用弹簧物理驱动形变：弹簧取 [M3ExpressiveMotion.kMorphSpring]，收敛判据取
     // [M3ExpressiveMotion.kMorphSpringTolerance]（非框架默认值——默认 1e-3 会在
     // 画面到位后空跑约 460ms，实测口径与禁止归一回默认的说明见该常量的注释）。
     // snapToEnd 保证结束瞬间精确落到目标，不留残差。
-    final target = widget.collapsed.value ? 1.0 : 0.0;
+    final target = _restMorph;
     if (_reduceMotion) {
       // 系统「移除动画」：形变换成瞬时落位（jump，不播仿真）。
-      // AnimationController 的 `value=` 会 stop 仿真、按端点更新状态并
-      // `_checkStatusChanged()`，故 [_onMorphStatusChanged] 仍收到
-      // completed/dismissed → [_setShouldSpin] 照常重算，收口不漏。
       _morph.value = target;
       return;
     }
@@ -1016,88 +1067,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
         snapToEnd: true,
       ),
     );
-  }
-
-  /// 由 build / 展开进度回调整理出的"应当旋转"条件，收口到唯一入口。
-  void _setShouldSpin(double expansion, bool isPlaying) {
-    _lastSpinExpansion = expansion;
-    _lastSpinPlaying = isPlaying;
-    // 全屏播放器展开时本卡片 opacity=(1-exp)→0；[DraggablePlayerRoute] 是
-    // `opaque => false`（full_player_route.dart:600），被它覆盖**不会**触发
-    // TickerMode 关闭，故必须在此显式判定，否则「打开全屏播放器后悬浮唱片
-    // 仍在不可见地旋转」——§10.4.3 最典型的漏电点。
-    // 形变维度：展开态 `_morph.value == 0` 时圆盘角度步进被它乘成 0（见
-    // [_onSpinTick]），圆盘实际不转，但 `_spin` 作为 AnimatedBuilder 的唯一
-    // 通知源仍每 16ms 推进 → 画面静止也在每 16ms 提交一帧。真在转才挂节拍。
-    _shouldSpin =
-        isPlaying &&
-        expansion < _kInvisibleExpansion &&
-        _morph.value > 0;
-    _syncSpin();
-  }
-
-  /// 形变弹簧收敛到端点时以**同一组输入**重算一次收口（此刻 [_setShouldSpin]
-  /// 只会重新读 `_morph.value`）：展开态收敛到 0 后若没有末帧 build，这一步
-  /// 是唯一的解绑时机，漏掉即共享节拍绑定残留（§10.4.3）。
-  void _onMorphStatusChanged(AnimationStatus status) {
-    if (status != AnimationStatus.completed &&
-        status != AnimationStatus.dismissed) {
-      return;
-    }
-    _setShouldSpin(_lastSpinExpansion, _lastSpinPlaying);
-  }
-
-  /// 唯一收口：仅在「播放中 + 可见 + 前台 + 圆盘真在转（形变 > 0）+ 系统未要求
-  /// 移除动画」时挂共享节拍（幂等）。
-  ///
-  /// reduced-motion 作为此处的收口条件而不是另起一条判定：装饰性循环在
-  /// 「移除动画」下不应存在，且不需要第二条 Timer/驱动路径——不订阅即
-  /// [_onSpinTick] 不再被调用，圆盘停在当前角度、零帧提交。
-  void _syncSpin() {
-    final bool shouldRun =
-        _shouldSpin &&
-        !_tickerModeMuted &&
-        !_appSuspended &&
-        !_reduceMotion;
-    if (shouldRun == _boundToDriver) return;
-    if (shouldRun) {
-      PlayerFrameDriver.instance.addListener(_onSpinTick);
-    } else {
-      PlayerFrameDriver.instance.removeListener(_onSpinTick);
-    }
-    _boundToDriver = shouldRun;
-  }
-
-  /// 共享节拍回调：按转一圈时长步进旋转值（0→1 循环），折半到 30fps。
-  ///
-  /// 用步进 `.value` 而不是 `repeat()`：controller 的 Ticker 不会被启动，
-  /// 帧生产由 16ms 共享定时器限制到 60fps（`repeat()` 会让 120Hz 屏整页
-  /// 保持 120fps，见 AGENTS.md §10.1.1 / §10.4.1）。在此基础再折半：圆盘
-  /// 12s/圈，60fps 下单帧角度差 0.6° 远小于视觉分辨力（§10.2 降档判据），
-  /// 于是奇数 tick 整帧丢弃、偶数 tick 用 `2×stepRatio` 同时步进 `_spin.value`
-  /// 与 `_discAngle`——**角速度守恒**（每帧约 1.2°），只是帧提交减半。
-  /// 仍订阅共享节拍、不自建 Timer（§10.3 防多路 Timer 相位错开顶高整页帧率）。
-  void _onSpinTick() {
-    final int ms = _spin.duration?.inMilliseconds ?? 0;
-    if (ms <= 0) return;
-    final bool stepFrame = _spinTickCount.isEven;
-    // 计数器不归零：解绑/重绑只让首个步进最多错开一帧的相位，角速度不变。
-    _spinTickCount++;
-    if (!stepFrame) return;
-    final double stepRatio = 2 * PlayerFrameDriver.step.inMilliseconds / ms;
-    // [_spin] 如今只充当"该重绘了"的通知源（AnimatedBuilder 监听它），
-    // 封面角度另存于 [_discAngle]。
-    _spin.value = (_spin.value + stepRatio) % 1.0;
-    // 转速随形变进度渐入（展开态不转、圆盘全速），但**角度是累加的**：
-    // 旧写法 `angle = _spin.value * 2π * t` 把播放相位乘上形变进度，收起瞬间会把
-    // 封面强行扫到"当时的播放相位"角度（同一配置实测 0°→280.8°，上限 360°、
-    // 取值取决于手势时刻），展开时又原路倒回 0°。
-    _discAngle =
-        (_discAngle + stepRatio * 2 * math.pi * _morph.value) %
-        (2 * math.pi);
-    // 圆盘旋转期间 `_morph` 已停、listener 不再触发，角度在此续写登记
-    // （交棒起飞帧要与其逐角度对齐，见 _registerCollapseState）。
-    if (_morph.value > 0) _registerCollapseState();
   }
 
   /// 进度采样的唯一收口：只在「开关开 + 播放中 + 时长已知 + 卡片可见 + 前台」时
@@ -1134,8 +1103,8 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     _syncProgress();
   }
 
-  /// 卡片两条装饰驱动（圆盘旋转 / 进度采样）的**收口实现**：按当前播放态重算
-  /// 「应当旋转 / 应当采样」，交由 [_syncSpin] / [_syncProgress] 幂等落到挂/解绑。
+  /// 进度采样的**收口实现**：按当前播放态重算「应当采样」，交由
+  /// [_syncProgress] 幂等落到启/停表。
   ///
   /// 调用点（非让位期）：
   /// ① 卡体自身 build（[PlayerProvider] / [ThemeProvider] / [CarModeProvider] 等
@@ -1147,28 +1116,11 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   /// 进度指示：绘制门只看「开关 + 时长已知」（暂停时仍要显示当前进度），采样门
   /// 再加播放态 —— 暂停/无时长时不该跑定时器（§10.4.3）。
   void _armDrivers(PlayerProvider player) {
-    _setShouldSpin(playerExpansion.value, player.isPlaying);
     _progressPlayer = player;
     _progressPaintOn =
         kSecondaryPlayerProgressEnabled.value && player.duration != null;
     _progressWanted = _progressPaintOn && player.isPlaying;
     _syncProgress();
-  }
-
-  /// [build] 的收敛端点兜底：`!standDown` 时按**当前**播放态收口驱动。
-  ///
-  /// 只做命令式收口、不建立依赖（依赖仍由卡体自身的 build 持有，此处不需要：
-  /// 播放态变化会经卡体重建走 [_armDrivers]，本方法只补「让位收敛」这一个触发）。
-  /// 无歌 / 车机模式与卡体早退同款：解绑。幂等。
-  void _armDriversAtSettle(BuildContext context) {
-    final player = context.read<PlayerProvider>();
-    if (player.currentSong == null ||
-        context.read<CarModeProvider>().enabled) {
-      _setShouldSpin(0.0, false);
-      _haltProgress();
-      return;
-    }
-    _armDrivers(player);
   }
 
   void _onProgressSwitchChanged() {
@@ -1188,29 +1140,21 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   }
 
   /// 封面+环子树的绘制隔离层。
-  /// 形变/旋转的中间帧只有本层外的 Transform 在动，内部封面/环不被逐帧
+  /// 形变的中间帧只有本层外的 Transform 在动，内部封面/环不被逐帧
   /// 重绘（避免解码尺寸逐帧变化导致的封面闪烁）。
   final GlobalKey _coverRepaintKey = GlobalKey();
 
   @override
   void dispose() {
-    BottomBarMorphRegistry.instance.detachCapsuleRoute(_capsuleRoute);
-    _capsuleRoute = null;
     WidgetsBinding.instance.removeObserver(this);
     widget.collapsed.removeListener(_onCollapsedChanged);
+    widget.cover?.removeListener(_onCover);
     kSecondaryPlayerProgressEnabled.removeListener(_onProgressSwitchChanged);
-    _morph.removeStatusListener(_onMorphStatusChanged);
-    _morph.removeListener(_registerCollapseState);
-    if (_boundToDriver) {
-      PlayerFrameDriver.instance.removeListener(_onSpinTick);
-      _boundToDriver = false;
-    }
     _pullRelease.dispose();
     _snap.dispose();
     _lift.dispose();
     _dragOffset.dispose();
     _morph.dispose();
-    _spin.dispose();
     _progressTimer?.cancel();
     _progressTimer = null;
     _progress.dispose();
@@ -1219,87 +1163,21 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
 
   @override
   Widget build(BuildContext context) {
-    // 形态交叉过渡期间让位（详见 `kBottomBarFormProgress`）：过渡由
-    // [BottomBarMorphOverlay] 独占那一根条，胶囊真身不画自己（否则同屏两条 /
-    // 中段双影）。订阅进度而非一次性读值 —— 进出窗口时本条才重建。
-    // 让位期间两条装饰驱动（圆盘旋转 / 进度采样）必须一并收口，否则不可见仍在
-    // 产帧（AGENTS §10.4.3），与下面两条早退同款处理。
-    //
-    // **让位 = 保挂载、不绘制**（`Offstage`），不是卸载子树（旧写法
-    // `SizedBox.shrink()`）：卸载会让封面 State 在交棒首帧重建，本地音乐的封面
-    // 走本地字节路径 → 重新异步读字节 → 「交棒瞬间封面闪烁」。`Offstage` 只跳过
-    // paint/hit-test（layout 照跑），State 与 `ImageProvider` 实例跨飞行窗口
-    // 存活。**树形必须跨帧稳定**（`Offstage` 恒在、只翻 `offstage` 标志），否则
-    // 槽位类型变化仍会整棵卸载重建。
-    //
-    // **卡体作为 `child` 传入**（见 [_SecondaryPlayerCardBody]）：窗口内每帧只翻
-    // `Offstage` 标志，卡体实例恒定 → `Element.updateChild` 短路，不再逐帧重建
-    // 整棵卡片（AGENTS §10）。卡体自己持有全部 `watch` 依赖；
-    // 随 `standDown` 变化的**副作用**留在本 builder 内（不能进 `child` —— `child`
-    // 只在**外层 State 重建**时才换新实例，`standDown` 翻转不会让外层重建）。
-    return ListenableBuilder(
-      // 让位判据读窗口开关 + 源端标记（见 [bottomBarFormFlightListenable]）。
-      listenable: bottomBarFormFlightListenable,
-      child: _SecondaryPlayerCardBody(this),
-      builder: (context, child) {
-        // 胶囊端：窗口内**只有目的形态是常驻条时**让位（源形态留在画上，由浮层盖住）。
-        final bool standDown = barFormRealBarStandsDown(true);
-        if (standDown) {
-          // 让位期收口：让位被覆盖、几何随转场抖动，两条装饰驱动必须按下
-          // （§10.4.3）。卡体此刻不重建（`child` 实例恒定），故这一步只能在此。
-          _setShouldSpin(0.0, false);
-          _haltProgress();
-        } else {
-          // 窗口收敛到端点那一帧（`standDown` 真→假）：卡体**不会**因标志翻转而
-          // 重建，故让位期解绑的旋转/进度驱动必须在这里补挂一次，否则收敛后圆盘
-          // 停止旋转、进度停表（§10.4.3 的反向漏电）。与卡体 build 内的收口
-          // 同源、均幂等（[_syncSpin]/[_syncProgress] 内部比对目标态）。
-          _armDriversAtSettle(context);
-        }
-        return Offstage(
-          offstage: standDown,
-          child: TickerMode(
-            enabled: !standDown,
-            child: child!,
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _buildPlayerCard(BuildContext context) {
     final player = context.watch<PlayerProvider>();
     final song = player.currentSong;
-    // 注意：两条早退都必须先收口驱动，否则 `_shouldSpin` 会残留上一次的 true，
+    // 注意：两条早退都必须先收口进度采样，否则定时器会残留运行，
     // 表现为「已经不可见却仍在产帧」（§10.4.3）。
     if (song == null) {
-      _setShouldSpin(0.0, false);
       _haltProgress();
       return const SizedBox.shrink();
     }
     // 车机模式：播放器常驻侧边面板，任何界面都不显示悬浮播放器（沿用现有规则）。
     if (context.watch<CarModeProvider>().enabled) {
-      _setShouldSpin(0.0, false);
       _haltProgress();
       return const SizedBox.shrink();
     }
-    // 持续登记胶囊宿主矩形（设计像素、锚点空间、底端到屏底），供形态交叉过渡
-    // 浮层取胶囊端点。与 `_captureMorphScene` 同一个 box、同一量法。
-    // 飞行期不登记（与常驻条同款门控）：此刻的登记值带转场平移量或让位期抖动，
-    // 写进去只会污染端点快照。
-    // 判据读**实时的** [inBottomBarFormFlight]（而非外层传入的快照）：卡体是稳定
-    // 实例、不随 `standDown` 翻转重建，实时读值才能始终与当前窗口状态一致。
-    // 视口变化后的锚点重测在它的帧末回调里做（build 期量到的是上一帧几何）。
-    if (!inBottomBarFormFlight()) _scheduleRegisterCapsuleRect();
-    // 收缩态同步登记一次：新页面挂出的展开胶囊要把上一页残留的收缩值归零
-    //（`_morph` 此后不动、listener 不触发，全靠这次与拖拽/旋转处的续写）。
-    _registerCollapseState();
-    // 飞行期只挂载不绘制：不重挂旋转/进度驱动，否则「保挂载」会变成「恢复产帧」
-    // —— 形状还是那个形状，只是驱动收口继续按下（§10.4.3）。让位期解绑 → 收敛
-    // 后由外层 builder 的 [_armDriversAtSettle] 补挂（卡体自身不重建）。
-    if (!inBottomBarFormFlight()) {
-      _armDrivers(player);
-    }
+    _scheduleAnchorSync();
+    _armDrivers(player);
     final cs = Theme.of(context).colorScheme;
     final useBackgroundImage = context.watch<ThemeProvider>().useBackgroundImage;
 
@@ -1311,12 +1189,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
       valueListenable: playerExpansion,
       builder: (context, exp, child) {
         // 展开/收起过程中重新收口：exp 变化不会触发本 widget 的 build。
-        // 飞行期跳过（同上：形状保挂载，驱动不重挂）—— 判据读实时的
-        // [inBottomBarFormFlight]（卡体是稳定实例，不能依赖外层传入的快照）。
-        if (!inBottomBarFormFlight()) {
-          _setShouldSpin(exp, player.isPlaying);
-          _syncProgress();
-        }
+        _syncProgress();
         return IgnorePointer(ignoring: exp > 0.5, child: child);
       },
       child: SafeArea(
@@ -1556,8 +1429,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     _snapStartOffset = x - slots[best];
     if (kSecondaryPlayerDock.value != target) {
       kSecondaryPlayerDock.value = target;
-      // 停靠位提交即时续写登记（此刻 `_morph` 不动，listener 不会触发）。
-      _registerCollapseState();
       unawaited(
         SettingsRepository().setSecondaryPlayerDockRaw(target.name),
       );
@@ -1611,10 +1482,13 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
       expansion,
       layerWillDraw: PlayerCoverMorphBus.instance.coverLayerWillDraw,
     );
-    final background = resolveMiniPlayerBackground(
-      cs,
-      useBackgroundImage: useBackgroundImage,
-    );
+    // 和懸浮底欄成對浮在內容上時，用同一個 M3E 容器色。
+    final background = widget.cover != null && !useBackgroundImage
+        ? cs.surfaceContainer
+        : resolveMiniPlayerBackground(
+            cs,
+            useBackgroundImage: useBackgroundImage,
+          );
     // 底色随交接淡出：alpha 按 chrome 缩放（p=0 时 chrome=1 → 与原值逐位相等）。
     final chromeBackground = chrome >= 1.0
         ? background
@@ -1672,14 +1546,24 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
               child: IgnorePointer(
                 child: Opacity(
                   opacity: chrome,
-                  child: CustomPaint(
+                  // AM 样式或流光背景开启时进度用封面取色（见 [PlayerCoverTheme]）
+                  child: PlayerCoverTheme.miniProgress(
+                    child: Builder(
+                      builder: (context) {
+                        final cs = Theme.of(context).colorScheme;
+                        return CustomPaint(
                     key: const ValueKey('secondary-player-progress'),
-                    painter: _SecondaryProgressPainter(
+                    painter: PlayerRingProgressPainter(
                       progress: _progress,
+                      wrap: 1,
+                      cornerRadius: radius,
                       // 轨道压到 0.16：整圈闭合时它必须读作"待走的轨"，
                       // 再重就把胶囊读成"描边卡片"了（渲染对比后定值）。
                       trackColor: cs.onSurfaceVariant.withValues(alpha: 0.16),
                       activeColor: cs.primary,
+                    ),
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -1698,7 +1582,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     //     圆心最大实测 38dp（两侧同时出现背景，视觉焦点散开）。
     //   圆盘态 w=64 → 左半圆圆心即圆盘中心，无需额外居中项。
     // 封面是唯一视觉焦点；进度指示要么走底边、要么走封面之外的 bezel，
-    // 不压在封面上（见 [_SecondaryProgressPainter]）。
+    // 不压在封面上（见 [PlayerRingProgressPainter]）。
 
     return Align(
       alignment: alignment,
@@ -1865,7 +1749,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     dynamic song,
     ColorScheme cs,
   ) {
-    // 文字样式与常驻条、交叉过渡浮层同源（[playerBarTextStyles]）：两形态本就
+    // 文字样式与常驻条同源（[playerBarTextStyles]）：两形态本就
     // 用同一份 bodyMedium / bodySmall(onSurfaceVariant)，槽位才能让飞行文字从
     // **完全一致**的起点样式起飞。
     final styles = playerBarTextStyles(context);
@@ -1878,7 +1762,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
             // 歌名 + 歌手随展开一起形变：探针上报本块的屏幕矩形作为飞行起点，
             // 形变层接管后立即让位（判据与封面同源，同一时刻一起交棒）——
             // 这正是此前悬浮胶囊点开后"文字另起一拍"的直接原因。
-            // 文字块与常驻条、交叉过渡浮层共用 [PlayerBarText]。
+            // 文字块与常驻条共用 [PlayerBarText]。
             child: PlayerBarText(
               song: song,
               titleStyle: styles.title,
@@ -1912,8 +1796,8 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
       children: [
         // 桌面歌词按钮（全平台）：与常驻条共用 [PlayerBarLyricButton]，
         // 点击走 toggleDesktopLyricFromBar（同步通知栏状态）。
-        const PlayerBarLyricButton(opacity: 1.0, widthFactor: 1.0),
-        // 播放控制与常驻条、交叉过渡浮层共用 [PlayerBarTransport]。
+        const PlayerBarLyricButton(),
+        // 播放控制与常驻条共用 [PlayerBarTransport]。
         PlayerBarTransport(player: player),
       ],
     );
@@ -1960,7 +1844,6 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     if (!identical(PlayerPanelSignal.anchorOwner, _anchorToken)) return;
     final MediaQueryData mq = MediaQuery.of(context);
     if ((mq.size.height - _anchorViewportHeight).abs() < 0.5) return;
-    if (inBottomBarFormFlight()) return;
     final RenderBox? box =
         _pillKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached || !box.hasSize || box.size.height <= 0) {
@@ -1969,17 +1852,24 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     _publishAnchorRect();
   }
 
+  /// 本帧布局完成后按新视口重测锚点；build 期量到的还是上一帧几何。
+  void _scheduleAnchorSync() {
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _syncAnchorToViewport(),
+    );
+  }
+
   /// 胶囊**可见本体**在锚点空间（设计像素）下的矩形。
   ///
   /// 量的是 `Material` 那一层（`_pillKey`）：宽 = 形变后的胶囊宽（手机 = 视口 −
   /// 32，Pad = min(轨道, 400)）、高恒为 [_disc]（64）、圆角 32 —— 这正是用户在
   /// 屏幕上看到的那一块。宿主外框（`SafeArea` + 12dp 底距 + 全宽）比它宽 32、
-  /// 横偏 16，只能用于「内容底部预留」与底栏交棒端点，**不能**当展开起点：
+  /// 横偏 16，只能用于「内容底部预留」，**不能**当展开起点：
   /// 拿它做起点，面板一上来就比真身宽一圈，形变读起来是「一个更宽的窗口凭空
   /// 出现」而不是「胶囊自己在长」。
   ///
-  /// 兜底（box 尚未布局 / 测试裸挂）走 [resolveCapsuleBodyRect]：与形态交棒浮层
-  /// 的胶囊端点**同一个解析式**，Pad 限宽与停靠侧都对得上。
+  /// 兜底（box 尚未布局 / 测试裸挂）走 [resolveCapsuleBodyRect]：Pad 限宽与停靠侧
+  /// 都对得上。
   Rect _captureBodyRect() {
     final RenderBox? box =
         _pillKey.currentContext?.findRenderObject() as RenderBox?;
@@ -2193,55 +2083,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
     );
   }
 
-  /// 持续登记胶囊宿主矩形（设计像素、锚点空间），供 `BottomBarMorphOverlay`
-  /// 取形态交叉过渡的胶囊端点。
-  ///
-  /// 与 [_captureMorphScene] **同一个 box、同一量法**（含底部安全区 + 12dp 底距 +
-  /// 64 胶囊，底端到屏底）。用 post-frame 排到本帧绘制之后，避免在 build/layout
-  /// 里写登记簿触发 "setState during build"。
-  ///
-  /// **飞行窗口内不写**（[inBottomBarFormFlight]）：让位改成 `Offstage` 之后
-  /// build/layout 仍在跑，这条回调也照旧会跑；此刻的几何带着转场平移量/让位期
-  /// 抖动，写进去只会污染端点快照（调用点已用 `inBottomBarFormFlight()` 挡一层，
-  /// 这里再自守一道，防止将来别处直接调它）。
-  void _scheduleRegisterCapsuleRect() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      // 本帧布局已按新视口跑完：此刻重测锚点才拿得到正确几何
-      // （胶囊上拉展开登记的那份是旧视口里的绝对 Y，播放页会拿它当收起落点）。
-      _syncAnchorToViewport();
-      if (inBottomBarFormFlight()) return;
-      // 只登记「本路由是栈顶」的结算态（与 residentRect 同口径）：IndexedStack
-      // 保活的后台 tab 胶囊也在 build，它们的几何会污染端点快照；转场平移中
-      // 的登记同样不写（pop 起飞用的是 pop 前最后一次结算值）。
-      if (ModalRoute.of(context)?.isCurrent != true) return;
-      final box = context.findRenderObject() as RenderBox?;
-      if (box == null || !box.hasSize) return;
-      final origin = box.localToGlobal(Offset.zero, ancestor: _scaleAnchor);
-      BottomBarMorphRegistry.instance.capsuleRect = origin & box.size;
-    });
-  }
-
-  /// 收缩态三件套（圆盘进度/停靠位/封面角度）的登记收口，直写
-  /// [BottomBarMorphRegistry] 的活字段。
-  ///
-  /// **不能走 build/postFrame**：收缩动画只重建卡片内层的 AnimatedBuilder，
-  /// 卡片本体（[_buildPlayerCard]）在收缩后不再 rebuild，postFrame 登记会停在
-  /// 收缩前的旧值 —— 交棒冻结取到 0，浮层首帧仍按展开胶囊盖住圆盘（真机
-  /// 报障「返回一瞬间变展开态」即此）。改为挂在 `_morph` 的 listener 上
-  /// （每个收缩 tick 与落定都同步），旋转角度另在 [_onSpinTick] 续写、停靠位
-  /// 在拖拽提交处续写。普通字段直写，无 notify、零重建成本。
-  void _registerCollapseState() {
-    if (inBottomBarFormFlight()) return;
-    // 与 capsuleRect 同口径的门控：只登记栈顶路由的结算态，防后台保活 tab 污染。
-    if (_capsuleRoute?.isCurrent != true) return;
-    final registry = BottomBarMorphRegistry.instance;
-    registry.capsuleCollapseT = _morph.value.clamp(0.0, 1.0);
-    registry.capsuleDockSide = kSecondaryPlayerDock.value;
-    registry.capsuleDiscAngle = _discAngle;
-  }
-
-  /// 封面的稳定内核：只随歌曲变化，形变与旋转逐帧都不重建它（见 [_buildMorph]
+  /// 封面的稳定内核：只随歌曲变化，形变逐帧都不重建它（见 [_buildMorph]
   /// 的实例短路）。裁剪盒即封面圆的实际边界，尺寸恒为 [_kCoverDecode]。
   Widget _coverCore(dynamic song) {
     return ClipOval(
@@ -2262,8 +2104,7 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   /// [_kCoverDecode]，ImageCache key 不随形变变化；封面可见尺寸的变化只由
   /// raster 上的 `Transform.scale` 承担，不触发重解码。
   ///
-  /// **旋转与形变解耦**：角度取累加的 [_discAngle]，形变进度只出现在
-  /// [_onSpinTick] 的转速调制里，所以收起→展开不会把封面倒回原位。
+  /// 封面在两态下都**不旋转**（圆盘态只是缩成圆，不做唱片自转）。
   Widget _cover(double t, Widget coverCore) {
     final coverVisible = _lerp(_kCoverDecode, 56.0, t);
     final coverScale = coverVisible / _kCoverDecode;
@@ -2288,15 +2129,14 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
             // 是"起点错位"的直接原因。
             //
             // 刻意包在 `Transform.scale` **外面**（仍在 58 的布局盒内）：
-            // 量到的是稳定的 58×58 外接方框，不随形变/旋转逐帧抖动（放进
+            // 量到的是稳定的 58×58 外接方框，不随形变逐帧抖动（放进
             // `Transform.scale` 里会让矩形每帧变化、每次都 `_bump` 形变层）。
             //
             // **上报的是「可见」矩形而不是布局盒**：本胶囊的封面是**正圆**
             // （胶囊态直径 58、圆盘态 56），而布局盒恒为 58。形变层按上报矩形
             // 当起点，若直接给 58 的盒子，圆盘态会从「比真身大 2dp 的方块」起飞。
             // 因此在这里按 `coverVisible / _kCoverDecode` 把盒子缩到可见尺寸；
-            // 圆角直接给半径（正圆），旋转角给当前唱片角 —— 三者一起构成
-            // 「正圆 + 当前角度」这个真实起点。
+            // 圆角直接给半径（正圆）；封面不旋转，旋转角用默认的 0。
             child: CoverGeometryProbe(
               // 迷你端探针：注册「不经 paint 重测」入口（胶囊在转场结束后往往
               // 不再产生新的 paint，见 [CoverGeometryProbe.isMiniSource]）。
@@ -2310,17 +2150,11 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
                     height: visible,
                   ),
                   cornerRadius: visible / 2,
-                  rotation: _discAngle,
                 );
               },
               child: Transform.scale(
                 scale: coverScale,
-                child: AnimatedBuilder(
-                  animation: _spin,
-                  builder: (context, child) =>
-                      Transform.rotate(angle: _discAngle, child: child),
-                  child: coverCore,
-                ),
+                child: coverCore,
               ),
             ),
           ),
@@ -2330,128 +2164,3 @@ class _SecondaryMiniPlayerState extends State<SecondaryMiniPlayer>
   }
 }
 
-/// 悬浮播放器的进度指示（设置页 [kSecondaryPlayerProgressEnabled] 可关）：**包边式**。
-///
-/// 进度沿胶囊**内缘**走一圈（底边 → 右半圆 → 顶边 → 左半圆），起点在封面正下方的
-/// 切点、顺时针按周长比例推进。选包边而不是"底边一条线"的三个理由：
-/// 1. 与胶囊同形状，不出现两端都不接边界的悬空线段；
-/// 2. 收起成圆盘时中心线轮廓**自动退化为正圆**（直边长度归零、半径吃掉高宽差）→
-///    两态是同一个元素的连续变形，不需要交叉淡入，形变中进度不跳位；
-/// 3. 3dp 描边恰好铺满封面与背景之间那圈 3dp bezel（见 [_kProgressStroke]），
-///    不压封面、不被圆角裁切。
-///
-/// 进度值**从 [progress] 现取**而非快照，配合 `CustomPaint(repaint:)`：2fps 的采样
-/// 只重绘这一层，不重建任何 widget（AGENTS §10.4.2）。
-class _SecondaryProgressPainter extends CustomPainter {
-  _SecondaryProgressPainter({
-    required this.progress,
-    required this.trackColor,
-    required this.activeColor,
-  }) : super(repaint: progress);
-
-  final ValueListenable<double> progress;
-  final Color trackColor;
-  final Color activeColor;
-
-  /// 中心线轮廓与周长。只在尺寸变化时重建（同一实例被 `repaint:` 反复触发时命中缓存）。
-  Size _rimSize = Size.zero;
-  Path _rimPath = Path();
-  PathMetric? _rimMetric;
-
-  /// 构造中心线轮廓：从底边左切点出发顺时针绕一圈。
-  ///
-  /// 自己拼 line/arc 而不用 `Path.addRRect`，是为了**确定**起点与绕行方向 ——
-  /// addRRect 的起点位置和绕向属实现细节，跨引擎版本不保证，而包边的"起点在封面
-  /// 下方"是设计的一部分。
-  void _buildRim(Size size) {
-    if (size == _rimSize && _rimMetric != null) return;
-    _rimSize = size;
-    final double radius = (size.height - _kProgressStroke) / 2;
-    final double cy = size.height / 2;
-    // 直边端点：左/右半圆圆心 x，中心线上下边界
-    final double xLeft = _kProgressInset + radius;
-    final double xRight = size.width - _kProgressInset - radius;
-    final double yBottom = size.height - _kProgressInset;
-    final double yTop = _kProgressInset;
-    final path = Path()
-      ..moveTo(xLeft, yBottom)
-      ..lineTo(xRight, yBottom)
-      // 右半圆：底(π/2) → 右(0) → 顶(-π/2)。画布 y 轴向下，负绕向即视觉顺时针。
-      ..arcTo(
-        Rect.fromCircle(center: Offset(xRight, cy), radius: radius),
-        math.pi / 2,
-        -math.pi,
-        false,
-      )
-      ..lineTo(xLeft, yTop)
-      // 左半圆：顶(-π/2) → 左(π) → 底(π/2)，回到起点
-      ..arcTo(
-        Rect.fromCircle(center: Offset(xLeft, cy), radius: radius),
-        -math.pi / 2,
-        -math.pi,
-        false,
-      )
-      ..close();
-    _rimPath = path;
-    for (final metric in path.computeMetrics()) {
-      _rimMetric = metric;
-      break;
-    }
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // 宽度不足一个描边直径时没有"环"可言（形变极短帧 / 异常约束）
-    if (size.width < size.height) return;
-    _buildRim(size);
-    final metric = _rimMetric;
-    if (metric == null) return;
-
-    canvas.drawPath(_rimPath, _stroke(trackColor));
-    final p = progress.value.clamp(0.0, 1.0);
-    if (p <= 0) return;
-    canvas.drawPath(
-      metric.extractPath(0, metric.length * p),
-      _stroke(activeColor),
-    );
-  }
-
-  Paint _stroke(Color color) => Paint()
-    ..color = color
-    ..style = PaintingStyle.stroke
-    ..strokeWidth = _kProgressStroke
-    ..strokeCap = StrokeCap.round;
-
-  @override
-  bool shouldRepaint(_SecondaryProgressPainter oldDelegate) =>
-      oldDelegate.trackColor != trackColor ||
-      oldDelegate.activeColor != activeColor;
-}
-
-/// 悬浮胶囊的**卡体**：可复用、自带订阅的子树。
-///
-/// 作为 [SecondaryMiniPlayer] 的 [ValueListenableBuilder] 的 `child:` 传入 ——
-/// 形态交叉过渡窗口（`0 < kBottomBarFormProgress < 1`）内，外层每帧只翻
-/// `Offstage` 标志，本 widget 实例不变，`Element.updateChild` 短路跳过整棵卡片的
-/// 重建（AGENTS §10：窗口帧不再逐帧重建约 50~80 节点）。
-///
-/// **订阅归属**（本次提取最容易做错的地方）：卡体的全部数据依赖
-/// （`context.watch<PlayerProvider>` / `context.watch<CarModeProvider>` /
-/// `context.watch<ThemeProvider>` / `Theme.of` …）都在
-/// [_SecondaryMiniPlayerState._buildPlayerCard] 里、且以**本 widget 的 `context`**
-/// 调用 —— 依赖因此挂在本 widget 的 Element 上，播放态 / 主题 / 车机模式变化仍会
-/// 触发本子树重建，不会退化成「提取之后不再刷新」。
-///
-/// **随 `standDown` 变化的部分不进本 widget**（`child` 只在**外层 State 重建**时
-/// 才换新实例，`standDown` 翻转不会让外层重建，放进来会失效）：让位期的驱动收口、
-/// 以及「飞行期不重挂驱动」的判据，均由外层 builder 与
-/// [_SecondaryMiniPlayerState._armDriversAtSettle] 承担；本 widget 内改读**实时的**
-/// [inBottomBarFormFlight]，随其自身重建（播放态等）自然取到当前窗口态。
-class _SecondaryPlayerCardBody extends StatelessWidget {
-  const _SecondaryPlayerCardBody(this._state);
-
-  final _SecondaryMiniPlayerState _state;
-
-  @override
-  Widget build(BuildContext context) => _state._buildPlayerCard(context);
-}

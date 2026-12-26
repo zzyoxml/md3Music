@@ -130,7 +130,7 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
     return Scaffold(
       extendBodyBehindAppBar: glassAppBarFloats(),
       appBar: ScrollAwareAppBar(
-        title: 'LaunchPad',
+        title: '启动台',
         tabId: 'launchpad',
         opaque: true,
         titleSpacing: sideGutter + AppSpacing.lg,
@@ -270,7 +270,7 @@ class _LaunchPadEditPanel extends StatelessWidget {
     return SafeArea(
       child: SizedBox(
         height: MediaQuery.sizeOf(context).height * 0.85,
-        child: const HomeTabManagerList(title: 'LaunchPad 管理', embedded: false),
+        child: const HomeTabManagerList(title: '启动台管理', embedded: false),
       ),
     );
   }

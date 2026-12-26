@@ -850,17 +850,20 @@ class _SoundsPageState extends State<SoundsPage> {
           ],
           if (_catalog == _SoundCatalog.community) ...[
             const Gap(AppSpacing.sm),
-            SegmentedButton<int?>(
-              segments: const [
-                ButtonSegment(value: null, label: Text('全部')),
-                ButtonSegment(value: 2, label: Text('蝰蛇官方')),
-                ButtonSegment(value: 3, label: Text('社区')),
+            M3EToggleButtonGroup(
+              actions: const [
+                M3EToggleButtonGroupAction(label: Text('全部')),
+                M3EToggleButtonGroupAction(label: Text('蝰蛇官方')),
+                M3EToggleButtonGroupAction(label: Text('社区')),
               ],
-              selected: {_classify},
-              onSelectionChanged: (v) => setState(() {
-                _classify = v.first;
-                _tag = null;
-              }),
+              selectedIndex: const [null, 2, 3].indexOf(_classify),
+              onSelectedIndexChanged: (index) {
+                if (index == null) return;
+                setState(() {
+                  _classify = const [null, 2, 3][index];
+                  _tag = null;
+                });
+              },
             ),
           ],
           const Gap(AppSpacing.sm),

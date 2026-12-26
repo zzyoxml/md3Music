@@ -206,7 +206,7 @@ class _AudiobookFreeLibraryPageState extends State<AudiobookFreeLibraryPage> {
           const Divider(height: 1),
           Expanded(
             child: _firstLoading
-                ? const Center(child: CircularProgressIndicator())
+                ? const Center(child: M3ELoadingIndicator())
                 : albums.isEmpty
                     ? _EmptyHint(hint: '该筛选条件下暂无免费听书')
                     : Md3PullToRefresh(

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:dpad/dpad.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
@@ -12,6 +13,7 @@ import '../../core/platform_capabilities.dart';
 import '../../core/services/folder_picker_service.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
+import '../../core/layout/floating_chrome_drop.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/page_title_alignment.dart';
 import '../../core/layout/page_layout.dart';
@@ -939,8 +941,16 @@ class _LibraryPageState extends State<LibraryPage>
               ),
             ],
           );
-    return Padding(
-      padding: EdgeInsets.only(bottom: playerInset + 12 + glassRaise),
+    return FloatingChromeDrop(
+      besidePlayer: true,
+      reserve: playerInset,
+      gap: 12,
+      builder: (context, drop, child) => Padding(
+        padding: EdgeInsets.only(
+          bottom: math.max(0.0, playerInset + 12 + glassRaise - drop),
+        ),
+        child: child,
+      ),
       child: ExcludeFocus(child: scanEntry),
     );
   }

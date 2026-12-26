@@ -18,6 +18,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart' show M3EToggleButtonGroup;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -34,6 +35,8 @@ import 'package:kupod_musicdisk/modules/user/listen_stats_page.dart';
 import 'package:kupod_musicdisk/modules/user/listen_wrapped_page.dart';
 import 'package:kupod_musicdisk/modules/user/play_history_page.dart';
 import 'package:kupod_musicdisk/modules/user/purchased_page.dart';
+import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/favorites_provider.dart';
 import 'package:kupod_musicdisk/providers/kugou_provider.dart';
 import 'package:kupod_musicdisk/providers/listen_stats_provider.dart';
@@ -164,6 +167,8 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          ChangeNotifierProvider(create: (_) => CarModeProvider()),
+          ChangeNotifierProvider(create: (_) => DeviceProvider()),
           ChangeNotifierProvider<KugouProvider>.value(value: kugou),
           ChangeNotifierProvider<ListenStatsProvider>(
             create: (_) => ListenStatsProvider(),
@@ -396,10 +401,7 @@ void main() {
       // 内容页铺满整屏（从 y=0 起），顶栏背后才有内容可被玻璃采样
       expect(tester.getRect(find.byType(SingleChildScrollView).first).top, 0);
       // 切换条是 Positioned 浮层，落在栏底之下而不是占 body 顶部。
-      // 分段控件的泛型参数是页面私有枚举，只能按 runtimeType 前缀找。
-      final switchFinder = find.byWidgetPredicate(
-        (w) => w.runtimeType.toString().startsWith('SegmentedButton'),
-      );
+      final switchFinder = find.byType(M3EToggleButtonGroup);
       expect(switchFinder, findsOneWidget);
       final switchRect = tester.getRect(switchFinder);
       expect(switchRect.top, greaterThanOrEqualTo(appBarBottomOf(tester)),

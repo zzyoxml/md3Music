@@ -398,7 +398,7 @@ class DesktopTwoPane extends StatefulWidget {
     this.history,
     this.emptyState,
   this.responsive = false,
-    this.masterFooter,
+    this.masterBuilder,
     this.onDetailFullscreenChanged,
   });
 
@@ -420,13 +420,8 @@ class DesktopTwoPane extends StatefulWidget {
   /// 响应式壳层在窄窗将详情栈铺满；桌面外壳保持原来的固定双栏。
   final bool responsive;
 
-  /// 主列表列**底部**的固定槽（默认 null = 不占位，行为与从前一致）。
-  ///
-  /// 用途：一级页面退回底部常驻播放条、而二级页面仍用悬浮条时，常驻条必须只占
-  /// 左栏宽度 —— 挂在壳层底部会横贯两栏，右栏就会出现「悬浮条 + 全宽常驻条」上下
-  /// 两条。放进 master 列则天然跟随分隔条拖拽，且窄窗退化成单栏时 master 就是
-  /// 全宽，槽也随之全宽，不会与 [resolvePaneGeometry] 的判定错配。
-  final Widget? masterFooter;
+  /// 自訂左欄外殼（底欄等）；null = 不加外殼。
+  final Widget Function(Widget master)? masterBuilder;
 
   /// 详情面板是否**独占整宽**（单栏态：详情铺满、master 被遮住）时回调。
   ///
@@ -634,12 +629,8 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
     _settings.setDesktopDetailRatio(_masterFraction);
   }
 
-  /// 把 [DesktopTwoPane.masterFooter] 贴在主列表列底部（不传槽时原样返回）。
-  Widget _withMasterFooter(Widget master) {
-    final footer = widget.masterFooter;
-    if (footer == null) return master;
-    return Column(children: [Expanded(child: master), footer]);
-  }
+  Widget _wrapMaster(Widget master) =>
+      widget.masterBuilder?.call(master) ?? master;
 
   /// 折叠屏 / 多屏分栏诊断日志（`[FoldLayout]`，仅 debug 构建）。
   ///
@@ -744,7 +735,7 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
                     offstage: masterHidden,
                     child: TickerMode(
                       enabled: !masterHidden,
-                      child: _withMasterFooter(
+                      child: _wrapMaster(
                         ContentWidth(child: widget.master),
                       ),
                     ),
@@ -820,7 +811,7 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
           twoPane: true,
           child: Row(
             children: [
-              SizedBox(width: masterW, child: _withMasterFooter(widget.master)),
+              SizedBox(width: masterW, child: _wrapMaster(widget.master)),
               ResizableSplitter(
                 onDelta: _onDelta,
                 onDragEnd: _persist,
@@ -902,12 +893,11 @@ class _PaneDetailRoute<T> extends MaterialPageRoute<T> {
     if (navigator?.userGestureInProgress ?? false) {
       return PredictiveBackProgressBuilder(
         animation: animation,
-        commitExitFraction: 0.25,
+        commitExitFraction: 0.5,
         child: RepaintBoundary(child: child),
         frameBuilder: (context, progress, commitExit, content) =>
             buildAppPredictiveBackVisual(
               context: context,
-              style: kPredictiveBackAnimationStyle.value,
               progress: progress,
               commitExit: commitExit,
               child: content,

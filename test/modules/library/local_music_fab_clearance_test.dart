@@ -41,16 +41,12 @@ void main() {
     installFakeSecureStorage();
     // 玻璃 + 悬浮形态全开（与真实 app 的 apply 口径一致）。
     kLiquidGlassEnabled.value = true;
-    kSecondaryPlayerEnabled.value = true;
-    kSecondaryPlayerOnPrimaryPages.value = true;
     glassDockSlotHeight = 94;
   });
 
   tearDown(() {
     uninstallFakeSecureStorage();
     kLiquidGlassEnabled.value = false;
-    kSecondaryPlayerEnabled.value = false;
-    kSecondaryPlayerOnPrimaryPages.value = false;
     glassDockSlotHeight = 0;
   });
 

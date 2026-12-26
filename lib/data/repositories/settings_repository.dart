@@ -6,7 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/accompany/accompany_source.dart';
-import '../../core/navigation/predictive_back_style.dart';
 import '../../core/services/app_icon_service.dart';
 import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
@@ -269,22 +268,6 @@ class SettingsRepository {
     await prefs.setBool(desktopModeEnabledPreferenceKey, enabled);
   }
 
-  /// 悬浮迷你播放器（二级页面底部悬浮播放条）总开关。
-  /// 默认关闭；开启后在主页与二级页面使用悬浮播放条。
-  static const String secondaryPlayerEnabledPreferenceKey =
-      'settings_secondary_player_enabled';
-
-  /// 是否启用悬浮迷你播放器。未设置时默认关闭。
-  Future<bool> getSecondaryPlayerEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(secondaryPlayerEnabledPreferenceKey) ?? false;
-  }
-
-  Future<void> setSecondaryPlayerEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(secondaryPlayerEnabledPreferenceKey, enabled);
-  }
-
   /// 液态玻璃外观总开关。默认关闭；开启后底栏 / 悬浮播放器 /
   /// 页面按钮改用 iOS 风格玻璃绘制，关闭时界面与原来完全一致。
   /// Android 手机版与 Windows 桌面版生效（TV 不显示该设置）。
@@ -349,42 +332,6 @@ class SettingsRepository {
     await prefs.setBool(cloudUploadMatchEnabledPreferenceKey, enabled);
   }
 
-  /// Android 预测性返回手势（predictive back）总开关。
-  /// 默认关闭；开启后使用标准 Android 路由过渡的页面在系统返回手势期间
-  /// 实时预览上一页（需 Android 14+ 且手势导航；不满足时行为与关闭一致）。
-  static const String predictiveBackEnabledPreferenceKey =
-      'settings_predictive_back_enabled';
-
-  /// 是否启用预测性返回手势。未设置时默认关闭。
-  Future<bool> getPredictiveBackEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(predictiveBackEnabledPreferenceKey) ?? false;
-  }
-
-  Future<void> setPredictiveBackEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(predictiveBackEnabledPreferenceKey, enabled);
-  }
-
-  /// 预测性返回手势跟手动画风格。
-  static const String predictiveBackAnimationPreferenceKey =
-      'settings_predictive_back_animation';
-
-  /// 读取预测性返回动画风格；未设置或未知值回落到经典轻移缩放。
-  Future<PredictiveBackAnimationStyle> getPredictiveBackAnimation() async {
-    final prefs = await SharedPreferences.getInstance();
-    return PredictiveBackAnimationStyle.fromStorage(
-      prefs.getString(predictiveBackAnimationPreferenceKey),
-    );
-  }
-
-  Future<void> setPredictiveBackAnimation(
-    PredictiveBackAnimationStyle style,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(predictiveBackAnimationPreferenceKey, style.name);
-  }
-
   /// 定时关闭「结束后减少待机耗电」开关（定时关闭弹层内切换）。
   /// 默认关闭；开启后定时到点（含「播完当前歌曲」收尾）在停播落盘之后
   /// 停止本地 Rust 服务并结束应用任务，不驻留后台。
@@ -400,20 +347,6 @@ class SettingsRepository {
   Future<void> setSleepTimerKillBackground(bool enabled) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(sleepTimerKillBackgroundPreferenceKey, enabled);
-  }
-
-  /// 歌单封面连贯过渡总开关（列表卡片封面飞进详情页头）。默认开启。
-  static const String playlistCoverTransitionEnabledPreferenceKey =
-      'settings_playlist_cover_transition_enabled';
-
-  Future<bool> getPlaylistCoverTransitionEnabled() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(playlistCoverTransitionEnabledPreferenceKey) ?? true;
-  }
-
-  Future<void> setPlaylistCoverTransitionEnabled(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(playlistCoverTransitionEnabledPreferenceKey, enabled);
   }
 
   /// 歌单详情页 A-Z 拖动索引条开关（右侧字母快速滚动条）。默认关闭。
@@ -464,20 +397,6 @@ class SettingsRepository {
     await prefs.setBool(secondaryPlayerProgressPreferenceKey, enabled);
   }
 
-  /// 一级页面是否也用悬浮底栏（false = 一级页面退回底部常驻条）。默认开启。
-  static const String secondaryPlayerOnPrimaryPreferenceKey =
-      'settings_secondary_player_on_primary';
-
-  Future<bool> getSecondaryPlayerOnPrimary() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(secondaryPlayerOnPrimaryPreferenceKey) ?? true;
-  }
-
-  Future<void> setSecondaryPlayerOnPrimary(bool enabled) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(secondaryPlayerOnPrimaryPreferenceKey, enabled);
-  }
-
   /// 二级页面（及以后）是否收起底部导航栏。**默认 true（隐藏）**。
   ///
   /// 「二级页面」的认定与悬浮播放条共用一条判据（`page_title_alignment.dart` 的
@@ -497,7 +416,8 @@ class SettingsRepository {
     await prefs.setBool(hideNavBarOnSecondaryPreferenceKey, enabled);
   }
 
-  /// 主界面纵向滚动时底部导航栏是否**跟手收起**。**默认 false（关闭）**。
+  /// 主界面纵向滚动时底部导航栏是否**跟手收起**。默认开启；液态玻璃默认关闭
+  /// （由「滚动时播放条下沉」负责）。
   ///
   /// 只管竖屏底部 NavigationBar：横屏侧边 rail / 桌面外壳 / TV 顶栏都不参与。
   /// 与 [hideNavBarOnSecondaryPreferenceKey] 那套转场收起相互独立（见
@@ -505,9 +425,13 @@ class SettingsRepository {
   static const String navBarScrollCollapsePreferenceKey =
       'settings_navbar_scroll_collapse';
 
+  static bool navBarScrollCollapseOf(SharedPreferences prefs) =>
+      prefs.getBool(navBarScrollCollapsePreferenceKey) ??
+      !(prefs.getBool('settings_liquid_glass_enabled') ?? false);
+
   Future<bool> getNavBarScrollCollapseEnabled() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(navBarScrollCollapsePreferenceKey) ?? false;
+    return navBarScrollCollapseOf(prefs);
   }
 
   Future<void> setNavBarScrollCollapseEnabled(bool enabled) async {

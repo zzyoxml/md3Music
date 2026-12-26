@@ -140,7 +140,10 @@ internal object SystemMediaControlResolver {
     private fun launch(context: Context, target: LaunchTarget): Boolean = when (target) {
         LaunchTarget.MI_PLAY -> startExplicit(context, miPlayIntent())
         LaunchTarget.SAMSUNG_MEDIA -> startExplicit(context, samsungMediaIntent())
-        LaunchTarget.OUTPUT_SWITCHER_API_34 -> showOutputSwitcherApi34(context)
+        // 候选列表已按 sdkInt 分档；此处再显式判断，让 lint(NewApi) 能识别版本保护。
+        LaunchTarget.OUTPUT_SWITCHER_API_34 ->
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                showOutputSwitcherApi34(context)
         LaunchTarget.SYSTEM_UI_DIALOG ->
             startSystemDialog(context, systemUiDialogIntent(context))
         LaunchTarget.SETTINGS_MEDIA_OUTPUT ->

@@ -139,22 +139,20 @@ class _ListenStatsPageState extends State<ListenStatsPage> {
         AppSpacing.lg,
         0,
       ),
-      child: SegmentedButton<_StatsSource>(
-        segments: const [
-          ButtonSegment(
-            value: _StatsSource.cloud,
-            label: Text('云端'),
-            icon: Icon(Icons.cloud_outlined),
-          ),
-          ButtonSegment(
-            value: _StatsSource.local,
-            label: Text('本地'),
-            icon: Icon(Icons.smartphone_outlined),
-          ),
+      child: M3EToggleButtonGroup(
+        actions: const [
+          M3EToggleButtonGroupAction(label: Text('云端'), icon: Icon(Icons.cloud_outlined)),
+          M3EToggleButtonGroupAction(label: Text('本地'), icon: Icon(Icons.smartphone_outlined)),
         ],
-        selected: {_source},
-        onSelectionChanged: (selection) =>
-            setState(() => _source = selection.first),
+        selectedIndex: _source == _StatsSource.cloud ? 0 : 1,
+        onSelectedIndexChanged: (index) {
+          if (index == null) return;
+          setState(
+            () => _source = index == 0
+                ? _StatsSource.cloud
+                : _StatsSource.local,
+          );
+        },
       ),
     );
   }

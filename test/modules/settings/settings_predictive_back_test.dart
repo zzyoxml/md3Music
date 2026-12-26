@@ -2,12 +2,12 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:kupod_musicdisk/core/theme/app_dimens.dart';
 import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
 import 'package:kupod_musicdisk/core/navigation/back_coordinator.dart';
 import 'package:kupod_musicdisk/core/navigation/back_intent.dart';
 import 'package:kupod_musicdisk/core/navigation/back_target_registry.dart';
 import 'package:kupod_musicdisk/modules/settings/settings_page.dart';
-import 'package:kupod_musicdisk/widgets/glass/glass_controls.dart';
 import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
 import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/theme_provider.dart';
@@ -186,53 +186,27 @@ void main() {
         reason: '右栏底层预览总览空态');
     expect(find.text('屏幕与视频'), findsOneWidget,
         reason: '当前右栏内容仍在场并跟手');
+    // 跟手层须自带不透明底色并铺满右栏，否则两层内容会叠在一起。
+    final surface = find.byKey(
+      const ValueKey('settings-predictive-detail-surface'),
+    );
+    expect(tester.widget<Material>(surface).color!.a, 1.0);
+    expect(
+      find.descendant(of: surface, matching: find.text('屏幕与视频')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: surface, matching: find.text('从左侧选择分类进行配置')),
+      findsNothing,
+    );
+    expect(
+      tester.getSize(surface).width,
+      900 - AppLayout.twoPaneMasterWidth - 1,
+    );
     await sim.commit();
     await tester.pumpAndSettle();
     expect(find.text('从左侧选择分类进行配置'), findsOneWidget);
     expect(find.text('屏幕与视频'), findsNothing);
     expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('开启预测性返回后界面背景开关与选图入口被禁用', (tester) async {
-    DesktopLyricService.instance.cancelNativeSyncProbeForTesting();
-    final paths = PathProviderPlatform.instance;
-    PathProviderPlatform.instance = _TestPaths();
-    addTearDown(() => PathProviderPlatform.instance = paths);
-    SharedPreferences.setMockInitialValues({});
-    kPredictiveBackEnabled.value = true;
-    addTearDown(() => kPredictiveBackEnabled.value = false);
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(400, 900);
-    addTearDown(tester.view.reset);
-
-    await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider(create: (_) => ThemeProvider()),
-          ChangeNotifierProvider(create: (_) => DeviceProvider()),
-          ChangeNotifierProvider(create: (_) => CarModeProvider()),
-          ChangeNotifierProvider(create: (_) => TabConfigProvider()),
-        ],
-        child: const MaterialApp(home: SettingsPage()),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.widgetWithText(ListTile, '外观'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(ListTile, '界面背景'));
-    await tester.pumpAndSettle();
-
-    final switchTile = tester.widget<AppSwitchTile>(
-      find.widgetWithText(AppSwitchTile, '启用自定义背景图片'),
-    );
-    expect(switchTile.onChanged, isNull);
-    expect(switchTile.value, isFalse);
-    expect(find.text('预测性返回手势开启时不可用，请先关闭预测性返回'), findsOneWidget);
-    final pickTile = tester.widget<ListTile>(
-      find.widgetWithText(ListTile, '选择背景图片'),
-    );
-    expect(pickTile.onTap, isNull);
-    expect(pickTile.enabled, isFalse);
   });
 }

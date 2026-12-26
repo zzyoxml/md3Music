@@ -28,6 +28,8 @@ import 'package:kupod_musicdisk/core/glass/glass_localizations.dart';
 import 'package:kupod_musicdisk/core/glass/glass_mode.dart';
 import 'package:kupod_musicdisk/core/glass/glass_style.dart';
 import 'package:kupod_musicdisk/modules/user/favorites_page.dart';
+import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
+import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/playlist_collection_notifier.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
 import 'package:kupod_musicdisk/providers/tab_config_provider.dart';
@@ -153,6 +155,8 @@ void main() {
     await tester.pumpWidget(
       MultiProvider(
         providers: [
+          ChangeNotifierProvider(create: (_) => CarModeProvider()),
+          ChangeNotifierProvider(create: (_) => DeviceProvider()),
           ChangeNotifierProvider<PlaylistCollectionNotifier>.value(
             value: notifier,
           ),

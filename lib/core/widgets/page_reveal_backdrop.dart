@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import '../layout/responsive_layout.dart' show kSecondaryPlayerEnabled;
+import '../build_flags.dart';
 
 /// 背景页完全展开后的缩放比例（观感调参点）。
 ///
@@ -22,10 +22,7 @@ const double kPageRevealScaleEnd = 0.93;
 ///
 /// 圆角：缩放外层按设备上报的屏幕 r 角（`MediaQuery.displayCornerRadiiOf`）
 /// 裁剪**上两角**——内容区顶边贴屏幕顶，裁上角才不出现尖锐方角；底边是否贴
-/// 屏幕底随 miniplayer 形态分岔——**悬浮 miniplayer**（[kSecondaryPlayerEnabled]）
-/// 启用时常驻条不存在、内容区底边落到屏幕底缘，下方两角也按设备 r 角裁；
-/// 普通 miniplayer 时底边在屏幕内部（底栏与常驻条挂在下方），不裁底角，
-/// 否则会把列表底部裁出大弧。可信度判定与 `player_panel_frame.dart` 的
+/// 屏幕底见 [clipBottom]。可信度判定与 `player_panel_frame.dart` 的
 /// `resolvePanelScreenRadii` 同口径：只有部分角有值（小窗 / 分屏，窗口没铺满
 /// 显示屏）时按方角处理，免得裁出「左方右圆」。
 ///
@@ -37,10 +34,15 @@ class PageRevealBackdrop extends StatelessWidget {
     super.key,
     required this.expansion,
     required this.child,
+    this.clipBottom,
   });
 
   /// 背景内容区（tab 内容、页面顶栏等；不含底部 chrome 区）。
   final Widget child;
+
+  /// 下方兩角是否裁圓；null = 裁（TV 除外）。內容底邊不在螢幕底緣時傳
+  /// false，否則會把列表底部裁出大弧。
+  final bool? clipBottom;
 
   /// 展开进度 0..1（通常为全局 `playerExpansion`）。
   final ValueListenable<double> expansion;
@@ -49,8 +51,7 @@ class PageRevealBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return ListenableBuilder(
-      // 悬浮形态开关一并订阅：裁剪口径（下方两角是否启用）随它切换。
-      listenable: Listenable.merge([expansion, kSecondaryPlayerEnabled]),
+      listenable: expansion,
       // 活页子树一次构建：逐帧只重建下面的薄包装。
       child: child,
       builder: (context, child) {
@@ -58,16 +59,12 @@ class PageRevealBackdrop extends StatelessWidget {
         // 静止态 / 减弱动态效果：原样直出，零成本。
         if (reduceMotion || p <= 0.0) return child!;
         // 缩放与裁剪：clip 在缩放外层（屏幕空间）。上两角恒按屏幕 r 角裁——
-        // 内容区顶边贴屏幕顶，上角裁圆才不尖锐；下方两角**只在悬浮 miniplayer
-        // 形态启用**（[kSecondaryPlayerEnabled]）：此时常驻条不存在、内容区
-        // 底边落到屏幕底缘，方角会硬切断设备圆角。普通 miniplayer 时底边在
-        // 屏幕内部（底栏与常驻条挂在下方），按屏幕下缘 r 角裁会把列表底部
-        // 裁出大弧（真机反馈：迷你条上方出现大 r 角裁切内容）。
+        // 内容区顶边贴屏幕顶，上角裁圆才不尖锐；下方两角见 [clipBottom]。
         final scale = ui.lerpDouble(1.0, kPageRevealScaleEnd, p)!;
         final radii = trustedScreenRadii(
           MediaQuery.displayCornerRadiiOf(context),
         );
-        final bool clipBottom = kSecondaryPlayerEnabled.value;
+        final bool clipBottom = this.clipBottom ?? !kTvBuild;
         // **裁剪必须在缩放层之内**：内容区缩到 kPageRevealScaleEnd 后四角向内
         // 缩进约 3.5%，此时若 clip 在外层（屏幕空间），裁的是**屏幕四角**，
         // 而内容块自己的四角落在裁剪弧之内 → 看起来仍是直角（真机报障

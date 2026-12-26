@@ -900,10 +900,8 @@ class _CoverFlowViewState extends State<_CoverFlowView>
   /// 信息条应让出的玻璃 Dock 抬升量（dp，见底部 [Positioned] 处的说明）。
   ///
   /// 与悬浮胶囊同一份口径：[resolveGlassDockRaise] 按 Dock 收起进度连续衰减，
-  /// 收起/恢复全程文字与胶囊保持恒定间隙。门控与胶囊存在性对齐：悬浮形态
-  /// 开关关闭（回落底部常驻条，不渲染胶囊）或沉浸（无 Dock）时返回 0。
+  /// 收起/恢复全程文字与胶囊保持恒定间隙。沉浸（无 Dock）时返回 0。
   double _glassDockRaiseForInfoBar(BuildContext context) {
-    if (!kSecondaryPlayerEnabled.value) return 0.0;
     return resolveGlassDockRaise(
       glassShell: kLiquidGlassSupported && kLiquidGlassEnabled.value,
       chromeCollapse: BottomChromeScope.chromeCollapseOf(context),

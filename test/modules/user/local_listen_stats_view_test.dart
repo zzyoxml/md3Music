@@ -204,11 +204,11 @@ void main() {
     await pumpView(tester);
     expect(provider.selectedRange, LocalListenStatsRange.month);
 
-    await tester.tap(find.text('今年'));
+    await tester.tap(find.text('今年').hitTestable());
     await tester.pump(const Duration(milliseconds: 50));
     expect(provider.selectedRange, LocalListenStatsRange.year);
 
-    await tester.tap(find.text('全部'));
+    await tester.tap(find.text('全部').hitTestable());
     await tester.pump(const Duration(milliseconds: 50));
     expect(provider.selectedRange, LocalListenStatsRange.all);
     // 切换收敛后榜单仍正常渲染

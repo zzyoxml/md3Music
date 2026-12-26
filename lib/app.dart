@@ -6,12 +6,8 @@ import 'package:dpad/dpad.dart';
 import 'package:flutter/foundation.dart'
     show
         defaultTargetPlatform,
-        kDebugMode,
         kIsWeb,
-        kProfileMode,
-        TargetPlatform,
-        ValueListenable;
-import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
+        TargetPlatform;
 import 'package:flutter_localizations/flutter_localizations.dart';
 // material_ui 自带一份 GlobalMaterialLocalizations（与 flutter_localizations
 // 同名不同库），hide 掉统一用 flutter_localizations 的官方那份。
@@ -28,17 +24,16 @@ import 'core/glass/glass_localizations.dart';
 import 'core/glass/glass_mode.dart';
 import 'core/glass/glass_style.dart';
 import 'core/layout/adaptive_navigator.dart';
+import 'core/layout/covered_navigation.dart';
 import 'core/layout/desktop_shell.dart';
-import 'core/layout/ime_collapse.dart';
 import 'core/layout/page_layout.dart';
-import 'core/layout/page_title_alignment.dart';
 import 'core/layout/responsive_layout.dart';
 import 'core/layout/responsive_shell.dart';
 import 'core/layout/tv_shell.dart';
 import 'core/layout/ui_density.dart';
 import 'core/navigation/back_coordinator.dart';
 import 'core/navigation/back_intent.dart';
-import 'core/navigation/predictive_back_style.dart';
+import 'core/navigation/system_back_scope.dart';
 import 'core/remote/tv_exit_confirm_dialog.dart';
 import 'core/remote/tv_focus_highlight.dart';
 import 'core/remote/tv_ime_guard.dart';
@@ -61,7 +56,7 @@ import 'core/services/wallpaper_video.dart';
 import 'core/services/startup_auto_play.dart';
 import 'core/services/windows_fullscreen.dart';
 import 'core/services/windows_taskbar_sync.dart';
-import 'core/theme/app_theme.dart';
+import 'core/theme/app_theme_builder.dart';
 import 'core/theme/motion_constants.dart';
 import 'core/utils/artwork_color_extractor.dart';
 import 'core/utils/app_toast.dart';
@@ -75,7 +70,6 @@ import 'core/widgets/windows_window_frame.dart';
 import 'data/models/playlist.dart';
 import 'data/models/song.dart';
 import 'data/repositories/settings_repository.dart';
-import 'services/kugou_api/kugou_api_client.dart';
 import 'services/kugou_api/listen_together_models.dart';
 import 'main.dart'
     show
@@ -109,7 +103,6 @@ import 'modules/player/full_player.dart';
 import 'modules/player/full_player_route.dart';
 import 'modules/player/player_zen_bridge.dart';
 import 'modules/player/mini_player.dart';
-import 'modules/player/bottom_bar_morph_overlay.dart';
 import 'modules/player/player_drag_overlay.dart';
 import 'widgets/playlist_cover_hero.dart';
 import 'widgets/player_seek_bar.dart';
@@ -160,17 +153,6 @@ import 'providers/car_mode_provider.dart';
 import 'providers/listen_together_provider.dart';
 import 'services/kugou_server.dart';
 import 'widgets/dlna_casting_overlay.dart';
-
-/// 形态交棒取证日志的生效档（debug + profile）。
-///
-/// 判据与 `player_cover_morph.dart` 的 `coverMorphPerfLogEnabled` **必须同源**，
-/// 那里已记录过教训：只认 `kDebugMode` 的话 profile 包一行都不出，而真机复测
-/// 性能与残条类报障用的正是 profile 档（`debugPrint` 在 profile 会照常进 logcat，
-/// 加这道闸只是为了 release 侧把这行常量折叠掉、不留在产物里）。
-///
-/// 独立命名而非复用那个常量：它属「封面形变仪表」的开关，形态交棒是另一台仪表，
-/// 借名会让读代码的人误以为两者的开/关是同一件事。要合并请一起合并两处定义。
-const bool _barFormLogEnabled = kDebugMode || kProfileMode;
 
 /// 任务控制通道（MainActivity）：`moveToBack` 挂后台、`exitApp` 停服务后
 /// 结束任务回桌面。两处调用共用同一个通道名，避免字符串漂移。
@@ -387,14 +369,11 @@ class _AppViewState extends State<_AppView> {
   /// 全局唯一的预测性返回协调器（整个应用生命周期只有一个观察者）。
   late final BackCoordinator _backCoordinator;
 
-  /// 只在 Android 非 TV、总开关开启时接管预测手势；关闭时完全回退既有路径。
+  /// 只在 Android 非 TV 接管预测手势；是否有手势由系统决定，App 内不另设开关。
   bool _predictiveBackRuntimeEnabled() {
     return !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
-        !kTvBuild &&
-        kPredictiveBackEnabled.value &&
-        kPredictiveBackAnimationStyle.value !=
-            PredictiveBackAnimationStyle.systemDefault;
+        !kTvBuild;
   }
 
   @override
@@ -403,10 +382,6 @@ class _AppViewState extends State<_AppView> {
     _backCoordinator = BackCoordinator(
       isEnabled: _predictiveBackRuntimeEnabled,
     )..attach();
-    // 启动时若预测性返回已处于开启态（或测试预置），立刻同步禁用自定义背景。
-    context.read<ThemeProvider>().setBackgroundImageSuppressedByPredictiveBack(
-      kPredictiveBackEnabled.value,
-    );
     // 桌面快捷方式由 ShortcutConfigProvider 配置驱动（支持排序+开关），
     // 监听其变更并重新注册 Android 长按应用图标 Shortcut items。
     // 冷启动时 provider 可能尚未异步加载完成，先按默认配置应用一次，
@@ -452,11 +427,6 @@ class _AppViewState extends State<_AppView> {
       // 确定过期才复用账号过期弹窗（无网络/未知不弹）。
       LoginExpiryMonitor.instance.attach();
     });
-    // 预测性返回 + 封面连贯过渡：两个开关互斥，冷启动一起载入并纠正历史同开的值
-    // （裁决见 resolveCoverBackExclusivity，封面连贯过渡优先）。
-    unawaited(_loadCoverAndBackSwitches());
-    kPredictiveBackEnabled.addListener(_onPredictiveBackChanged);
-    kPredictiveBackAnimationStyle.addListener(_onPredictiveBackChanged);
     // Windows：F11 全局快捷键 + 启动时校正全屏状态镜像（原生窗口可能被
     // 上次会话/外部工具改成全屏，标题栏按钮要按真实状态显示）。
     _windowsF11Dispose = installWindowsF11Handler(
@@ -645,53 +615,9 @@ class _AppViewState extends State<_AppView> {
     context.read<ThemeProvider>().setBackgroundSeedColor(color);
   }
 
-  /// 冷启动一起载入互斥开关与预测性返回动画风格：预测性返回（写
-  /// [kPredictiveBackEnabled] / [kPredictiveBackAnimationStyle]，主题据此
-  /// 切 pageTransitionsTheme）与封面连贯过渡（写 [kPlaylistCoverTransitionEnabled]，
-  /// `PlaylistCoverHero` 读它决定是否起飞）。
-  ///
-  /// 两个都开是互斥上线前的存量状态：按 `resolveCoverBackExclusivity` 裁决（封面
-  /// 连贯过渡优先），并把修正后的预测性返回**写回持久化**，这样进设置页看到的就是
-  /// 互斥后的状态，不会出现「两个都开着但其中一个实际没生效」。
-  Future<void> _loadCoverAndBackSwitches() async {
-    final repo = SettingsRepository();
-    final styleFuture = repo.getPredictiveBackAnimation();
-    final results = await Future.wait<bool>([
-      repo.getPredictiveBackEnabled(),
-      repo.getPlaylistCoverTransitionEnabled(),
-    ]);
-    final style = await styleFuture;
-    final resolved = resolveCoverBackExclusivity(
-      coverTransition: results[1],
-      predictiveBack: results[0],
-    );
-    if (resolved.predictiveBack != results[0]) {
-      await repo.setPredictiveBackEnabled(resolved.predictiveBack);
-    }
-    if (kPredictiveBackEnabled.value != resolved.predictiveBack) {
-      kPredictiveBackEnabled.value = resolved.predictiveBack;
-    }
-    if (kPredictiveBackAnimationStyle.value != style) {
-      kPredictiveBackAnimationStyle.value = style;
-    }
-    if (kPlaylistCoverTransitionEnabled.value != resolved.coverTransition) {
-      kPlaylistCoverTransitionEnabled.value = resolved.coverTransition;
-    }
-  }
-
-  /// 预测性返回开关变化 → 重建 MaterialApp（换 pageTransitionsTheme），并同步
-  /// 禁用/恢复自定义背景。
-  void _onPredictiveBackChanged() {
-    if (!mounted) return;
-    context.read<ThemeProvider>().setBackgroundImageSuppressedByPredictiveBack(
-      kPredictiveBackEnabled.value,
-    );
-    setState(() {});
-  }
-
   /// TV 返回键收口：能 pop 则 pop（返回 true 表示已消费）；
   /// 根路由返回 false 交回系统默认 —— 由 [_MainLayout] 根 [PopScope]
-  /// 走既有退出流程（回首页 → 双击返回挂后台，不允许一下退出）。
+  /// 走既有退出流程（回首页 → 弹出退出确认菜单）。
   ///
   /// **pop 之前先询问播放页**（2026-10-20 真机补的兜底）：播放页内的
   /// `TvPlayerBackInterceptor` 靠「焦点节点 → ancestors 向上」收按键，焦点一旦
@@ -881,8 +807,6 @@ class _AppViewState extends State<_AppView> {
     _shortcutConfig?.removeListener(_applyDesktopShortcuts);
     _playerProvider?.removeListener(_onPlayerChanged);
     _backgroundThemeProvider?.removeListener(_onBackgroundChanged);
-    kPredictiveBackEnabled.removeListener(_onPredictiveBackChanged);
-    kPredictiveBackAnimationStyle.removeListener(_onPredictiveBackChanged);
     WindowsTaskbarSync.instance.detach();
     super.dispose();
   }
@@ -907,11 +831,6 @@ class _AppViewState extends State<_AppView> {
   @override
   Widget build(BuildContext context) {
     final themeProvider = context.watch<ThemeProvider>();
-    // 当前生效的 fontFamily：system 模式为 null（让 Flutter 走系统字体链），
-    // bundled/custom 模式为对应字体名。加载失败时降级为 null。
-    final fontFamily = themeProvider.effectiveFontFamily;
-    final predictiveBack = kPredictiveBackEnabled.value;
-    final predictiveBackStyle = kPredictiveBackAnimationStyle.value;
 
     return BackCoordinatorScope(
       coordinator: _backCoordinator,
@@ -933,35 +852,10 @@ class _AppViewState extends State<_AppView> {
       // 动态生成（支持「莫奈色」开关切换系统主色）。
       // darkTheme 额外接收 useOledBlack 开关，开启时 surface 系列覆盖为纯黑。
       // fontFamily 透传给 ThemeData，影响所有 Material Widget 的默认字体。
-      // 启用自定义背景图时，通过 _applyBackgroundOverrides 把主要表面改为透明，
+      // 启用自定义背景图时，通过 [buildAppTheme] 把主要表面改为透明，
       // 让底层 AppBackgroundLayer 的模糊背景图透出。
-      theme: _applyBackgroundOverrides(
-        AppTheme.lightThemeFromSeed(
-          themeProvider.effectiveSeedColor,
-          fontFamily: fontFamily,
-          textColor: themeProvider.customTextColor,
-          emphasized: themeProvider.emphasizedTypographyEnabled,
-          labelBehavior: themeProvider.navLabelBehavior,
-          predictiveBack: predictiveBack,
-          predictiveBackStyle: predictiveBackStyle,
-          schemeVariant: themeProvider.colorSchemeVariant,
-        ),
-        themeProvider,
-      ),
-      darkTheme: _applyBackgroundOverrides(
-        AppTheme.darkThemeFromSeed(
-          themeProvider.effectiveSeedColor,
-          useOledBlack: themeProvider.useOledBlack,
-          fontFamily: fontFamily,
-          textColor: themeProvider.customTextColor,
-          emphasized: themeProvider.emphasizedTypographyEnabled,
-          labelBehavior: themeProvider.navLabelBehavior,
-          predictiveBack: predictiveBack,
-          predictiveBackStyle: predictiveBackStyle,
-          schemeVariant: themeProvider.colorSchemeVariant,
-        ),
-        themeProvider,
-      ),
+      theme: buildAppTheme(themeProvider, Brightness.light),
+      darkTheme: buildAppTheme(themeProvider, Brightness.dark),
       themeMode: _effectiveThemeMode(context, themeProvider),
       // 封面取色驱动的主题切换（切歌 → 封面主色 → ThemeProvider → 这里）在
       // 视频观感里明显慢于封面滑动：封面先滑到位、标题随后、背景色最后收敛。
@@ -970,8 +864,8 @@ class _AppViewState extends State<_AppView> {
       //
       // **这是全局改动**：手动切深色模式、换主题色等也会走 520ms。若验收时
       // 觉得其它入口变拖沓，把它调回 300ms 左右即可（只影响观感，不影响正确性）。
-      themeAnimationDuration: const Duration(milliseconds: 520),
-      themeAnimationCurve: Curves.easeInOut,
+      themeAnimationDuration: kAppThemeAnimationDuration,
+      themeAnimationCurve: kAppThemeAnimationCurve,
       // 根据主题设置系统导航栏颜色
       builder: (context, child) {
         // 全局「显示大小」：整个 App 唯一的缩放点，页面侧一律直接写 dp。
@@ -1065,10 +959,6 @@ class _AppViewState extends State<_AppView> {
                             // 仅 Windows 挂载，Android / TV / Web 的通知路径不经过这里。
                             if (Platform.isWindows) const DesktopSnackHost(),
                             DlnaCastingOverlay(),
-                            // 底栏形态交叉过渡浮层（一级常驻条 ↔ 二级悬浮胶囊）：挂在
-                            // Navigator 之上、`PlayerDragOverlay` **之前** —— 形变层 /
-                            // 封面层必须盖在它上面。只在飞行窗口渲染，静止时零成本。
-                            BottomBarMorphOverlay(),
                             // 上滑拖拽跟手覆盖层（在 Navigator 之上，拖拽期间显示预览）
                             PlayerDragOverlay(),
                             // 封面连贯形变层：必须排在 PlayerDragOverlay **之后**，
@@ -1196,87 +1086,6 @@ class _AppViewState extends State<_AppView> {
     ),
     );
   }
-
-  /// 背景图启用时，把主要页面表面（Scaffold/AppBar/导航栏等）改为透明或半透明，
-  /// 让底层 [AppBackgroundLayer] 的模糊背景图从间隙透出。关闭时原样返回。
-  ///
-  /// 卡片（CardTheme）等保持不透明，保证内容可读性；导航栏/抽屉/底部弹层
-  /// 保留高透明度背景以维持层级感。
-  ///
-  /// 「文字阴影」开关开启时，同时给全局 textTheme / AppBar 标题附加阴影
-  /// （见 [AppTheme.textShadowsFor]）；因为整个方法在未启用背景图时提前返回，
-  /// 阴影天然只在背景图模式下生效。
-  ///
-  /// 背景是实色的组件（对话框 / 菜单 / SnackBar / Tooltip）反过来要显式钉住
-  /// 不带阴影的文字样式：它们默认从 textTheme 兜底取样式，否则会连阴影一起
-  /// 继承过去，而壁纸根本透不到它们后面。页面自绘的实色容器用
-  /// `NoTextShadow` 包一层。
-  ThemeData _applyBackgroundOverrides(
-    ThemeData base,
-    ThemeProvider themeProvider,
-  ) {
-    if (!themeProvider.useBackgroundImage) return base;
-    final cs = base.colorScheme;
-    final withTransparentSurfaces = base.copyWith(
-      scaffoldBackgroundColor: Colors.transparent,
-      appBarTheme: base.appBarTheme.copyWith(
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-      ),
-      // 公开版偏好：背景模式下底部导航栏/侧栏用很低透明度 surface，
-      // 让核心的模糊背景图清晰透出（用户要求更透明）；
-      // 同时隐藏选中指示器（胶囊/药丸），避免实色胶囊在壁纸上突兀。
-      navigationBarTheme: base.navigationBarTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.2),
-        indicatorColor: Colors.transparent,
-      ),
-      navigationRailTheme: base.navigationRailTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.2),
-        indicatorColor: Colors.transparent,
-      ),
-      drawerTheme: base.drawerTheme.copyWith(
-        backgroundColor: cs.surface.withValues(alpha: 0.96),
-      ),
-      bottomSheetTheme: base.bottomSheetTheme.copyWith(
-        backgroundColor: cs.surfaceContainerHigh.withValues(alpha: 0.97),
-      ),
-    );
-    if (!themeProvider.useTextShadowEffective) return withTransparentSurfaces;
-
-    final shadows = AppTheme.textShadowsFor(
-      base.brightness,
-      blurRadius: themeProvider.textShadowBlur,
-    );
-    return withTransparentSurfaces.copyWith(
-      appBarTheme: withTransparentSurfaces.appBarTheme.copyWith(
-        titleTextStyle:
-            withTransparentSurfaces.appBarTheme.titleTextStyle?.copyWith(
-          shadows: shadows,
-        ),
-      ),
-      textTheme: AppTheme.applyTextShadows(base.textTheme, shadows),
-      primaryTextTheme: AppTheme.applyTextShadows(base.primaryTextTheme, shadows),
-      // 实色表面：把 Flutter 的 M3 默认值（都从 textTheme 兜底取）在这里钉死，
-      // 取的是 base 里还没加阴影的那份文字层级。
-      dialogTheme: base.dialogTheme.copyWith(
-        titleTextStyle:
-            base.dialogTheme.titleTextStyle ?? base.textTheme.headlineSmall,
-        contentTextStyle:
-            base.dialogTheme.contentTextStyle ?? base.textTheme.bodyMedium,
-      ),
-      popupMenuTheme: base.popupMenuTheme.copyWith(
-        textStyle: base.popupMenuTheme.textStyle ?? base.textTheme.labelLarge,
-      ),
-      snackBarTheme: base.snackBarTheme.copyWith(
-        contentTextStyle: base.snackBarTheme.contentTextStyle ??
-            base.textTheme.bodyMedium?.copyWith(color: cs.onInverseSurface),
-      ),
-      tooltipTheme: base.tooltipTheme.copyWith(
-        textStyle: base.tooltipTheme.textStyle ??
-            base.textTheme.bodySmall?.copyWith(color: cs.onInverseSurface),
-      ),
-    );
-  }
 }
 
 /// 根据主题更新系统 UI（状态栏和导航栏颜色）
@@ -1394,6 +1203,31 @@ class _MainLayout extends StatefulWidget {
   State<_MainLayout> createState() => _MainLayoutState();
 }
 
+/// 播放頁展開時縮小整個 tab 區。
+///
+/// 底欄放在一級頁裡時，一級頁由自己縮放內容（底欄不跟著縮）；只有二級頁蓋滿後
+/// 才整區縮放。
+class _ShellRevealBackdrop extends StatelessWidget {
+  const _ShellRevealBackdrop({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final covered = RootNavigationScope.of(context) != null;
+    return ValueListenableBuilder<double>(
+      valueListenable: kSecondaryCoverProgress,
+      child: child,
+      builder: (context, cover, child) => PageRevealBackdrop(
+        expansion: covered && cover < 1
+            ? const AlwaysStoppedAnimation<double>(0)
+            : playerExpansion,
+        child: child!,
+      ),
+    );
+  }
+}
+
 class _MainLayoutState extends State<_MainLayout>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   int _selectedIndex = 0;
@@ -1418,121 +1252,9 @@ class _MainLayoutState extends State<_MainLayout>
 
   /// 当前 tab 是否停在二级页面（及以后），由 [ResponsiveShell] 的
   /// `_scheduleDepthReport` 定级后上报：只看「中央栈有 push 出来的页面路由 ∨
-  /// 双栏详情面板独占整宽」两条路由事实，**不看标题对齐**（标题对齐只决定播放条
-  /// 形态，见 `kSecondaryPlayerOnPrimaryPages` 的判据说明）。底栏在壳层之外，内层页面
+  /// 双栏详情面板独占整宽」两条路由事实，**不看标题对齐**。底栏在壳层之外，内层页面
   /// 盖不住它，只能靠这个标志收起；回到一级页面时自动恢复。
   bool _secondaryPageOnTop = false;
-
-  /// 常驻 MiniPlayer 的收起动画（二级路由形态的设置页开在当前 tab 栈顶、
-  /// 或封面流横屏沉浸生效时）。
-  /// 与底栏同时驱动（_secondaryPageOnTop 翻转处同步起止）：同时长
-  /// （kBottomChromeToggleDuration，交棒窗口预算按它校准，不可单独放宽）+
-  /// `chromeSinkEasing` / `chromeRiseEasing`，视觉上与底栏一起沉底/浮出。
-  /// reduce-motion 时直接落端点（与底栏口径一致）。
-  late final AnimationController _miniPlayerHideController;
-  late final CurvedAnimation _miniPlayerHide;
-
-  /// 上一次同步给 [_miniPlayerHideController] 的目标态（true=收起）。
-  /// 幂等判据只看它，不看 `status == completed`：动画正 forward 时 status 是
-  /// forward 而非 completed，用 status 判等会把「目标翻回显示」误当成已到位、
-  /// 不执行 reverse，常驻条沉底不回（成因见 [_syncMiniPlayerHide]）。
-  late bool _miniPlayerHideTarget;
-  bool _reduceMotion = false;
-
-  /// 底栏**形态交叉过渡**控制器（一级常驻条 ↔ 二级悬浮胶囊）。
-  ///
-  /// **不能复用 [_miniPlayerHideController]**：它的目标 [_residentMiniPlayerHidden]
-  /// 含 `kSecondaryPlayerEnabled.value`，悬浮形态下恒为 true —— 那是"恒定隐藏"，
-  /// 不是切换进度（见 `docs/plans/2026-10-11-player-bar-morph-plan.md` §4.5）。
-  /// 故单开一条**一次性 260ms** 控制器，时长/曲线与底栏收展同源；值经 listener 写进
-  /// [kBottomBarFormProgress]，静止时停在端点、零帧成本（不新增常驻 Ticker/repeat）。
-  late final AnimationController _barFormController;
-  late final CurvedAnimation _barFormCurve;
-
-  /// 上一次同步给 [_barFormController] 的目标形态（true = 悬浮胶囊）。
-  late bool _barFormTargetIsCapsule;
-
-  /// 壳层是否「在前台」（自身 ticker 未被静音）。
-  ///
-  /// **为什么需要这一维**：形态交棒的飞行窗口 [kBarFormFlightActive] 只能由
-  /// [_barFormController] 的 `completed/dismissed` 状态事件关闭
-  /// （[_onBarFormStatusChanged]）。而框架在 Overlay 层给**被不透明路由盖住**的
-  /// 条目整棵子树关掉 TickerMode（`overlay.dart`：`onstage` 之后的 entry 一律
-  /// `tickerEnabled: false`；`TickerProviderStateMixin` 把 ticker 置 `muted`）——
-  /// 静音只是**不回调**，`isActive` 仍为 true（`ticker.dart`），也就是说动画被
-  /// 冻在起点而不是被停止，状态事件永不产生。
-  ///
-  /// 于是：用户停在**推到根 Navigator** 的设置页（「我的」齿轮那条入口，
-  /// `user_center_page.dart`）时切「悬浮迷你播放器」→ 窗口照例开启、控制器照例
-  /// forward/reverse → 但这一侧的 ticker 是静音的 → 窗口永不关闭 → 交棒浮层
-  /// （挂在 Navigator 之上，见 `_MAppView.builder`）把切换前那根条一直画在设置页
-  /// 上面，必须返回主页（解除静音、补发状态事件）才消失。真机报障即此。
-  ///
-  /// 用 notifier 订阅而不是只在 `didChangeDependencies` 读一次：飞行**中途**被盖住
-  /// （切后台、又 push 一层）也要能立刻收窗，见 [_onTickerModeChanged]。
-  ValueListenable<TickerModeData>? _tickerModeNotifier;
-
-  /// 壳层当前是否可见（无 TickerMode 祖先时按可见处理，与框架 fallback 一致）。
-  bool get _shellVisible => _tickerModeNotifier?.value.enabled ?? true;
-
-  /// 订阅壳层可见性（`didChangeDependencies` 每次重挂，祖先换了对称解挂）。
-  void _listenShellVisibility() {
-    final next = TickerMode.getValuesNotifier(context);
-    if (identical(next, _tickerModeNotifier)) return;
-    _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    next.addListener(_onTickerModeChanged);
-    _tickerModeNotifier = next;
-  }
-
-  /// 壳层可见性翻转：被盖住的一瞬如果交棒窗口还开着（动画已在途中），立刻吸附
-  /// 收窗。留在台上只会变成「永不关闭的浮层条」；吸附本身是幂等的
-  /// （[_snapBarFormToTarget] 先 `stop()` 再关窗、落端点）。
-  ///
-  /// 时机：本回调由 `TickerMode` 的 notifier 触发，可能正落在 build / layout 阶段
-  /// （框架更新有效值是在 `didUpdateWidget` 里），而 `_MainLayout` 是浮层 Stack 的
-  /// **后代**——同步写那两个全局会当场标脏祖先。吸附体本身
-  /// （[_snapBarFormToTarget]）已按 `persistentCallbacks` 推迟到帧末，常驻条那半边
-  /// 照同一口径自己判一次。
-  void _onTickerModeChanged() {
-    if (!mounted) return;
-    if (_shellVisible) return;
-    if (kBarFormFlightActive.value) _snapBarFormToTarget();
-    // 常驻条收起同理：被盖住时动画看不见，落端点即可（回主页不会补播这段动画）。
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncMiniPlayerHide());
-    } else {
-      _syncMiniPlayerHide();
-    }
-  }
-
-  /// 开启交棒让位窗口（起跑同帧调）：标出源端形态（窗口内两端真身保持挂载，源端
-  /// 不 offstage、目的端 offstage，见 [barFormRealBarStandsDown]）。
-  void _openBarFormFlight(bool targetIsCapsule) {
-    // 目的形态是胶囊 ⇒ 源形态是常驻条（反之亦然）。
-    kBarFormResidentIsSource.value = targetIsCapsule;
-    kBarFormFlightActive.value = true;
-  }
-
-  /// 形态交棒专用的「当前 tab 是否停在 push 出来的页面上」事实（导航时刻立即更新）。
-  ///
-  /// 与 [_secondaryPageOnTop]（底栏收起 / 常驻条隐藏用）**解耦**：后者等转场收敛
-  /// 才上报（底栏收起会当场改变 Tab 栈高度，撞框架 Hero 飞行盒子，见
-  /// `responsive_shell.dart` 的 `_scheduleDepthReport`），而形态交棒的飞行窗口
-  /// 必须在**导航那一刻**开跑 —— 旧实现用推迟上报驱动形态，转场全程进度贴旧端点，
-  /// 转场收敛后胶囊先让位、常驻条凭空长出再变回胶囊（2026-10-11 会诊 D1/D3 实测）。
-  ///
-  /// 只由 [ResponsiveShell.onPageRouteEvent]（真实 push/pop/remove/replace）与切 tab
-  /// 后的栈事实刷新写入：转屏导致的 `_detailExclusive` 翻转、tab 配置装载等
-  /// **没有导航事件**的翻转不进入这里（会诊 D3 的幻影翻转 ①②）。
-  bool _formSecondaryOnTop = false;
-
-  /// 上一次形态同步时的 tab 下标（切 tab 检测，见 [_syncBarFormTarget]）。
-  int _lastSyncedBarFormTabIndex = 0;
-
-  /// 冷启动播种写 notifier 的窗口（见 [_loadSecondaryPlayerEnabled]）：
-  /// 期间的目标翻转吸附端点，不播交棒（会诊 D3 的幻影翻转 ②）。
-  bool _barFormSeeding = false;
 
   /// 词幕连接失败弹窗展示中标记，防止连发 connect_failed 时重复弹窗。
   bool _lyriconFailDialogShown = false;
@@ -1540,14 +1262,8 @@ class _MainLayoutState extends State<_MainLayout>
   /// 一起听听众起播确认窗展示中标记：连点/多入口并发时只允许一个确认窗。
   bool _roomGuestPlayDialogOpen = false;
 
-  /// 退出中标记：置位后整页缩小动画并屏蔽交互，动画结束后回桌面。
+  /// 退出中标记：防止重复触发退出流程。
   bool _isExiting = false;
-
-  /// 微信风格退出动画：缩放 + 向右下角位移 + 渐隐（400ms）。
-  late final AnimationController _exitController;
-  late final Animation<double> _exitScale;
-  late final Animation<double> _exitOpacity;
-  late final Animation<Offset> _exitOffset;
 
   /// 根据 tab id 构建对应页面 Widget。
   ///
@@ -2105,72 +1821,6 @@ class _MainLayoutState extends State<_MainLayout>
   @override
   void initState() {
     super.initState();
-    // 微信风格退出动画：缩放 1.0→0.1（图标大小）、位移 0→右下角 70%、渐隐 1.0→0.0
-    _exitController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 400),
-    );
-    _exitScale = Tween<double>(begin: 1.0, end: 0.1).animate(
-      CurvedAnimation(parent: _exitController, curve: Curves.easeInOutCubic),
-    );
-    _exitOpacity = Tween<double>(begin: 1.0, end: 0.0).animate(
-      CurvedAnimation(parent: _exitController, curve: Curves.easeIn),
-    );
-    _exitOffset = Tween<Offset>(begin: Offset.zero, end: const Offset(0.7, 0.7))
-        .animate(
-      CurvedAnimation(parent: _exitController, curve: Curves.easeInOutCubic),
-    );
-    // 常驻 MiniPlayer 收起：时长/曲线与 ResponsiveScaffold._chromeHide 完全一致，
-    // 由 [_syncMiniPlayerHide] 在同一帧驱动到目标态。
-    // 初值按目标态定端点（与 _chromeHide 按 widget.hideNavigation 定端点同一口径）：
-    // 启动即处于收起形态（悬浮播放器开关在 runBootstrap 首帧前播种为 true）时，
-    // 不必等 _secondaryPageOnTop 上报后再 forward，省掉整段 260ms 帧提交——
-    // 该形态下常驻条子树本就不渲染（见 _buildBody 的 kSecondaryPlayerEnabled 早退）。
-    // initState 读 [_residentMiniPlayerHidden] 安全：三个全局 notifier 分别已播种 /
-    // 定义即 false（kCoverFlowImmersiveActive 由 _syncImmersiveMode 在首帧 build 才
-    // 置位，initState 早于它，初值恒 false → 端点初值不受沉浸项影响），
-    // _secondaryPageOnTop 取字段初值 false，不碰 context / MediaQuery。
-    final bool initialMiniPlayerHide = _residentMiniPlayerHidden;
-    _miniPlayerHideController = AnimationController(
-      vsync: this,
-      duration: kBottomChromeToggleDuration,
-      value: initialMiniPlayerHide ? 1.0 : 0.0,
-    );
-    _miniPlayerHideTarget = initialMiniPlayerHide;
-    _miniPlayerHide = CurvedAnimation(
-      parent: _miniPlayerHideController,
-      curve: M3ExpressiveMotion.chromeSinkEasing,
-      reverseCurve: M3ExpressiveMotion.chromeRiseEasing,
-    );
-    kSecondaryPlayerEnabled.addListener(_syncMiniPlayerHide);
-    kSuppressResidentMiniPlayer.addListener(_syncMiniPlayerHide);
-    // 形态交叉过渡：目标由纯函数 [resolveBottomBarFormTarget] 给出（三项输入见
-    // [_resolveBarFormTargetIsCapsule]）。初值按目标定端点（启动即处于胶囊形态时
-    // 不必再播一段 260ms）。
-    _barFormTargetIsCapsule = _resolveBarFormTargetIsCapsule();
-    kBarFormFlightActive.value = false;
-    kBarFormResidentIsSource.value = !_barFormTargetIsCapsule;
-    _lastSyncedBarFormTabIndex = _selectedIndex;
-    _barFormController = AnimationController(
-      vsync: this,
-      duration: kBottomChromeToggleDuration,
-      value: _barFormTargetIsCapsule ? 1.0 : 0.0,
-    );
-    _barFormCurve = CurvedAnimation(
-      parent: _barFormController,
-      curve: M3ExpressiveMotion.panelCollapseEasing,
-      reverseCurve: M3ExpressiveMotion.panelExpandEasing,
-    );
-    _barFormController.addListener(_publishBarFormProgress);
-    // 交棒飞行结束/被吸附时解冻常驻条端点快照（见 _startBarFormFlight）。
-    _barFormController.addStatusListener(_onBarFormStatusChanged);
-    kSecondaryPlayerEnabled.addListener(_onBarFormSettingChanged);
-    kSecondaryPlayerOnPrimaryPages.addListener(_onBarFormSettingChanged);
-    _publishBarFormProgress();
-    // 封面流横屏沉浸：常驻条并入底栏那条 260ms 通道（见 _residentMiniPlayerHidden）。
-    // 该 notifier 由本State 的 _syncImmersiveMode 写入，listener 只驱动已存在的
-    // _miniPlayerHideController，不新增任何动画对象（净帧增量 0）。
-    kCoverFlowImmersiveActive.addListener(_syncMiniPlayerHide);
     // 未登录时尝试播放联网歌曲,弹出登录提示
     context.read<PlayerProvider>().onLoginRequired = _showLoginRequiredDialog;
     // 一起听房主播放守卫：房间歌单外的曲目（本地音乐等）不允许本地起播
@@ -2275,11 +1925,8 @@ class _MainLayoutState extends State<_MainLayout>
     _desktopForwardHandler = _dispatchForward;
     DesktopInputRouter.backHandler = _desktopBackHandler;
     DesktopInputRouter.forwardHandler = _desktopForwardHandler;
-    // 悬浮播放器总开关：启动时载入持久化值（宿主自己订阅，无需本 State 监听）。
-    // 液态玻璃总开关必须先载入 —— 玻璃开启时悬浮播放器被强制打开，二者串行
-    // 载入才能保证「玻璃强制值」不被并发的持久化读取覆盖回用户旧设置。
-    unawaited(_loadGlassThenSecondaryPlayer());
-    // 悬浮播放器的进度指示：同上，宿主/本 shell 各自订阅。
+    unawaited(_loadLiquidGlassEnabled());
+    // 悬浮播放器的进度指示：宿主自己订阅。
     unawaited(_loadSecondaryPlayerProgress());
     // 二级页面（及以后）是否收起底部导航栏：本 State 的 hideNavigation 直接读它，
     // 故需监听切换后重建（与 kDesktopModeEnabled 同模式）。
@@ -2325,28 +1972,8 @@ class _MainLayoutState extends State<_MainLayout>
   }
 
   @override
-  void didChangeMetrics() {
-    super.didChangeMetrics();
-    // 转屏 / 分屏 / 改窗口尺寸：飞行中浮层的两端端点（冻结的常驻条快照与实时
-    // 解析的胶囊端点）来自**不同屏幕尺寸**的口径，继续插值必然半途错位 ——
-    // 直接吸附到目标端收窗；转屏后的静止几何由两端真身各自按新尺寸落位。
-    // 只在交棒窗口开着时出手（didChangeMetrics 本就不频繁），不新增帧源。
-    if (kBarFormFlightActive.value) {
-      if (_barFormLogEnabled) {
-        debugPrint('[BarForm] metrics changed mid-flight, snap to target');
-      }
-      _snapBarFormToTarget();
-    }
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 与底栏收起同一 reduce-motion 口径：动画直接落端点，不播过渡。
-    _reduceMotion = MediaQuery.disableAnimationsOf(context);
-    // 壳层可见性（被不透明路由盖住 = ticker 静音）：交棒窗口只能靠动画状态事件
-    // 关闭，静音时那些事件永不产生，见 [_tickerModeNotifier]。
-    _listenShellVisibility();
     // 向全局预测性返回协调器注册本布局的只读目标解析器。
     final coordinator = BackCoordinatorScope.maybeOf(context);
     if (!identical(coordinator, _predictiveBackCoordinator)) {
@@ -2360,7 +1987,6 @@ class _MainLayoutState extends State<_MainLayout>
   void dispose() {
     _predictiveBackCoordinator?.clearResolver(_backIntentResolver);
     _predictiveBackCoordinator = null;
-    _exitController.dispose();
     // 桌面返回/前进出口成对注销：只清自己那一份（identical 校验），避免热重载或
     // 重建顺序上把新 State 注册的回调误清空。
     if (identical(DesktopInputRouter.backHandler, _desktopBackHandler)) {
@@ -2369,19 +1995,6 @@ class _MainLayoutState extends State<_MainLayout>
     if (identical(DesktopInputRouter.forwardHandler, _desktopForwardHandler)) {
       DesktopInputRouter.forwardHandler = null;
     }
-    // 壳层可见性订阅与 _listenShellVisibility 成对解挂（框架在 dispose 期
-    // 取 InheritedWidget 会断言，这里只用手上那份 notifier，不再碰 context）。
-    _tickerModeNotifier?.removeListener(_onTickerModeChanged);
-    _tickerModeNotifier = null;
-    kSecondaryPlayerEnabled.removeListener(_syncMiniPlayerHide);
-    kSuppressResidentMiniPlayer.removeListener(_syncMiniPlayerHide);
-    kCoverFlowImmersiveActive.removeListener(_syncMiniPlayerHide);
-    _miniPlayerHideController.dispose();
-    kSecondaryPlayerEnabled.removeListener(_onBarFormSettingChanged);
-    kSecondaryPlayerOnPrimaryPages.removeListener(_onBarFormSettingChanged);
-    _barFormController.removeStatusListener(_onBarFormStatusChanged);
-    _barFormController.removeListener(_publishBarFormProgress);
-    _barFormController.dispose();
     LyriconProviderService.instance.removeListener(_onLyriconStateChanged);
     kCoverFlowImmersive.removeListener(_onCoverFlowImmersiveChanged);
     kDesktopModeEnabled.removeListener(_onDesktopModeChanged);
@@ -2447,42 +2060,6 @@ class _MainLayoutState extends State<_MainLayout>
       kGlassStyleOverrides.value = overrides;
     }
     if (kLiquidGlassEnabled.value != enabled) setLiquidGlassEnabled(enabled);
-  }
-
-  /// 冷启动串行载入：玻璃开关 → 悬浮播放器总开关 → 一级页面悬浮底栏。
-  ///
-  /// 后两者在玻璃开启时被强制为 true，必须等 [_loadLiquidGlassEnabled]
-  /// 完成后再读持久化，否则并发读取会把强制值覆盖回用户旧设置。
-  Future<void> _loadGlassThenSecondaryPlayer() async {
-    await _loadLiquidGlassEnabled();
-    if (!mounted) return;
-    await _loadSecondaryPlayerEnabled();
-    if (!mounted) return;
-    await _loadSecondaryPlayerOnPrimary();
-  }
-
-  /// 启动时从持久化载入悬浮播放器开关，写入全局 [kSecondaryPlayerEnabled]。
-  ///
-  /// 无需监听运行时变更：SecondaryMiniPlayerHost 自己用 ValueListenableBuilder
-  /// 订阅，设置页切换后各页宿主即时重建，不依赖本 State。
-  ///
-  /// TV 构建（kTvBuild）下强制为 false、回落底部常驻播放条：悬浮条本体没有
-  /// DpadFocusable 焦点停点，常驻条已有 DpadFocusable + TvPlayerBarFocusBridge。
-  /// 只门控写入值，**不回写 prefs**——切回手机版不丢用户设置。
-  /// 液态玻璃开启时强制为 true（玻璃底栏即悬浮条形态）。
-  Future<void> _loadSecondaryPlayerEnabled() async {
-    final enabled = await SettingsRepository().getSecondaryPlayerEnabled();
-    if (!mounted) return;
-    final effective = kTvBuild
-        ? false
-        : (enabled || kLiquidGlassEnabledOrPending);
-    if (kSecondaryPlayerEnabled.value != effective) {
-      // 冷启动播种：装载写值与用户切换写的是同一个 notifier，但这不是用户动作 ——
-      // 形态吸附端点、不播交棒（会诊 D3 的幻影翻转 ②；同 frame 内同步完成）。
-      _barFormSeeding = true;
-      kSecondaryPlayerEnabled.value = effective;
-      _barFormSeeding = false;
-    }
   }
 
   /// 启动时从持久化载入进度指示开关，写入全局 [kSecondaryPlayerProgressEnabled]
@@ -2580,21 +2157,6 @@ class _MainLayoutState extends State<_MainLayout>
     }
   }
 
-  /// 启动时从持久化载入「一级页面是否也用悬浮底栏」，写入全局
-  /// [kSecondaryPlayerOnPrimaryPages]。本 State 监听它来切换常驻条的承载位置。
-  /// 液态玻璃开启时强制为 true（一级页面也用玻璃悬浮底栏）。
-  Future<void> _loadSecondaryPlayerOnPrimary() async {
-    final enabled = await SettingsRepository().getSecondaryPlayerOnPrimary();
-    if (!mounted) return;
-    final effective = enabled || kLiquidGlassEnabledOrPending;
-    if (kSecondaryPlayerOnPrimaryPages.value != effective) {
-      // 同 [_loadSecondaryPlayerEnabled]：冷启动播种吸附端点，不播交棒。
-      _barFormSeeding = true;
-      kSecondaryPlayerOnPrimaryPages.value = effective;
-      _barFormSeeding = false;
-    }
-  }
-
   /// 启动时从持久化载入「二级页面是否收起底部导航栏」，写入全局
   /// [kHideNavBarOnSecondaryPages]（默认 true = 隐藏）。
   Future<void> _loadHideNavBarOnSecondaryPages() async {
@@ -2611,7 +2173,7 @@ class _MainLayoutState extends State<_MainLayout>
   }
 
   /// 启动时从持久化载入「滚动时底栏跟手收起」，写入全局
-  /// [kNavBarScrollCollapseEnabled]（默认 false = 关闭）。
+  /// [kNavBarScrollCollapseEnabled]（默认开启；液态玻璃下默认关闭）。
   Future<void> _loadNavBarScrollCollapseEnabled() async {
     final enabled =
         await SettingsRepository().getNavBarScrollCollapseEnabled();
@@ -2868,8 +2430,7 @@ class _MainLayoutState extends State<_MainLayout>
     }
     // 设置页不挂播放栏，其余二级路由页统一挂悬浮播放器宿主。
     if (tabId == 'settings') {
-      // 常驻条形态（悬浮播放器关）下，底部常驻 MiniPlayer 在壳层之外、本路由
-      // 盖不住 —— 包装置位后由主布局隐藏，保持「设置页无播放栏」的原有行为。
+      // 播放器挂在壳层，本路由盖不住 —— 包装置位后由宿主让它沉到屏幕外。
       return ResidentBarSuppressor(child: page);
     }
     // tabId 照传：push 出来的路由 `isFirst == false`，宿主按标题对齐判据仍归为
@@ -3148,60 +2709,24 @@ class _MainLayoutState extends State<_MainLayout>
         kCoverFlowImmersive.value;
     _syncImmersiveMode(immersive);
 
-    // 底栏形态目标会随「当前 tab / tab 配置 / 两个形态开关」变化，在帧末统一
-    // 重算一次（幂等）。**必须排到帧末**：本 State 是浮层所在 Stack 的
-    // 后代，同步写全局进度会在同帧标记祖先 dirty（见 [_publishBarFormProgress]）。
-    //
-    // 帧末重算只兜底两类：切 tab（[tabSwitch]，播 260ms 交棒）与其余顺带重算
-    // （[ambient] 吸附端点）。导航与设置切换有各自的显式入口（[_onPageRouteEvent]
-    // / [_onBarFormSettingChanged]），不走这里，避免「目标没变却被当导航」。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // 发现页由首个区块/终态单独发信号；其余一级页首帧绘制后即可挂载玻璃。
       if (currentTab.id != 'discover') {
         markWindowsGlassFirstScreenReady();
       }
-      _syncBarFormTarget();
     });
 
-    // 一级页面返回拦截：本方法承担两条入口，语义不同（见 [allowExitAtRoot]）：
-    // 1) 系统返回手势 / 物理返回键（根 PopScope）——允许走到「双击返回挂后台」；
-    // 2) 桌面键盘 Esc / 鼠标侧键后退（经 DesktopInputRouter 注册）——到根即停。
-    //
-    // 顺序（与横屏平板重设计计划 4.4 / 六一致）：
-    // 拖拽展开层 → 当前 Tab 的壳层栈 → 封面流沉浸退出 → 回首页 → 退出。
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, result) async {
-        if (didPop) return;
-        // ignore: discarded_futures
-        await _dispatchBack(allowExitAtRoot: true);
-      },
+    // 一级页面返回：App 内还有东西可退时走 [_dispatchBack]
+    // （拖拽展开层 → 当前 Tab 的壳层栈 → 封面流沉浸退出 → 回首页）；
+    // 停在首页且无内容可退时交给系统，由系统绘制返回桌面的动画。
+    // 桌面键盘 Esc / 鼠标侧键经 DesktopInputRouter 进入同一链路，到根即停。
+    return SystemBackScope(
+      canSystemHandleBack: _canSystemHandleBack,
+      refreshListenable: playerDragActive,
+      onBack: () => unawaited(_dispatchBack(allowExitAtRoot: true)),
       child: AbsorbPointer(
         absorbing: _isExiting,
-        child: AnimatedBuilder(
-          animation: _exitController,
-          builder: (context, child) {
-            final size = MediaQuery.sizeOf(context);
-            final offset = _exitOffset.value;
-            // 微信风格：以左上角为锚点缩小到图标大小（0.1），
-            // 同时向右下角位移（宽高各 70%）并渐隐；
-            // 背景保持透明，缩小后露出系统桌面（FlutterView + windowBackground 透明）
-            return Transform.translate(
-              offset: Offset(
-                size.width * 0.7 * offset.dx,
-                size.height * 0.7 * offset.dy,
-              ),
-              child: Transform.scale(
-                scale: _exitScale.value,
-                alignment: Alignment.topLeft,
-                child: Opacity(
-                  opacity: _exitOpacity.value,
-                  child: child,
-                ),
-              ),
-            );
-          },
           child: isDesktopLayout(context)
               ? DesktopShell(
                   key: _desktopShellKey,
@@ -3259,6 +2784,8 @@ class _MainLayoutState extends State<_MainLayout>
                       (_secondaryPageOnTop &&
                           kHideNavBarOnSecondaryPages.value),
                   hideRailNavigation: immersive || _secondaryPageOnTop,
+                  // 手機直向：底欄放在一級頁裡，由二級頁直接蓋住。
+                  secondaryCover: immersive ? null : kSecondaryCoverProgress,
                   // 主界面纵向滚动时底栏跟手收起（默认关）。开关切换后需重建，
                   // 故与 kHideNavBarOnSecondaryPages 同一模式挂监听。
                   // 旧开关任何形态都生效；「播放条下沉」只在液态玻璃下生效
@@ -3271,7 +2798,10 @@ class _MainLayoutState extends State<_MainLayout>
                   // [_secondaryPageOnTop]（路由深度，与「是否隐藏底栏」设置无关），
                   // 二级页稳定后即关掉；返回一级页时它翻转、滚动收起恢复。
                   scrollCollapseEnabled:
-                      !_secondaryPageOnTop &&
+                      (!_secondaryPageOnTop ||
+                          // 二級頁也留著底欄時，同樣可以滑走。
+                          (!kHideNavBarOnSecondaryPages.value &&
+                              !kLiquidGlassEnabled.value)) &&
                       (kNavBarScrollCollapseEnabled.value ||
                           (kLiquidGlassSupported &&
                               kLiquidGlassEnabled.value &&
@@ -3288,9 +2818,34 @@ class _MainLayoutState extends State<_MainLayout>
                   glassWideRowCapsulePresent: _glassRowCapsulePresent(immersive),
                   body: _buildBody(context, visibleTabs, immersive),
                 ),
-        ),
       ),
     );
+  }
+
+  /// 首页上已没有任何内容可退，返回可交给系统（与 [_dispatchBack] 顺序对齐）。
+  ///
+  /// 只在 Android 手机/平板成立：TV 根级返回要弹退出确认，其余平台没有系统返回。
+  bool _canSystemHandleBack() {
+    if (defaultTargetPlatform != TargetPlatform.android || kTvBuild) {
+      return false;
+    }
+    if (_selectedIndex != 0 || playerDragActive.value) return false;
+    if (_immersiveActive(context.read<TabConfigProvider>().visibleTabs)) {
+      return false;
+    }
+    bool blocks(NavigatorState? nav, Route<dynamic>? top) =>
+        nav != null &&
+        (nav.canPop() || top?.popDisposition == RoutePopDisposition.doNotPop);
+    if (isDesktopLayout(context)) {
+      final shell = _desktopShellKey.currentState;
+      return shell != null &&
+          !blocks(shell.activeDetailNavigator, shell.activeDetailTopRoute) &&
+          !blocks(shell.activeCentralNavigator, shell.activeCentralTopRoute);
+    }
+    final shell = _responsiveShellKey.currentState;
+    return shell != null &&
+        !blocks(shell.activeTabNavigator, shell.activeTabTopRoute) &&
+        !blocks(shell.activeDetailNavigator, shell.activeDetailTopRoute);
   }
 
   /// 封面流横屏沉浸：同步「实际生效」标志并设置系统栏沉浸模式。
@@ -3337,7 +2892,8 @@ class _MainLayoutState extends State<_MainLayout>
   ///    注册进来时传 false。
   ///
   /// 顺序：拖拽展开层 → 根栈顶页 → 当前 Tab 的壳层栈 → 退出封面流沉浸 →
-  /// 回首页 → （仅系统返回）双击返回挂后台。
+  /// 回首页 → （仅系统返回）退出：TV 弹确认菜单，其余挂后台。手机在首页无内容可退
+  /// 时由系统直接处理，不经过本方法（见 [_canSystemHandleBack]）。
   ///
   /// [allowExitAtRoot] 到根页面时才起作用：键盘/侧键**不允许**继续走
   /// [_onBackPressedForExit] —— 那条路经 `showToast`，而 Windows 的 Toast 是原生
@@ -3392,6 +2948,12 @@ class _MainLayoutState extends State<_MainLayout>
     final NavigatorState? rootNav = appNavigatorKey.currentState;
     final rootTop = _predictiveBackCoordinator?.registry.rootTopRoute;
     if (rootNav != null && rootTop != null && !rootTop.isFirst) {
+      // 播放頁自己畫收起預覽（拉開一段、鬆手縮回迷你播放器）。
+      if (rootTop is DraggablePlayerRoute) {
+        return rootTop.canPredictStateBack
+            ? StatePredictiveBackIntent(target: rootTop)
+            : const StateBackIntent('player-page');
+      }
       return _intentForRouteStack(rootTop, rootNav, routeCanPop: true);
     }
     final tabs = context.read<TabConfigProvider>().visibleTabs;
@@ -3507,7 +3069,7 @@ class _MainLayoutState extends State<_MainLayout>
       return true;
     }
     if (_selectedIndex != 0) {
-      // 主导航页面先返回首页，只有首页继续执行双击返回退出。
+      // 主导航页面先返回首页，只有首页继续执行返回退出。
       debugPrint('[MainNavigation] back tab=${_currentTabId(visibleTabs)} -> home');
       setState(() => _selectedIndex = 0);
       return true;
@@ -3528,31 +3090,24 @@ class _MainLayoutState extends State<_MainLayout>
     return _responsiveShellKey.currentState?.goForward() ?? false;
   }
 
-  /// 常驻播放条的承载位置：总开关关闭时由本壳层最外层承载（所有页面共用一条，
-  /// 宿主 `ownsBottomBar` 会抑制各页自补的那条）；总开关开但一级页面退回常驻条时，
-  /// 改由每个 tab 根内容底部的 [PrimaryPagePersistentBar] 槽承载 —— 挂在壳层底部
-  /// 感知不到 tab 内层 push 出来的二级页面，会与二级页的悬浮条同屏并存。
-  ///
   /// [ResponsiveShell.onSecondaryRouteChanged] 上报当前 tab 是否停在二级页面
   /// （及以后）：底栏是本 Scaffold 的 `bottomNavigationBar`，在每 tab 内层 Navigator
   /// 之外，内层页面盖不住它，只能靠 [_secondaryPageOnTop] 收起；回到一级页面时自动恢复。
   void _onSecondaryRouteChanged(bool secondary) {
     if (!mounted || _secondaryPageOnTop == secondary) return;
     setState(() => _secondaryPageOnTop = secondary);
-    // 与底栏收起同一帧驱动常驻条动画（设置页开在栈顶时一起沉底）。
-    _syncMiniPlayerHide();
   }
 
   /// 玻璃宽屏同排：当前是否真的会渲染悬浮胶囊（决定 Dock 要不要让出左侧一段）。
   ///
   /// 三项与宿主的渲染条件同源（`SecondaryMiniPlayerHost._buildHost`）：
-  /// 悬浮形态开关、有正在播放的歌、非车机模式。[immersive]（封面流横屏沉浸）
+  /// 非 TV、有正在播放的歌、非车机模式。[immersive]（封面流横屏沉浸）
   /// 时宿主透传内容、不画胶囊，故一并排除。
   ///
   /// 用 `context.select` 建一个**布尔**依赖：只有「有歌 ↔ 无歌」翻转时才重建
   /// 本布局，播放进度 / 歌名变化不触发（AGENTS §10.4.4 的窄依赖口径）。
   bool _glassRowCapsulePresent(bool immersive) {
-    if (!kSecondaryPlayerEnabled.value || immersive) return false;
+    if (kTvBuild || immersive) return false;
     final bool hasSong = context.select<PlayerProvider, bool>(
       (p) => p.currentSong != null,
     );
@@ -3562,419 +3117,12 @@ class _MainLayoutState extends State<_MainLayout>
     return hasSong && !carMode;
   }
 
-  /// 常驻 MiniPlayer 的收起目标，四项输入任一成立即收起：
-  /// - [kSecondaryPlayerEnabled]：悬浮播放器形态下它本就不存在；
-  /// - [kCoverFlowImmersiveActive]：封面流横屏沉浸生效时（由 [_syncImmersiveMode]
-  ///   在同一处 rebuild 写入，底栏的 `hideNavigation` 读的是同一个 `immersive`），
-  ///   常驻条同样进入收起目标，与底栏走同一条 260ms 通道；
-  /// - [kSuppressResidentMiniPlayer] **且** [_secondaryPageOnTop]：二级路由形态的设置页
-  ///   停在当前 tab 栈顶时收起，合取的必要性见该 notifier 的文档。
-  bool get _residentMiniPlayerHidden =>
-      kSecondaryPlayerEnabled.value ||
-      kCoverFlowImmersiveActive.value ||
-      (kSuppressResidentMiniPlayer.value && _secondaryPageOnTop);
-
-  /// 把常驻条收起动画驱动到目标态（幂等）。四项输入（悬浮开关、沉浸标志、设置页
-  /// 置位 notifier + 二级上报）任一变化都会走到这里（前三项经 listener，末项经
-  /// [_onSecondaryRouteChanged]）；与底栏的 `_chromeHide` 共用同一 rebuild 帧起止，
-  /// 时长与曲线完全一致，视觉上同步收展。
-  ///
-  /// 沉浸项的口径说明：进入沉浸的这一次收起**看不见动画** —— [_buildBody] 的
-  /// `if (!immersive)` 会把常驻条子树整块摘掉；目标态在此处仍要置位，是为了
-  /// 退出沉浸时子树重新挂上后动画从收起端点反向播放（与底栏同一条控制器、
-  /// 同一 260ms），并保证 `_miniPlayerHideTarget` 与子树在场时的视觉状态不背离。
-  void _syncMiniPlayerHide() {
-    if (!mounted) return;
-    final hide = _residentMiniPlayerHidden;
-    // 幂等判据比较"目标态"而非 `status == completed`：动画正在 forward 时
-    // status 是 AnimationStatus.forward（`== completed` 为 false），此时目标若
-    // 翻回"显示"(hide=false)，`false == false` 会提前 return、不执行 reverse，
-    // 常驻条就此沉底不回。守卫换成目标态后，mid-flight 改目标也一定会重新驱动。
-    if (_miniPlayerHideTarget == hide) return;
-    _miniPlayerHideTarget = hide;
-    // 与形态交棒同一道理（见 [_tickerModeNotifier]）：壳层被不透明路由盖住时
-    // ticker 是静音的，`forward/reverse` 只会停在起点，等回主页再补事件期间这条
-    // 一直半收半显。看不见动画时直接落端点即可（回主页本也不该重播这段动画）。
-    if (_reduceMotion || !_shellVisible) {
-      _miniPlayerHideController.value = hide ? 1.0 : 0.0;
-    } else if (hide) {
-      _miniPlayerHideController.forward();
-    } else {
-      _miniPlayerHideController.reverse();
-    }
-  }
-
-  /// 底栏当前该落在哪种形态（true = 悬浮胶囊）。
-  ///
-  /// 三项输入见 [resolveBottomBarFormTarget] 的说明：
-  /// - 悬浮总开关 [kSecondaryPlayerEnabled]；
-  /// - 一级页面是否也用悬浮条 [kSecondaryPlayerOnPrimaryPages]；
-  /// - 当前页是否「一级导航页」：判据与 `SecondaryMiniPlayerHost._buildHost` 用的是
-  ///   同一个 `isPrimaryNavTab`（`tab.pinnedTitle` 且未被 push）。这里的 pushedRoute
-  ///   事实取**导航时刻**的 [_formSecondaryOnTop]（不是推迟上报的
-  ///   [_secondaryPageOnTop]，理由见该字段注释）。
-  bool _resolveBarFormTargetIsCapsule() {
-    // tv: TV 版强制关闭悬浮形态（[kSecondaryPlayerEnabled] 在 TV 载入时被钉成
-    // false），本机制整段惰性 —— 目标恒 0、进度恒 0、浮层恒不渲染。
-    if (kTvBuild) return false;
-    final tabs = context.read<TabConfigProvider>().visibleTabs;
-    final tab = tabs.isEmpty
-        ? null
-        : tabs[_selectedIndex.clamp(0, tabs.length - 1)];
-    return resolveBottomBarFormTarget(
-          floatingEnabled: kSecondaryPlayerEnabled.value,
-          onPrimaryPages: kSecondaryPlayerOnPrimaryPages.value,
-          pageIsPrimaryNav: isPrimaryNavTab(
-            tab,
-            pushedRoute: _formSecondaryOnTop,
-          ),
-        ) >=
-        0.5;
-  }
-
-  /// 中央栈页面路由事件的**当下**回调（导航时刻，见
-  /// [ResponsiveShell.onPageRouteEvent]）：立刻决定形态目标并驱动交棒，
-  /// 让 `0<p<1` 的飞行窗口覆盖整个路由转场（会诊 D1/D3 的修复点）。
-  ///
-  /// **只有真正改变「当前 tab 是否停在 push 出来的页面上」这一事实的事件才算
-  /// 导航**（push 进二级 / pop 回一级）。其余路由事件一律走 ambient 语义（吸附
-  /// 端点、不播交棒）：新建 tab 的 Navigator 首路由（tab 配置装载/切 tab 时
-  /// 懒建的栈）与 pushReplacement 都只是栈内幕，用户看到的形态没有因这次
-  /// 路由事件而换（会诊 D3 的幻影翻转 ②）。
-  void _onPageRouteEvent(
-    bool hasPushedPage,
-    Route<dynamic> route,
-    Duration transition,
-  ) {
-    if (!mounted) return;
-    final bool factChanged = hasPushedPage != _formSecondaryOnTop;
-    _formSecondaryOnTop = hasPushedPage;
-    if (!factChanged) {
-      _syncBarFormTarget(cause: BarFormFlipCause.ambient);
-      return;
-    }
-    // 导航事实翻转只驱动形态交棒（下方调用）；底栏/常驻条的收展继续走推迟
-    // 上报（_onSecondaryRouteChanged）—— 转场途中底栏槽位高度必须不变
-    // （Hero 飞行盒子 + 交棒窗口的端点预算都按此校准），两者解耦是刻意的。
-    _syncBarFormTarget(
-      cause: BarFormFlipCause.navigation,
-      transition: transition,
-      navRoute: route,
-    );
-  }
-
-  /// 两个形态开关的用户切换（设置页直接写 notifier）。冷启动播种期间
-  /// （[_barFormSeeding]）吸附端点，不播交棒。
-  void _onBarFormSettingChanged() {
-    _syncBarFormTarget(
-      cause: _barFormSeeding
-          ? BarFormFlipCause.ambient
-          : BarFormFlipCause.settingsToggle,
-    );
-  }
-
-  /// 重算目标形态并驱动一次性过渡（幂等）。
-  ///
-  /// [cause] 为空时按当前状态自动分级：切了 tab → [tabSwitch]；其余一切都是
-  /// [ambient]（吸附端点）。输入变化来源与分级依据见 [BarFormFlipCause]。
-  void _syncBarFormTarget({
-    BarFormFlipCause? cause,
-    Duration? transition,
-    Route<dynamic>? navRoute,
-  }) {
-    if (!mounted) return;
-    // tv: TV 版恒无形态翻转。前提由两处门控保证——形态总开关在装载处被强制 false
-    // （`main.dart` 与 [_loadSecondaryPlayerEnabled] 的 `effective = kTvBuild ?
-    // false : enabled`），设置页开关在 TV 下 `onChanged: null` 置灰不可点，故 TV
-    // 的形态目标恒为常驻条。这里再显式早退一次：本方法的调用面（帧末顺带重算 /
-    // 设置切换 / 路由事件）比目标解算 [_resolveBarFormTargetIsCapsule] 更广，显式
-    // 门控让「TV 恒不翻转」这一 AGENTS §12 口径**不依赖**该解算内部那处 kTvBuild
-    // 早退——它一旦被重构掉，这里会立刻退化成幻影翻转。kTvBuild 为 const，
-    // 正常构建此分支被树摇剔除、零开销。
-    if (kTvBuild) return;
-    // 横屏（rail 布局）口径：没有底部导航栏（胶囊端点不再让出底栏槽位），内容区
-    // 从 rail+分隔线右缘起（一级页；二级页 rail 随页收起则回到全屏宽）。
-    final bool railLayout = usesNavigationRail(
-      MediaQuery.sizeOf(context).width,
-    );
-    final int tabIndex = _selectedIndex;
-    final bool tabChanged = tabIndex != _lastSyncedBarFormTabIndex;
-    _lastSyncedBarFormTabIndex = tabIndex;
-    final resolvedCause =
-        cause ??
-        (tabChanged ? BarFormFlipCause.tabSwitch : BarFormFlipCause.ambient);
-    if (tabChanged) {
-      // 切 tab 后形态事实换成新 tab 的中央栈（上一 tab 的 push 态不适用；
-      // 此刻壳层里的深度事实是刚更新过的当下值）。
-      _formSecondaryOnTop =
-          _responsiveShellKey.currentState?.currentTabHasPushedPage() ?? false;
-    }
-    final target = _resolveBarFormTargetIsCapsule();
-    if (target == _barFormTargetIsCapsule) return;
-    _barFormTargetIsCapsule = target;
-    if (_reduceMotion) {
-      _snapBarFormToTarget();
-      return;
-    }
-    switch (resolvedCause) {
-      case BarFormFlipCause.navigation:
-        // 交棒窗口 = 整段路由转场 + 随后的底栏收起/恢复（两端真身要等底栏
-        // 落定才到结算端点，见 resolveMorphFlightDuration）。
-        final duration = resolveMorphFlightDuration(
-          transition: transition ?? Duration.zero,
-          navWillToggle: _barFormNavWillToggle(),
-        );
-        if (target) {
-          // push 方向：目的页的胶囊要等它构建（下一帧）才挂出来 —— 先起跑，
-          // 帧末核对；核对不过（设置子页这类不挂播放条的页面）再吸附撤销。
-          // 胶囊端点随二级页的底栏状态定：默认收底栏（胶囊贴到屏底净空）；
-          // 横屏 rail 布局本就没有底栏，恒视为已收。
-          _driveBarFormFlight(
-            duration,
-            capsuleNavHiddenAtSettle:
-                railLayout || kHideNavBarOnSecondaryPages.value,
-            // 二级页的 rail 已随页收起（hideRailNavigation），胶囊区回到全屏宽。
-            capsuleBodyLeadingInset: 0.0,
-          );
-          _verifyPushedPageHasCapsule(navRoute);
-        } else {
-          // pop 方向：被弹出的那一页此刻仍在树里，可直接核对它挂不挂播放条。
-          if (!BottomBarMorphRegistry.instance.hasCapsuleForRoute(navRoute)) {
-            _snapBarFormToTarget();
-            return;
-          }
-          // 胶囊在这一侧是**被弹出的二级页**（当前结算形态），其底栏状态同样
-          // 由该设置决定；横屏 rail 布局恒视为已收、胶囊区全屏宽（同 push）。
-          _driveBarFormFlight(
-            duration,
-            capsuleNavHiddenAtSettle:
-                railLayout || kHideNavBarOnSecondaryPages.value,
-            capsuleBodyLeadingInset: 0.0,
-          );
-        }
-      case BarFormFlipCause.settingsToggle:
-      case BarFormFlipCause.tabSwitch:
-        // 这两条线的胶囊侧都在一级页：竖屏底栏恒在场，胶囊端点要让出底栏槽位；
-        // 横屏 rail 布局没有底栏（胶囊贴到屏底净空），但内容区要让出 rail+
-        // 分隔线的左缘保留宽（真身 body 从 rail 右缘起）。
-        //
-        // 走 [_driveBarFormFlight] 而不是直接起飞：**设置页切换形态开关时用户
-        // 就停在一条推到根 Navigator 的页面上，壳层整棵被静音**，动画跑不完、
-        // 交棒窗口永不关闭 → 残条浮在设置页上（真机报障，见 _tickerModeNotifier
-        // 的说明）。这条正是本案例的落点：吸附、直接落位。
-        _driveBarFormFlight(
-          kBottomChromeToggleDuration,
-          capsuleNavHiddenAtSettle: railLayout,
-          capsuleBodyLeadingInset: railLayout
-              ? navigationRailReservedWidth
-              : 0.0,
-        );
-      case BarFormFlipCause.ambient:
-        _snapBarFormToTarget();
-    }
-  }
-
-  /// 本次形态翻转之后，导航栏还会不会在转场收敛时起 260ms 收起/恢复动画
-  /// —— 交棒窗口据此顺延（两端真身要等导航栏落定才到结算端点）。
-  bool _barFormNavWillToggle() {
-    // 横屏 rail 布局：侧栏已改为与竖屏底栏同一套逐帧收起动画（槽位宽度按
-    // 进度收缩，见 responsive_layout 的 _buildRailLayout），且 rail 恒随二级页
-    // 翻转收起（hideRailNavigation，不受设置开关影响）——转场收敛后 rail 仍有
-    // 260ms 在变几何，内容区宽（胶囊 trackW 的来源）逐帧变。不顺延窗口的话，
-    // 交棒发生在 rail 半滑出时：端点按"已全宽"解析、真身仍在让 rail，胶囊
-    // 位置/宽度当场跳变。与竖屏同口径顺延 + settle slack。
-    if (usesNavigationRail(MediaQuery.sizeOf(context).width)) {
-      return _formSecondaryOnTop != _secondaryPageOnTop;
-    }
-    return (_formSecondaryOnTop && kHideNavBarOnSecondaryPages.value) !=
-        (_secondaryPageOnTop && kHideNavBarOnSecondaryPages.value);
-  }
-
-  /// 交棒飞行的**唯一入口**：能播就播，播不了就吸附。
-  ///
-  /// 吸附（而不是起飞）的两种情形，共同点是「窗口开了却没人关它」：
-  ///
-  /// 1. **控制器已经停在目标端点**且不在动画中。`AnimationController.forward()`
-  ///    在 `target == value` 时走 `_animateToInternal` 的零时长分支：它会设好
-  ///    `_status`，但 [_onBarFormStatusChanged] 只在状态**与上次上报的不同**时才
-  ///    收到通知——若上次就是 completed，本次一个事件都不发，窗口永不关闭。
-  /// 2. **壳层被不透明路由盖住**（[_shellVisible] 为 false）。这一侧的 ticker
-  ///    只是**静音**：`isActive` 仍 true、`_tick` 永不回调，所以动画冻在起点、
-  ///    状态事件永不产生 → 挂在 Navigator 之上的交棒浮层把切换前那根条永久画在
-  ///    最上面，必须返回主页才消失。真机报障即此：停在**推到根 Navigator** 的
-  ///    设置页（「我的」齿轮入口，`user_center_page.dart`）切「悬浮迷你播放器」。
-  ///
-  /// **为什么这里可以放心地按可见性早退，不怕误伤正常的 pop 交棒**：两个方向的
-  /// 因果是分开的。
-  /// - `navigation` 因由只来自**每个 tab 的内层 Navigator**（`ResponsiveShell
-  ///   .onPageRouteEvent`）。内层路由在壳层子树**内部**，push/pop 都不会让壳层
-  ///    所在的那个 Overlay 条目离台 → 读数恒为 true，这道闸根本不会拦它。
-  ///    返回主页那程（pop 方向交棒）因此一字不受影响。
-  /// - 能让壳层静音的只有**根 Navigator** 上的不透明路由（设置页、登录页），
-  ///    而那些 push **不经过**内层观察者、产不出 `navigation` 因由：形态翻转只能
-  ///    是用户在设置页里自己切开关（`settingsToggle`）或帧末顺带重算
-  ///    （`ambient`，本就吸附）。
-  /// - 真在静音中途被翻的目标，动画无论如何都跑不完（见上面的静音语义），吸附是
-  ///    唯一能收窗的路径；等回主页时 `_buildBody` / 各宿主按 notifier 早已把两端
-  ///    真身摆到正确形态，视觉上与「飞完」逐值等价。
-  ///
-  /// 万一读数与事实背离（未来新增别的静音源），[_startBarFormFlight] 末尾还有
-  /// 一帧两查的看门狗兜底。
-  void _driveBarFormFlight(
-    Duration duration, {
-    required bool capsuleNavHiddenAtSettle,
-    double capsuleBodyLeadingInset = 0.0,
-  }) {
-    final double target = _barFormTargetIsCapsule ? 1.0 : 0.0;
-    final bool alreadyAtTarget =
-        !_barFormController.isAnimating && _barFormController.value == target;
-    if (!_shellVisible || alreadyAtTarget) {
-      // 取证日志（AGENTS §0.1：判定状态以日志为准）：排查残条类报障先看这行
-      // 有没有打、打的字段是什么。生效档见 [_barFormLogEnabled]。
-      if (_barFormLogEnabled) {
-        // 取证日志（AGENTS §0.1：判定状态以日志为准）：排查残条类报障先看这行
-        // 有没有打、打的字段是什么。
-        debugPrint(
-          '[BarForm] snap instead of fly '
-          'visible=$_shellVisible value=${_barFormController.value} '
-          'target=$target animating=${_barFormController.isAnimating}',
-        );
-      }
-      _snapBarFormToTarget();
-      return;
-    }
-    _startBarFormFlight(
-      duration,
-      capsuleNavHiddenAtSettle: capsuleNavHiddenAtSettle,
-      capsuleBodyLeadingInset: capsuleBodyLeadingInset,
-    );
-  }
-
-  /// 起一次交棒飞行：冻结常驻条端点快照（飞行期间浮层只认它）并驱动一次性
-  /// 控制器到目标端点。
-  ///
-  /// **只应经 [_driveBarFormFlight] 调用**（那里裁决「能不能播」）；直接调本方法
-  /// 会绕过「动画跑不起来就别开窗」这道闸。
-  ///
-  /// [capsuleNavHiddenAtSettle]：胶囊侧（二级页面）在结算态是否收起了底栏 ——
-  /// 决定胶囊端点的底部净空要不要多让一个底栏槽位（见 resolveCapsuleBodyRect）。
-  ///
-  /// [capsuleBodyLeadingInset]：胶囊侧结算页面的内容区左缘保留宽（结算快照存档
-  /// —— 浮层的胶囊端点已改为逐帧跟随 rail 的实时可见保留宽
-  /// `navigationRailVisibleInset`，见 bottom_bar_morph_overlay；本快照保留在
-  /// 冻结 API 上供测试对照）。横屏一级页 = rail+分隔线
-  /// （`navigationRailReservedWidth`），竖屏 / 横屏二级页（rail 已随页收起）= 0。
-  void _startBarFormFlight(
-    Duration duration, {
-    required bool capsuleNavHiddenAtSettle,
-    double capsuleBodyLeadingInset = 0.0,
-  }) {
-    BottomBarMorphRegistry.instance.freezeResidentRectForFlight(
-      capsuleNavHiddenAtSettle: capsuleNavHiddenAtSettle,
-      capsuleBodyLeadingInset: capsuleBodyLeadingInset,
-    );
-    _barFormController.duration = duration;
-    if (_barFormTargetIsCapsule) {
-      _barFormController.forward();
-    } else {
-      _barFormController.reverse();
-    }
-    // 同帧开启让位窗口（起跑入口都在事件回调 / 帧末回调，不在 build 期）：目的
-    // 真身同帧 offstage，避免在动画首 tick 之前就按结算几何抢闸画出。
-    _openBarFormFlight(_barFormTargetIsCapsule);
-    // 兜底看门狗：两帧之后窗口若还开着、动画却根本没在跑（被外部 stop、或未来
-    // 任何「开窗没驱动」的同类故障），当场吸附收窗，不留永久残条。只核对一次，
-    // 不新增 Ticker / Timer（AGENTS §10）。正常飞行这里必然看到 isAnimating=true
-    // （窗口最短也是 260ms，两帧远不到终点）。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (!kBarFormFlightActive.value) return;
-        if (_barFormController.isAnimating) return;
-        if (_barFormLogEnabled) {
-          debugPrint('[BarForm] watchdog snap (window open, nothing animating)');
-        }
-        _snapBarFormToTarget();
-      });
-    });
-  }
-
-  /// 直接吸附到目标端点（不走交棒窗口）：reduced-motion、冷启动播种、
-  /// 目的页不挂播放条，以及一切没有导航事件的顺带重算。
-  void _snapBarFormToTarget() {
-    _barFormController.stop();
-    BottomBarMorphRegistry.instance.clearFrozenResidentRect();
-    void apply() {
-      if (!mounted) return;
-      // 吸附不走窗口：关窗（两端真身各归各位），再落端点。
-      kBarFormFlightActive.value = false;
-      _barFormController.value = _barFormTargetIsCapsule ? 1.0 : 0.0;
-    }
-
-    // build / layout 阶段写全局进度会 markNeedsBuild 祖先（"setState during
-    // build"）：路由事件本都在事件回调里，但 Navigator 装首批路由会在挂载
-    // （build）期间回调观察者 —— 那时吸附推迟到帧末，效果同帧可见。
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
-    } else {
-      apply();
-    }
-  }
-
-  /// 交棒飞行收敛（或被吸附）时解冻常驻条端点快照。
-  void _onBarFormStatusChanged(AnimationStatus status) {
-    if (status == AnimationStatus.completed ||
-        status == AnimationStatus.dismissed) {
-      // 收敛：关窗（两端真身各归各位）并解冻端点快照。
-      kBarFormFlightActive.value = false;
-      BottomBarMorphRegistry.instance.clearFrozenResidentRect();
-    }
-  }
-
-  /// push 方向的目的端核对：目的形态是悬浮胶囊，而胶囊要等新页面构建
-  /// （转场首帧）才挂出来。给一帧余量后仍找不到该路由的胶囊 → 这一页不挂
-  /// 播放条（设置子页、二级路由形态的设置页），交棒没有落点，吸附撤销。
-  ///
-  /// 撤销发生在新页面刚入场的前两帧、浮层还贴在常驻条端点附近（p≈0），
-  /// 与让位前的真身逐像素同值，视觉上无痕。
-  void _verifyPushedPageHasCapsule(Route<dynamic>? route) {
-    if (route == null) return;
-    var attempts = 0;
-    void check() {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        // 目的形态已被改回（又发生了导航）或核对通过：不再跟踪。
-        if (!_barFormTargetIsCapsule) return;
-        if (BottomBarMorphRegistry.instance.hasCapsuleForRoute(route)) return;
-        if (attempts++ == 0) {
-          check();
-          return;
-        }
-        _snapBarFormToTarget();
-      });
-    }
-
-    check();
-  }
-
-  /// 把过渡进度写进全局 notifier（浮层与两端真身订阅它）。
-  ///
-  /// 注意：本 State 是浮层所在 Stack 的**后代**，因此不能在本 State 的 build /
-  /// didChangeDependencies 里同步写 —— 那会在同帧标记祖先 dirty（"markNeedsBuild
-  /// during build"）。驱动入口都落在帧末 / 事件回调里。
-  void _publishBarFormProgress() {
-    kBottomBarFormProgress.value = _barFormCurve.value;
-  }
-
   Widget _buildBody(
     BuildContext context,
     List<TabItem> visibleTabs,
     bool immersive,
   ) {
-    // tv: 迷你播放器已移入顶部第一层（tv_shell.dart），底部常驻条与悬浮
-    // 宿主整套退场；本地 API 故障只写后台诊断日志并自动重试。
+    // tv: 迷你播放器已移入顶部第一层（tv_shell.dart），悬浮宿主退场；本地 API 故障只写后台诊断日志并自动重试。
     if (kTvBuild) {
       return Column(
         children: [
@@ -3985,81 +3133,28 @@ class _MainLayoutState extends State<_MainLayout>
               visibleTabs: visibleTabs,
               selectedIndex: _selectedIndex,
               pageBuilder: _buildPageForTab,
-              // tv: 不传 persistentBarBuilder —— 底部常驻条已随 MiniPlayer
-              // 移顶而退场（tv_shell.dart），每 tab 再挂一条会与顶栏重复，
-              // 并触发 residentRect 多点并发结算（真机 attached 断言刷屏）。
               onSecondaryRouteChanged: _onSecondaryRouteChanged,
-              onPageRouteEvent: _onPageRouteEvent,
             ),
           ),
         ],
       );
     }
-    // 主页（一级页面）与二级页面统一由悬浮播放器承载：整段 body 包进宿主后，
-    // 开关开启时底部常驻 MiniPlayer 隐藏（下方 builder），避免两套播放器并存。
-    // 沉浸态（封面流全屏浏览）透传 immersive，宿主不渲染悬浮条，保持全屏无遮挡。
+    // 一级与二级页面统一由悬浮播放器承载。沉浸态（封面流全屏浏览）透传
+    // immersive，宿主不渲染悬浮条，保持全屏无遮挡。
     return SecondaryMiniPlayerHost(
       ownsBottomBar: true,
       immersive: immersive,
       // 宿主按「标题左对齐」判据识别一级页面（不回缩），需要当前 tab id。
       tabId: _currentTabId(visibleTabs),
-      child: Column(
-        children: [
-          // 本地 API 异常只记后台日志，由服务层自动重试。
-          // launcher 式背景：FullPlayer 展开期间内容区整体缩小（跟随拖动
-          // 距离），底栏与常驻 MiniPlayer 不参与——它们有各自的下沉/淡出动画。
-          Expanded(
-            child: PageRevealBackdrop(
-              expansion: playerExpansion,
-              child: ResponsiveShell(
-                key: _responsiveShellKey,
-                visibleTabs: visibleTabs,
-                selectedIndex: _selectedIndex,
-                pageBuilder: _buildPageForTab,
-                persistentBarBuilder: (tabId) =>
-                    PrimaryPagePersistentBar(tabId: tabId),
-                onSecondaryRouteChanged: _onSecondaryRouteChanged,
-                // 导航时刻的形态信号（见 _onPageRouteEvent 与
-                // ResponsiveShell.onPageRouteEvent 的说明）：底栏收起/常驻条隐藏
-                // 继续走上面那条推迟上报，两者解耦。
-                onPageRouteEvent: _onPageRouteEvent,
-              ),
-            ),
-          ),
-          // 封面流页横屏沉浸：隐藏 MiniPlayer，实现全屏浏览。
-          // 沉浸下子树直接不挂载（收起动画看不见播放），但目标态仍经
-          // [_residentMiniPlayerHidden] 的沉浸项置位，退出沉浸重新挂载时从收起
-          // 端点反向播放，与底栏同一条 260ms 通道。
-          // 二级路由形态的设置页开在当前 tab 栈顶时，常驻条与底栏同一节奏
-          // 收起/展开（见 [_syncMiniPlayerHide]），沉底式收缩（底边贴住底栏
-          // 槽位、顶缘被裁），与底栏「槽位收缩 + 下沉」同一视觉语言。
-          if (!immersive)
-            ListenableBuilder(
-              listenable: kSecondaryPlayerEnabled,
-              builder: (context, _) {
-                // 悬浮播放器形态：常驻条不存在（形态切换保持瞬时，与原行为一致）。
-                if (kSecondaryPlayerEnabled.value) {
-                  return const SizedBox.shrink();
-                }
-                return AnimatedBuilder(
-                  animation: _miniPlayerHide,
-                  builder: (context, child) {
-                    final t = _miniPlayerHide.value;
-                    if (t <= 0) return child!;
-                    if (t >= 1) return const SizedBox.shrink();
-                    return ClipRect(
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        heightFactor: 1 - t,
-                        child: child,
-                      ),
-                    );
-                  },
-                  child: const ImeCollapse(child: MiniPlayer()),
-                );
-              },
-            ),
-        ],
+      // launcher 式背景：FullPlayer 展开期间内容区整体缩小（跟随拖动距离）。
+      child: _ShellRevealBackdrop(
+        child: ResponsiveShell(
+          key: _responsiveShellKey,
+          visibleTabs: visibleTabs,
+          selectedIndex: _selectedIndex,
+          pageBuilder: _buildPageForTab,
+          onSecondaryRouteChanged: _onSecondaryRouteChanged,
+        ),
       ),
     );
   }
@@ -4088,7 +3183,7 @@ class _MainLayoutState extends State<_MainLayout>
     }
   }
 
-  /// 回到桌面挂后台（TV「后台播放」与手机双击返回共用）：
+  /// 回到桌面挂后台（TV「后台播放」与手机返回兜底共用）：
   /// 不杀进程、不停播放器、不停本地 Rust 服务器，重新打开瞬时恢复。
   /// 优先走原生 [method 'moveToBack']（等同按 Home），
   /// 异常时兜底 [SystemNavigator.pop]（回桌面但保留后台进程与服务器）。
@@ -4176,8 +3271,8 @@ class _MainLayoutState extends State<_MainLayout>
 ///   （`_CapsuleBounce.didUpdateWidget`）；背景图模式下胶囊隐藏。
 ///
 /// **文字行为**：由 `NavigationBarThemeData.labelBehavior` 控制，跟随用户在
-/// 设置页「底部导航栏文字」的三档选择（始终显示 / 仅当前页 / 始终不显示，
-/// 默认不显示）；`NavigationDestination.label` 传真实标题，既用于显示也用于
+/// 设置页「底部导航栏文字」的三档选择（仅当前页 / 始终显示 / 始终不显示，
+/// 默认仅当前页）；`NavigationDestination.label` 传真实标题，既用于显示也用于
 /// 无障碍朗读。
 ///
 /// 不使用 NavigationDestination.selectedIcon（Flutter 原生内部是硬切）。

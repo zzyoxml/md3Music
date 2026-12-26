@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -10,7 +9,7 @@ import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/ime_collapse.dart';
-import '../../core/navigation/predictive_back_transition_builder.dart';
+import '../../core/navigation/predictive_back_sheet.dart';
 import '../../main.dart' show appNavigatorKey;
 import '../../modules/coverflow/coverflow_page.dart'
     show kCoverFlowImmersiveActive;
@@ -53,7 +52,7 @@ Future<T?> showGlassModalSheet<T>({
   AnimationStyle? sheetAnimationStyle,
 }) {
   if (!_glassOn()) {
-    return showModalBottomSheet<T>(
+    return showPredictiveModalBottomSheet<T>(
       context: context,
       builder: builder,
       backgroundColor: backgroundColor,
@@ -119,10 +118,19 @@ Future<T?> showGlassM3EModalSheet<T>({
   M3EMotion? motion,
 }) {
   if (!_glassOn()) {
-    return showM3EModalBottomSheet<T>(
+    // 與 m3e_core 的 showM3EModalBottomSheet 相同：透明的 modal 裡放
+    // M3EBottomSheet。該函式不開放路由，故在此展開以接上預測返回。
+    return showPredictiveModalBottomSheet<T>(
       context: context,
-      builder: builder,
-      backgroundColor: backgroundColor,
+      builder: (sheetContext) => _wrapM3ESheet(
+        builder(sheetContext),
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        showDragHandle: showDragHandle,
+        style: style,
+        motion: motion,
+      ),
+      backgroundColor: Colors.transparent,
       barrierLabel: barrierLabel,
       elevation: elevation,
       shape: shape,
@@ -134,14 +142,12 @@ Future<T?> showGlassM3EModalSheet<T>({
       useRootNavigator: useRootNavigator,
       isDismissible: isDismissible,
       enableDrag: enableDrag,
-      showDragHandle: showDragHandle,
+      showDragHandle: false, // 由 M3EBottomSheet 自己畫，外層再畫會重複。
       useSafeArea: useSafeArea,
       routeSettings: routeSettings,
       transitionAnimationController: transitionAnimationController,
       anchorPoint: anchorPoint,
       sheetAnimationStyle: sheetAnimationStyle,
-      style: style,
-      motion: motion,
     );
   }
   return _showGlassSheet<T>(
@@ -154,6 +160,45 @@ Future<T?> showGlassM3EModalSheet<T>({
     showDragHandle: showDragHandle,
     useSafeArea: useSafeArea,
     routeSettings: routeSettings,
+  );
+}
+
+/// 對齊 m3e_core 1.1.6 `showM3EModalBottomSheet` 的內容包裝。
+Widget _wrapM3ESheet(
+  Widget child, {
+  Color? backgroundColor,
+  double? elevation,
+  bool? showDragHandle,
+  M3EBottomSheetStyle? style,
+  M3EMotion? motion,
+}) {
+  M3EBottomSheetStyle? merged(M3EBottomSheetStyle? base) => base?.copyWith(
+    backgroundColor: backgroundColor,
+    elevation: elevation,
+    motion: motion,
+  );
+  if (child is M3EBottomSheet) {
+    if (style == null && backgroundColor == null && elevation == null) {
+      return child;
+    }
+    return M3EBottomSheet(
+      key: child.key,
+      style: merged(child.style ?? style),
+      showDragHandle: child.showDragHandle,
+      dragHandle: child.dragHandle,
+      title: child.title,
+      actions: child.actions,
+      padding: child.padding,
+      backgroundColor: backgroundColor ?? child.backgroundColor,
+      animateEntrance: child.animateEntrance,
+      child: child.child,
+    );
+  }
+  return M3EBottomSheet(
+    style: merged(style),
+    showDragHandle: showDragHandle ?? false,
+    backgroundColor: backgroundColor,
+    child: child,
   );
 }
 
@@ -218,7 +263,8 @@ Future<T?> _showGlassSheet<T>({
 /// 层级复用 prism 自身 sheet route 的 [prism.ElevatedSurfaceTheme]，
 /// 表面用 [prism.LiquidGlass] 按当前档位绘制；内容由调用方 builder
 /// 提供，其交互/滚动行为不变。
-class _GlassSheetRoute<T> extends PopupRoute<T> {
+class _GlassSheetRoute<T> extends PopupRoute<T>
+    with PredictiveBackSheetRoute<T> {
   _GlassSheetRoute({
     super.settings,
     required this.colorScheme,
@@ -265,16 +311,14 @@ class _GlassSheetRoute<T> extends PopupRoute<T> {
   /// 用 ValueNotifier 让 pane 能订阅（pane 是独立 StatelessWidget）。
   final ValueNotifier<bool> dragging = ValueNotifier<bool>(false);
 
-  bool get _systemGestureActive => navigator?.userGestureInProgress ?? false;
-
   void _dragStart() {
     // 系统预测性返回进行中：禁止面板内部拖拽与协调器争夺同一 controller。
-    if (_systemGestureActive) return;
+    if (isPredictingBack) return;
     dragging.value = true;
   }
 
   void _dragUpdate(double delta) {
-    if (_systemGestureActive) return;
+    if (isPredictingBack) return;
     final controller = this.controller;
     if (controller == null) return;
     // 向下拖（delta 为正）→ value 变小 → 面板下滑。
@@ -284,7 +328,7 @@ class _GlassSheetRoute<T> extends PopupRoute<T> {
   }
 
   void _dragEnd(double velocity) {
-    if (_systemGestureActive) {
+    if (isPredictingBack) {
       dragging.value = false;
       return;
     }
@@ -303,11 +347,10 @@ class _GlassSheetRoute<T> extends PopupRoute<T> {
   }
 
   @override
-  void handleStartBackGesture({double progress = 0.0}) {
-    // 预测手势接管时先退出内部拖拽态，避免 `dragging` 的 600dp 线性分支
-    // 与系统预测预览的整屏位移分支混用。
+  void handleStartStateBackGesture({double progress = 0.0}) {
+    // 预测手势接管时先退出内部拖拽态。
     dragging.value = false;
-    super.handleStartBackGesture(progress: progress);
+    super.handleStartStateBackGesture(progress: progress);
   }
 
   @override
@@ -357,7 +400,6 @@ class _GlassSheetRoute<T> extends PopupRoute<T> {
                 onDragUpdate: _dragUpdate,
                 onDragEnd: _dragEnd,
                 dragging: dragging,
-                gestureActive: navigator?.userGestureInProgressNotifier,
               ),
             ),
           ),
@@ -385,7 +427,6 @@ class _GlassSheetPane extends StatelessWidget {
     required this.onDragUpdate,
     required this.onDragEnd,
     required this.dragging,
-    this.gestureActive,
   });
 
   final Animation<double> animation;
@@ -414,10 +455,6 @@ class _GlassSheetPane extends StatelessWidget {
   /// route 的拖拽状态：拖拽中位移走线性 1:1，否则走 easeOutBack 回弹。
   final ValueNotifier<bool> dragging;
 
-  /// 系统预测性返回手势状态（`navigator.userGestureInProgress` 通知器）。
-  /// 为 true 时使用整屏线性下滑预览，忽略内部拖拽分支。
-  final ValueListenable<bool>? gestureActive;
-
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
@@ -440,42 +477,20 @@ class _GlassSheetPane extends StatelessWidget {
       mq.viewPadding.bottom,
     );
     return AnimatedBuilder(
-      animation: Listenable.merge([
-        dragging,
-        if (gestureActive != null) gestureActive!,
-      ]),
+      animation: Listenable.merge([dragging, animation]),
       builder: (context, child) {
-        final bool isDragging = dragging.value;
-        final bool predictive = gestureActive?.value ?? false;
-        return PredictiveBackProgressBuilder(
-          animation: animation,
-          child: child!,
-          builder: (context, gestureProgress, child) {
-            // 预测性返回提交时框架会 reverse(from: 1)，这里用连续进度换算回
-            // 路由动画值，避免面板提交首帧跳回原位再重播下落。
-            final double v = 1.0 - gestureProgress;
-            // 位移：预测性返回走整屏线性跟手（无固定 140dp 回弹曲线）；内部
-            // 拖拽走 1:1 线性；其余（入场/松手弹回）走 easeOut。
-            final double slide;
-            if (predictive) {
-              slide = (1 - v.clamp(0.0, 1.0)) * mq.size.height;
-            } else if (isDragging) {
-              slide = (1 - v) * 600.0;
-            } else {
-              final double eased = Curves.easeOut.transform(v.clamp(0.0, 1.0));
-              slide = (1 - eased) * 140.0;
-            }
-            final double fade = predictive
-                ? 1.0
-                : Curves.easeOut.transform(v.clamp(0.0, 1.0));
-            return Transform.translate(
-              offset: Offset(0, slide),
-              child: prism.LiquidGlassFade(
-                opacity: AlwaysStoppedAnimation<double>(fade),
-                child: child,
-              ),
-            );
-          },
+        final double v = animation.value;
+        // 位移：内部拖拽走 1:1 线性；其余（入场/松手弹回）走 easeOut。
+        final double eased = Curves.easeOut.transform(v.clamp(0.0, 1.0));
+        final double slide = dragging.value
+            ? (1 - v) * 600.0
+            : (1 - eased) * 140.0;
+        return Transform.translate(
+          offset: Offset(0, slide),
+          child: prism.LiquidGlassFade(
+            opacity: AlwaysStoppedAnimation<double>(eased),
+            child: child!,
+          ),
         );
       },
       child: LayoutBuilder(

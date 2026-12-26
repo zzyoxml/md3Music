@@ -34,9 +34,7 @@ void main() {
     try {
       setLiquidGlassEnabled(true);
       expect(kLiquidGlassEnabled.value, isFalse);
-      // 首帧提交前 notifier 仍为 false，但待生效偏好必须为 true —— 冷启动的
-      // 「玻璃强制开悬浮播放器」读的就是这个 getter（见 app.dart
-      // _loadSecondaryPlayerEnabled / _loadSecondaryPlayerOnPrimary）。
+      // 首帧提交前 notifier 仍为 false，但待生效偏好必须为 true。
       expect(kLiquidGlassEnabledOrPending, isTrue);
       await tester.pumpWidget(
         MaterialApp(

@@ -25,13 +25,25 @@ final ValueNotifier<bool> kTextInputFocused = ValueNotifier<bool>(false);
 ///
 /// 首个 [attach] 者挂监听、末个 [detach] 者摘监听：本 App 里输入框到处都有，
 /// 逐个控件各挂一份 `FocusManager` 监听既浪费又难对齐时序。
-class TextInputFocusTracker {
+class TextInputFocusTracker with WidgetsBindingObserver {
   TextInputFocusTracker._();
+
+  static final TextInputFocusTracker _observer = TextInputFocusTracker._();
+
+  /// 低於這個高度（物理像素）視為鍵盤已關；避開手勢條造成的幾像素讀數。
+  static const double _kClosedInset = 100;
+
+  static bool _keyboardOpen = false;
+
+  /// 鍵盤已被使用者收起（返回鍵），但輸入框仍留著焦點。
+  static bool _dismissed = false;
+  static FocusNode? _lastFocus;
 
   static int _refs = 0;
 
   static void attach() {
     if (_refs++ > 0) return;
+    if (!kTvBuild) WidgetsBinding.instance.addObserver(_observer);
     WidgetsBinding.instance.focusManager.addListener(_onChange);
     // 首次挂同步也必须延后一帧：attach 的调用点在 _ImeCollapseState.initState，
     // 即元素挂载（build 阶段）内；_sync → hasFocusedTextInput →
@@ -45,6 +57,9 @@ class TextInputFocusTracker {
 
   static void detach() {
     if (--_refs > 0) return;
+    WidgetsBinding.instance.removeObserver(_observer);
+    _keyboardOpen = _dismissed = false;
+    _lastFocus = null;
     WidgetsBinding.instance.focusManager.removeListener(_onChange);
     kTextInputFocused.value = false;
   }
@@ -56,8 +71,33 @@ class TextInputFocusTracker {
     WidgetsBinding.instance.addPostFrameCallback((_) => _sync());
   }
 
+  /// 用返回鍵收起鍵盤時焦點不會變，只能從鍵盤高度得知。收不到高度的機型維持
+  /// 只看焦點。
+  @override
+  void didChangeMetrics() {
+    final double inset =
+        WidgetsBinding
+            .instance
+            .platformDispatcher
+            .implicitView
+            ?.viewInsets
+            .bottom ??
+        0;
+    final bool open = inset > _kClosedInset;
+    if (open == _keyboardOpen) return;
+    _keyboardOpen = open;
+    _dismissed = !open;
+    _onChange();
+  }
+
   static void _sync() {
-    final bool value = hasFocusedTextInput();
+    if (_refs <= 0) return;
+    final FocusNode? focus = FocusManager.instance.primaryFocus;
+    if (!identical(focus, _lastFocus)) {
+      _lastFocus = focus;
+      _dismissed = false;
+    }
+    final bool value = !_dismissed && hasFocusedTextInput();
     if (value == kTextInputFocused.value) return;
     kTextInputFocused.value = value;
   }

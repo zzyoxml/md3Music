@@ -95,9 +95,9 @@ class ThemeProvider extends ChangeNotifier {
   bool _useOledBlack = false;
   double _displayScale =
       defaultDisplayScaleForPlatform(defaultTargetPlatform);
-  // 底部导航栏文字显示行为（默认始终不显示）
+  // 底部导航栏文字显示行为（默认仅当前页）
   NavigationDestinationLabelBehavior _navLabelBehavior =
-      NavigationDestinationLabelBehavior.alwaysHide;
+      NavigationDestinationLabelBehavior.onlyShowSelected;
   double _railWidthAdjustment = 0;
   // 字体来源（system / bundled（已废弃，等同 system）/ custom）
   FontSource _fontSource = FontSource.system;
@@ -113,8 +113,6 @@ class ThemeProvider extends ChangeNotifier {
   bool _lyricDoubleTapToJump = false;
   // 自定义背景图片（全局界面背景）；默认关闭，开启后未选择图片时回落到内置默认壁纸
   bool _useBackgroundImage = false;
-  // 预测性返回开启时强制屏蔽自定义背景（保留用户原开关偏好，关闭后恢复）。
-  bool _backgroundImageSuppressedByPredictiveBack = false;
   String? _backgroundImagePath;
   double _backgroundBlur = 20.0;
   // AM 播放器背景模糊（sigma 0~30，默认 30 = 原硬编码值）
@@ -150,17 +148,7 @@ class ThemeProvider extends ChangeNotifier {
   int get artistPhotoInterval => _artistPhotoInterval;
   double get artistPhotoOpacity => _artistPhotoOpacity;
   bool get lyricDoubleTapToJump => _lyricDoubleTapToJump;
-  /// 用户已保存的自定义背景开关偏好（不受预测性返回临时禁用影响）。
-  bool get useBackgroundImagePreference => _useBackgroundImage;
-
-  /// 实际生效的自定义背景开关：开启预测性返回手势时强制禁用，避免壁纸层
-  /// 与预测手势的透明页面转场叠加产生串影/白屏；关闭预测性返回后自动恢复。
-  bool get useBackgroundImage =>
-      _useBackgroundImage && !_backgroundImageSuppressedByPredictiveBack;
-
-  /// 当前是否因开启预测性返回而被临时禁用自定义背景。
-  bool get backgroundImageSuppressedByPredictiveBack =>
-      _backgroundImageSuppressedByPredictiveBack;
+  bool get useBackgroundImage => _useBackgroundImage;
 
   String? get backgroundImagePath => _backgroundImagePath;
 
@@ -298,7 +286,7 @@ class ThemeProvider extends ChangeNotifier {
     await windowsSettingsReady;
     _themeMode = ThemeMode.system;
     _manualSeedColor = null;
-    _navLabelBehavior = NavigationDestinationLabelBehavior.alwaysHide;
+    _navLabelBehavior = NavigationDestinationLabelBehavior.onlyShowSelected;
     _railWidthAdjustment = 0;
     _loadedCustomFontFamily = null;
     _backgroundSeedColor = null;
@@ -606,14 +594,14 @@ class ThemeProvider extends ChangeNotifier {
     await prefs.setDouble(_displayScaleKey, clamped);
   }
 
-  /// 加载底部导航栏文字显示行为的持久化值，默认始终不显示。
+  /// 加载底部导航栏文字显示行为的持久化值，默认仅当前页。
   ///
   /// 存储口径从「enum index」迁移为「enum name」（见 [setNavLabelBehavior]）：
   /// - 读到 String 即新格式，按 name 匹配档位；
   /// - 读到 Int 即迁移前旧存量，按 index 解析后**就地覆写一次 name**
   ///   （同 key 直接 `setString` 覆盖旧 Int 值；SharedPreferences 一个 key 只有
   ///   一个值，覆盖后类型即变 String，无需 remove——remove 会连新值一起删掉）；
-  /// - 其余（无值 / 越界 index / 无法匹配的 name）保持默认 alwaysHide。
+  /// - 其余（无值 / 越界 index / 无法匹配的 name）保持默认 onlyShowSelected。
   ///   迁移幂等：迁移后下次加载读到 String，不再触发写。
   /// 必须用**不做类型转换**的 [SharedPreferences.get] 读原始值：`getString` 对 Int
   /// 存量、`getInt` 对 String 存量都会**抛类型转换异常**（不是返回 null），
@@ -816,13 +804,6 @@ class ThemeProvider extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_bgImageEnabledKey, enabled);
-  }
-
-  /// 由应用根同步：开启预测性返回时屏蔽自定义背景，关闭后恢复原偏好。
-  void setBackgroundImageSuppressedByPredictiveBack(bool suppressed) {
-    if (_backgroundImageSuppressedByPredictiveBack == suppressed) return;
-    _backgroundImageSuppressedByPredictiveBack = suppressed;
-    notifyListeners();
   }
 
   /// 切换「按背景图莫奈取色」开关（默认开启）。

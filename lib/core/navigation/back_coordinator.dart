@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 
 import 'back_intent.dart';
 import 'back_target_registry.dart';
+import 'predictive_back_transition_builder.dart';
 
 typedef BackIntentResolver = BackIntent Function();
 
@@ -32,6 +33,7 @@ class BackCoordinator with WidgetsBindingObserver {
   BackIntentResolver? _resolver;
   _ActiveBackGesture? _active;
   bool _attached = false;
+  double _startTouchY = 0;
 
   /// 当前是否已接管一次预测手势（测试与诊断用）。
   bool get hasActiveGesture => _active != null;
@@ -80,6 +82,8 @@ class BackCoordinator with WidgetsBindingObserver {
     if (event.isButtonEvent || !_runtimeEnabled) return false;
     // 连续起手：先清理上一次未收尾的手势，避免残留目标控制器。
     _abandonActive();
+    _startTouchY = event.touchOffset?.dy ?? 0;
+    kPredictiveBackPointer.value = (edge: event.swipeEdge, dy: 0);
     final resolver = _resolver;
     if (resolver == null) return false;
 
@@ -135,6 +139,10 @@ class BackCoordinator with WidgetsBindingObserver {
       _abandonActive();
       return;
     }
+    kPredictiveBackPointer.value = (
+      edge: event.swipeEdge,
+      dy: (event.touchOffset?.dy ?? _startTouchY) - _startTouchY,
+    );
     final stateTarget = active.stateTarget;
     if (stateTarget != null) {
       if (!stateTarget.canPredictStateBack) {

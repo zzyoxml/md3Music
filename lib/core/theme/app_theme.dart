@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/theme_provider.dart';
-import '../navigation/predictive_back_style.dart';
 import '../navigation/predictive_back_transition_builder.dart';
 import '../services/windows_default_font.dart';
 import 'app_dimens.dart';
@@ -61,11 +60,7 @@ class _BgSafeFadeForwardsBuilder extends PageTransitionsBuilder {
 /// 只做视觉：预测手势由全局 `BackCoordinator` 统一仲裁并驱动目标路由，
 /// 这里不再使用会挂每路由 observer 的 stock `PredictiveBackPageTransitionsBuilder`。
 class BgSafePredictiveBackBuilder extends PageTransitionsBuilder {
-  const BgSafePredictiveBackBuilder({
-    this.style = PredictiveBackAnimationStyle.systemDefault,
-  });
-
-  final PredictiveBackAnimationStyle style;
+  const BgSafePredictiveBackBuilder();
 
   @override
   Widget buildTransitions<T>(
@@ -76,7 +71,7 @@ class BgSafePredictiveBackBuilder extends PageTransitionsBuilder {
     Widget child,
   ) => _wallpaperSafeTransition(
     context, route, secondaryAnimation,
-    AppPredictiveBackPageTransitionsBuilder(style: style).buildTransitions(
+    const AppPredictiveBackPageTransitionsBuilder().buildTransitions(
       route, context, animation, secondaryAnimation, child,
     ),
   );
@@ -213,10 +208,7 @@ class AppTheme {
     Color? textColor,
     bool emphasized = true,
     NavigationDestinationLabelBehavior labelBehavior =
-        NavigationDestinationLabelBehavior.alwaysHide,
-    bool predictiveBack = false,
-    PredictiveBackAnimationStyle predictiveBackStyle =
-        PredictiveBackAnimationStyle.systemDefault,
+        NavigationDestinationLabelBehavior.onlyShowSelected,
     DynamicSchemeVariant schemeVariant = defaultSchemeVariant,
   }) {
     var colorScheme = ColorScheme.fromSeed(
@@ -236,8 +228,6 @@ class AppTheme {
       fontFamily: fontFamily,
       emphasized: emphasized,
       labelBehavior: labelBehavior,
-      predictiveBack: predictiveBack,
-      predictiveBackStyle: predictiveBackStyle,
     );
   }
 
@@ -256,10 +246,7 @@ class AppTheme {
     Color? textColor,
     bool emphasized = true,
     NavigationDestinationLabelBehavior labelBehavior =
-        NavigationDestinationLabelBehavior.alwaysHide,
-    bool predictiveBack = false,
-    PredictiveBackAnimationStyle predictiveBackStyle =
-        PredictiveBackAnimationStyle.systemDefault,
+        NavigationDestinationLabelBehavior.onlyShowSelected,
     DynamicSchemeVariant schemeVariant = defaultSchemeVariant,
   }) {
     var colorScheme = ColorScheme.fromSeed(
@@ -298,8 +285,6 @@ class AppTheme {
       fontFamily: fontFamily,
       emphasized: emphasized,
       labelBehavior: labelBehavior,
-      predictiveBack: predictiveBack,
-      predictiveBackStyle: predictiveBackStyle,
       useOledBlack: useOledBlack,
     );
   }
@@ -310,10 +295,7 @@ class AppTheme {
     String? fontFamily,
     bool emphasized = true,
     NavigationDestinationLabelBehavior labelBehavior =
-        NavigationDestinationLabelBehavior.alwaysHide,
-    bool predictiveBack = false,
-    PredictiveBackAnimationStyle predictiveBackStyle =
-        PredictiveBackAnimationStyle.systemDefault,
+        NavigationDestinationLabelBehavior.onlyShowSelected,
     bool useOledBlack = false,
   }) {
     final isLight = brightness == Brightness.light;
@@ -332,9 +314,8 @@ class AppTheme {
       // 其余平台（iOS/macOS）保留系统默认 Cupertino 过渡。
       pageTransitionsTheme: PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: predictiveBack
-              ? BgSafePredictiveBackBuilder(style: predictiveBackStyle)
-              : const _BgSafeFadeForwardsBuilder(),
+          // 非手势时与 FadeForwards 相同；有系统返回手势才跟手。
+          TargetPlatform.android: const BgSafePredictiveBackBuilder(),
           TargetPlatform.windows: const _BgSafeDesktopBuilder(),
           TargetPlatform.linux: const _BgSafeDesktopBuilder(),
         },
@@ -484,9 +465,12 @@ class AppTheme {
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: colorScheme.primary,
-        inactiveTrackColor: colorScheme.surfaceContainerHighest,
+        inactiveTrackColor: colorScheme.secondaryContainer,
         thumbColor: colorScheme.primary,
         overlayColor: colorScheme.primary.withValues(alpha: 0.12),
+        // 現行 M3 滑桿：粗軌道、豎條滑塊，與 M3ESlider 一致。
+        // ignore: deprecated_member_use
+        year2023: false,
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(
         color: colorScheme.primary,
@@ -606,15 +590,18 @@ class AppTheme {
       ),
       checkboxTheme: CheckboxThemeData(
         fillColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.disabled)) {
-            return colorScheme.onSurface.withValues(alpha: 0.38);
+          if (!states.contains(WidgetState.selected)) {
+            return Colors.transparent;
           }
-          if (states.contains(WidgetState.selected)) {
-            return colorScheme.primary;
-          }
-          return Colors.transparent;
+          return states.contains(WidgetState.disabled)
+              ? colorScheme.onSurface.withValues(alpha: 0.38)
+              : colorScheme.primary;
         }),
-        checkColor: const WidgetStatePropertyAll(Colors.white),
+        checkColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? colorScheme.surface
+              : colorScheme.onPrimary,
+        ),
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(AppRadius.xs)),
         ),
@@ -718,7 +705,8 @@ class AppTheme {
           FontWeight.w400,
           fontFamily: fontFamily,
         ),
-        actionTextColor: colorScheme.inversePrimary,
+        // 底色是 secondaryContainer，inversePrimary 只配 inverseSurface。
+        actionTextColor: colorScheme.onSecondaryContainer,
         behavior: SnackBarBehavior.floating,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(AppRadius.lg)),
