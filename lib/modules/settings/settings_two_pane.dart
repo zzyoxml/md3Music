@@ -51,7 +51,9 @@ class SettingsTwoPaneBody extends StatelessWidget {
           width: AppLayout.twoPaneMasterWidth,
           child: master,
         ),
-        VerticalDivider(thickness: 1, width: 1, color: dividerColor),
+        PadStatusBarPadding(
+          child: VerticalDivider(thickness: 1, width: 1, color: dividerColor),
+        ),
         Expanded(
           child: detailFillsPane ? detail : constrainDetail(detail),
         ),

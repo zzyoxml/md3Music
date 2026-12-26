@@ -664,8 +664,8 @@ class _FullPlayerState extends State<_FullPlayerPage>
 
   /// 拖拽展开完成：切换沉浸模式并移除监听。
   void _onDragRouteStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed) return;
-    applyImmersiveForOrientation();
+    if (status != AnimationStatus.completed || !mounted) return;
+    applyImmersiveForOrientation(isPad: isPadLayout(context));
     _systemUiModified = true;
     _syncLandscapeImmersiveFlag();
     _dragRoute?.controller.removeStatusListener(_onDragRouteStatus);
@@ -1296,7 +1296,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
     } else {
       // 点击打开 / 普通路由：立即应用沉浸模式
       _dragRoute = null;
-      applyImmersiveForOrientation();
+      applyImmersiveForOrientation(isPad: isPadLayout(context));
       _systemUiModified = true;
       _syncLandscapeImmersiveFlag();
     }
@@ -1320,7 +1320,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
       if (_zenMode) {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
       } else {
-        applyImmersiveForOrientation();
+        applyImmersiveForOrientation(isPad: isPadLayout(context));
       }
       _syncLandscapeImmersiveFlag();
     });
@@ -1504,16 +1504,11 @@ class _FullPlayerState extends State<_FullPlayerPage>
     super.dispose();
   }
 
-  /// 当前是否横屏（物理尺寸判定，与 applyImmersiveForOrientation 口径一致）。
-  bool _isLandscapeNow() {
-    final view = WidgetsBinding.instance.platformDispatcher.views.first;
-    return view.physicalSize.width > view.physicalSize.height;
-  }
-
-  /// 当前是否需要横屏沉浸：横屏且设置开关（横屏隐藏状态栏）开启。
+  /// 当前是否需要横屏沉浸：手机布局横屏且设置开关（横屏隐藏状态栏）开启，平板恒为 false。
   /// 车机模式下恒为 false：面板只是屏幕的一部分，不该让整个 App 的系统栏消失。
   bool _landscapeImmersiveNeeded() =>
-      !widget.dockMode && _isLandscapeNow() && kLandscapeImmersiveEnabled;
+      !widget.dockMode &&
+      playerLandscapeImmersiveNeeded(isPad: isPadLayout(context));
 
   /// 同步全局「横屏沉浸生效」标志：仅非 Zen 且开关开启的横屏为 true，供主界面 _SystemUiUpdater 短路。
   void _syncLandscapeImmersiveFlag() {
@@ -1720,7 +1715,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
       });
     }
     kPlayerZenImmersiveActive.value = false;
-    applyImmersiveForOrientation();
+    applyImmersiveForOrientation(isPad: isPadLayout(context));
     _syncLandscapeImmersiveFlag();
   }
 
