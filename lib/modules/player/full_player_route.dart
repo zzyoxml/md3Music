@@ -796,11 +796,24 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
   /// 松手动画方向：1 = 展开（forward），-1 = 收起（reverse）。
   int _animDirection = 1;
 
+  /// 收起动作开始时，按当前布局重测迷你条的封面 / 文字落点。
+  ///
+  /// 播放页铺满时迷你条不 paint，期间转屏 / 分屏 / 改窗口尺寸都不会更新登记簿，
+  /// 封面与歌名会飞向旧视口的坐标。**只在进度仍为 1 时测**：一旦离开 1，条就可能
+  /// 正在移动（例如下拉松手后的 [dismiss]），那时落点已在起手时测过。
+  ///
+  /// 必须在改动 [controller] 之前调用。
+  void _remeasureBeforeCollapse() {
+    if (controller.value < 1.0) return;
+    PlayerCoverMorphBus.instance.remeasureMiniSources();
+  }
+
   /// 收起播放器：播放 reverse 动画，完成后移除路由。
   /// 供 FullPlayer 内部的按钮/手势调用。
   void dismiss() {
     if (_isDismissing) return;
     _isDismissing = true;
+    _remeasureBeforeCollapse();
     // 窗口全屏恢复必须抢在收起动画起跑之前（2026-11-12 实测）：
     // 原先兜底在 dispose()（reverse 播完 + removeRoute 之后）才退全屏，
     // 主页已经露出，标题栏重新出现、客户区从整屏缩回 rcWork 的那一帧
@@ -839,6 +852,8 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
 
   @override
   void handleStartStateBackGesture({double progress = 0.0}) {
+    // 手勢隨即改寫 [controller]，鬆手的 [dismiss] 已不在進度 1，落點只能在這裡測。
+    _remeasureBeforeCollapse();
     _backGestureActive = true;
     // 波只負責進場；從這裡起一律走面板路徑，取消後也不會重播波。
     if (_waveEntry) {
@@ -893,6 +908,7 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
   /// 拖拽接管已存在的路由（半途回拖场景）：
   /// 取消进行中的 dismiss、停止当前动画并从 0 重新开始。
   void beginDrag() {
+    _remeasureBeforeCollapse();
     _isDismissing = false;
     topBarDragging = false;
     controller.stop();
@@ -1214,6 +1230,7 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
 
   @override
   bool didPop(T? result) {
+    _remeasureBeforeCollapse();
     // 系统返回（手势 / 物理键）：只登记收起方向与起点，交由 buildTransitions 在
     // 收起动画期间逐帧把 playerExpansion 写回（1 → 0）。
     // 此前在这里同步置 0：下一帧的进度回写又把它拉回接近 1，迷你条出现「全亮帧」

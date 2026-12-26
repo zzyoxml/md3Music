@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart' show FrameTiming, SchedulerBinding;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/layout/ui_density.dart';
+import '../../core/widgets/page_reveal_backdrop.dart' show pageRevealRestingRect;
 
 /// MiniPlayer 封面圆角（dp）。与 `mini_player.dart` 里 ClipRRect 的取值一致。
 ///
@@ -408,8 +409,9 @@ class PlayerCoverMorphBus {
 
   /// 立刻重测所有迷你端点（封面 + 文字）。
   ///
-  /// 逐帧成本 = 0：只在**每段飞行的首帧**与**端点帧**各调一次（见
-  /// `player_cover_morph_layer.dart` 的调用点），且 [publishMini] /
+  /// 逐帧成本 = 0：只在展开起飞的首帧（`player_cover_morph_layer.dart`）与
+  /// **收起动作开始、进度仍为 1** 时（`DraggablePlayerRoute`，治转屏后收起
+  /// 落点仍是旧视口坐标）各调一次，且 [publishMini] /
   /// [publishMiniText] 自带判等，值没变不会 `_bump`。
   /// 先拷贝再遍历：探针回调里可能 detach（切歌/切形态正好发生在这一帧）。
   void remeasureMiniSources() {
@@ -879,7 +881,13 @@ class CoverGeometryProbe extends SingleChildRenderObjectWidget {
       // spaceRef 会永远停在 null（上报仍是窗口像素）。
       _RenderCoverGeometryProbe(onRect)
         ..spaceRef = DisplayScaleReference.anchorOf(context)
-        ..isMiniSource = isMiniSource;
+        ..isMiniSource = isMiniSource
+        ..remeasureEnabled = _remeasureEnabledOf(context);
+
+  /// 后台 tab（IndexedStack 保活）与被不透明路由盖住的页面都会关掉 TickerMode：
+  /// 那里的迷你条仍在树上、仍能量出矩形，但不是用户看到的那一条，不许上报。
+  bool _remeasureEnabledOf(BuildContext context) =>
+      !isMiniSource || TickerMode.valuesOf(context).enabled;
 
   @override
   void updateRenderObject(BuildContext context, RenderObject renderObject) {
@@ -887,7 +895,8 @@ class CoverGeometryProbe extends SingleChildRenderObjectWidget {
       ..onRect = onRect
       // 设计像素锚点；不在 DisplayScaleScope 内为 null → 回退根空间（现状不变）。
       ..spaceRef = DisplayScaleReference.anchorOf(context)
-      ..isMiniSource = isMiniSource;
+      ..isMiniSource = isMiniSource
+      ..remeasureEnabled = _remeasureEnabledOf(context);
   }
 }
 
@@ -908,6 +917,10 @@ class _RenderCoverGeometryProbe extends RenderProxyBox {
   /// 会牵动全部调用点。挂载/摘除都幂等（[PlayerCoverMorphBus.registerMiniRemeasurer]
   /// 内部判重），widget 侧值在生命周期里不变，实际只会各跑一次。
   bool isMiniSource = false;
+
+  /// 所在页面是否在前台（见 [CoverGeometryProbe._remeasureEnabledOf]）。只门控重测；
+  /// 不可见时 paint 本来就不会跑。
+  bool remeasureEnabled = true;
 
   /// 重测闭包（**存字段**：`remeasureMini` 的 tear-off 每次都是新对象，
   /// 不存下来就无法在 detach 时按同一身份摘除，注册表会只增不减）。
@@ -932,9 +945,11 @@ class _RenderCoverGeometryProbe extends RenderProxyBox {
     super.detach();
   }
 
-  /// **不经 paint** 重测一次并上报（由飞行层在每段转场的首帧/端点帧调用）。
+  /// **不经 paint** 重测一次并上报（调用时机见
+  /// [PlayerCoverMorphBus.remeasureMiniSources]）。
   ///
-  /// 与 [paint] 里的路径同一个 [_measureAndReport]：`getTransformTo` 只要求
+  /// 量的是**结算位置**：播放页展开时页面内容区带着缩放，由
+  /// [pageRevealRestingRect] 剥掉。`getTransformTo` 只要求
   /// `attached`（断言见 rendering/object.dart），而祖先的平移/缩放在 **layout
   /// 阶段**就已写进各自 layer 的矩阵，所以非 paint 时机量到的与 paint 时一致。
   ///
@@ -949,9 +964,10 @@ class _RenderCoverGeometryProbe extends RenderProxyBox {
   ///   位置」当成飞行起点，比现在这个 bug 更糟。paint 天然拦住了这种情况
   ///   （不画就不跑），这里必须显式拦。
   void remeasureMini() {
-    if (!attached || !hasSize) return;
+    if (!attached || !hasSize || !remeasureEnabled) return;
     if (_offstageInAncestors) return;
-    _measureAndReport();
+    coverMorphDebugCountProbeMeasure();
+    _onRect(pageRevealRestingRect(this, ancestor: spaceRef), size);
   }
 
   /// 祖先链里是否存在被摘掉的 `Offstage`（只在重测时跑，一段转场一两次，成本可忽）。

@@ -91,7 +91,8 @@ class PlayerCoverMorphLayer extends StatelessWidget {
     //
     // 反过来，**收起那一程不能重测**：起飞瞬间壳层正被上移+淡出，真实条量到的
     // 是飞行中的位置，而重测是绕过 paint 直接读变换矩阵的 —— 会把新的一次偏移
-    // 写进登记簿，比原 bug 更糟。
+    // 写进登记簿，比原 bug 更糟。收起的落点改由路由在**离开进度 1 之前**重测
+    // （`DraggablePlayerRoute._remeasureBeforeCollapse`），那时条还是静止的。
     //
     // `revision` 在 lib 侧无人监听（见 player_cover_morph.dart），所以这里在
     // build 阶段写入不会触发同步重建。

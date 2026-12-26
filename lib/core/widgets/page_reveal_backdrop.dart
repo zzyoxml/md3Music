@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../build_flags.dart';
@@ -77,21 +78,74 @@ class PageRevealBackdrop extends StatelessWidget {
           radius.x * inv,
           radius.y * inv,
         );
-        return Transform.scale(
+        return _RevealScaleMarker(
           scale: scale,
-          child: ClipRRect(
-            borderRadius: BorderRadius.only(
-              topLeft: r(radii.topLeft),
-              topRight: r(radii.topRight),
-              bottomLeft: clipBottom ? r(radii.bottomLeft) : Radius.zero,
-              bottomRight: clipBottom ? r(radii.bottomRight) : Radius.zero,
+          child: Transform.scale(
+            scale: scale,
+            child: ClipRRect(
+              borderRadius: BorderRadius.only(
+                topLeft: r(radii.topLeft),
+                topRight: r(radii.topRight),
+                bottomLeft: clipBottom ? r(radii.bottomLeft) : Radius.zero,
+                bottomRight: clipBottom ? r(radii.bottomRight) : Radius.zero,
+              ),
+              child: child!,
             ),
-            child: child!,
           ),
         );
       },
     );
   }
+}
+
+/// [box] 在**内容区未缩放时**（展开进度 0）的矩形，坐标系为 [ancestor]（null = 根）。
+///
+/// 播放页展开期间 [PageRevealBackdrop] 会把内容区缩小，页面内的迷你条直接量出来
+/// 会带着这层缩放；而收起动画的落点是缩放归零之后的位置，必须先把它剥掉。
+/// 不在 [PageRevealBackdrop] 内、或当前没有缩放时，就是普通的实测矩形。
+Rect pageRevealRestingRect(RenderBox box, {RenderObject? ancestor}) {
+  final Rect local = Offset.zero & box.size;
+  RenderObject? node = box.parent;
+  while (node != null &&
+      !identical(node, ancestor) &&
+      node is! _RenderRevealScaleMarker) {
+    node = node.parent;
+  }
+  if (node is! _RenderRevealScaleMarker || identical(node, ancestor)) {
+    return MatrixUtils.transformRect(box.getTransformTo(ancestor), local);
+  }
+  // 先换到标记层坐标（含缩放），绕中心反除缩放，再换到目标空间。
+  final Rect scaled = MatrixUtils.transformRect(box.getTransformTo(node), local);
+  final Offset center = node.size.center(Offset.zero);
+  final double inv = 1.0 / node.scale;
+  final Rect resting = Rect.fromPoints(
+    center + (scaled.topLeft - center) * inv,
+    center + (scaled.bottomRight - center) * inv,
+  );
+  return MatrixUtils.transformRect(node.getTransformTo(ancestor), resting);
+}
+
+/// 紧贴缩放层外侧的标记：只记录当前缩放比，供 [pageRevealRestingRect] 反除。
+class _RevealScaleMarker extends SingleChildRenderObjectWidget {
+  const _RevealScaleMarker({required this.scale, required super.child});
+
+  final double scale;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderRevealScaleMarker(scale);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {
+    (renderObject as _RenderRevealScaleMarker).scale = scale;
+  }
+}
+
+class _RenderRevealScaleMarker extends RenderProxyBox {
+  _RenderRevealScaleMarker(this.scale);
+
+  /// 只用于测量换算，不影响布局与绘制，故无需标脏。
+  double scale;
 }
 
 /// 设备上报的屏幕 r 角是否可信（与 `player_panel_frame.dart`
