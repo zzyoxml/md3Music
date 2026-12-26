@@ -5730,7 +5730,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 「歌词效果」三级子页：AM 歌词的对唱 / 取色 / 模糊 / 辉光 / 省电模式。
+  /// 「歌词效果」三级子页（两套播放页共用）：对唱 / 取色 / 模糊 / 辉光 / 省电模式。
   Widget _buildLyricEffectSubpage(ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5813,7 +5813,7 @@ class _SettingsPageState extends State<SettingsPage>
                 }
               : null,
         ),
-        // 动态赋色方式：仅 AM 播放器且「歌词动态颜色」开启时显示。
+        // 动态赋色方式：「歌词动态颜色」生效时显示（两套播放页共用）。
         // 「整行赋色」= 当前行统一使用封面混色（历史行为）；「渐变赋色」=
         // 扫光带内用封面原色（不混色）向白过曝、已播侧纯白，唱到之处
         // 封面色过曝成白（光学感）；「背景增透」= 条带取当前行背后实拍
@@ -5822,7 +5822,7 @@ class _SettingsPageState extends State<SettingsPage>
         // M3E 字段式下拉：初始选中值由 M3EDropdownItem.selected 表达，
         // 每次 build 按当前值重建 items；同值早退，避免 setItems 回调引发回环。
         // search: 赋色 整行 渐变 过曝 封面色 背景增透 增透
-        if (_lyricDynamicColor && _useAmStylePlayer)
+        if (_lyricDynamicColor && (_useAmStylePlayer || _useFlowingBackground))
           ListTile(
             title: const Text('动态赋色方式'),
             subtitle: Column(
@@ -5896,23 +5896,19 @@ class _SettingsPageState extends State<SettingsPage>
           // 标题说明了是什么，副标题只留影响决策的功耗代价
           subtitle: const Text('高功耗'),
           value: _useGaussianBlur,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useGaussianBlur = v);
-                  LyricPreferences.instance.setUseGaussianBlur(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useGaussianBlur = v);
+            LyricPreferences.instance.setUseGaussianBlur(v);
+          },
         ),
         // search: 辉光 发光
         AppSwitchTile(
           title: const Text('歌词辉光效果'),
           value: _useGlowEffect,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _useGlowEffect = v);
-                  LyricPreferences.instance.setUseGlowEffect(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _useGlowEffect = v);
+            LyricPreferences.instance.setUseGlowEffect(v);
+          },
         ),
         // 辉光字符缩放：辉光的配套子开关。关闭后强调字只上浮 + 发光，
         // 不再放大与左右外扩（不随辉光总开关隐藏，避免开关列表跳动；
@@ -5925,12 +5921,10 @@ class _SettingsPageState extends State<SettingsPage>
             '（需开启歌词辉光效果）',
           ),
           value: _lyricGlowCharScale,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricGlowCharScale = v);
-                  LyricPreferences.instance.setUseGlowCharScale(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricGlowCharScale = v);
+            LyricPreferences.instance.setUseGlowCharScale(v);
+          },
         ),
         // search: 字幕 柔边 抗锯齿 字体 边缘 柔滑 平滑 锯齿 font smooth antialias
         AppSwitchTile(
@@ -5940,12 +5934,10 @@ class _SettingsPageState extends State<SettingsPage>
             '（默认关闭，开启后轻微增加绘制开销）',
           ),
           value: _lyricSoftEdge,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricSoftEdge = v);
-                  LyricPreferences.instance.setSoftEdgeAntiAlias(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricSoftEdge = v);
+            LyricPreferences.instance.setSoftEdgeAntiAlias(v);
+          },
         ),
         // 平衡行换行：长歌词行的断点由 DP 求「各行宽度最均匀」的方案，
         // 替代旧的「累加宽度超宽即换行」（后者会出现「第二行只剩两三个字」）。
@@ -5973,18 +5965,17 @@ class _SettingsPageState extends State<SettingsPage>
             LyricPreferences.instance.setAutoSpace(v);
           },
         ),
-        // 歌词省电模式：AM 播放器歌词界面锁定 60fps，上下滑动歌词时临时解锁。
+        // 歌词省电模式：逐字歌词锁定 60fps；AM 上下滑动歌词时临时解锁
+        // （M3E 的滑动由列表自身满帧驱动，不受限）。
         // 排在特效末尾：它是上面几项高功耗特效的性能兜底。
         // search: 省电 限帧
         AppSwitchTile(
           title: const Text('歌词省电模式'),
           value: _lyricEcoMode,
-          onChanged: _useAmStylePlayer
-              ? (v) {
-                  setState(() => _lyricEcoMode = v);
-                  LyricPreferences.instance.setEcoMode(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricEcoMode = v);
+            LyricPreferences.instance.setEcoMode(v);
+          },
         ),
       ],
     );

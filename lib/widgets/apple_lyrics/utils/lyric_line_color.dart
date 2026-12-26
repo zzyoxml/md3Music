@@ -66,6 +66,22 @@ Color activeLineColorOnLight(Color accentColor) {
   return hsl.toColor();
 }
 
+/// 浅色背景下「渐变赋色 / 背景增透」的光前沿颜色。
+///
+/// 深色背景是「封面色过曝成白」；白字在浅底上看不清，因此浅色镜像为
+/// 「鲜明的中间调 → 压暗的已播色」，本函数给出前者。
+Color gradientAccentOnLight(Color accentColor) {
+  final HSLColor hsl = HSLColor.fromColor(accentColor.withValues(alpha: 1));
+  // 近灰封面不凭空造出色相
+  final double saturation = hsl.saturation < 0.10
+      ? hsl.saturation
+      : math.min(1.0, hsl.saturation + 0.18);
+  return hsl
+      .withSaturation(saturation)
+      .withLightness(hsl.lightness.clamp(0.38, 0.52))
+      .toColor();
+}
+
 /// 某一行当前该用的颜色覆盖值；null = 用主题默认歌词色。
 ///
 /// - 当前行：[activeLineColorValue]（可能为 null，则回退默认色）；

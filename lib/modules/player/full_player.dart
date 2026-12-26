@@ -2157,6 +2157,9 @@ class _FullPlayerState extends State<FullPlayer>
     }
   }
 
+  /// 流光背景层，供歌词「背景增透」取样。
+  final GlobalKey _flowingBackgroundKey = GlobalKey();
+
   /// 封面主色（「歌词动态颜色」用）与其来源封面。
   Color? _lyricAccentColor;
   String? _lastAccentUrl;
@@ -2566,6 +2569,7 @@ class _FullPlayerState extends State<FullPlayer>
           return const SizedBox.shrink();
         }
         return RepaintBoundary(
+          key: _flowingBackgroundKey,
           child: FlowingBackground(
             artworkUrl: artworkUrl,
             isPlaying: isPlaying,
@@ -2674,6 +2678,10 @@ class _FullPlayerState extends State<FullPlayer>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
                               accentColor: _lyricAccentFor(currentSong),
+                              isPlaying: playerProvider.isPlaying &&
+                                  !playerProvider.isPlaybackNotReady,
+                              songBpm: currentSong.bpm,
+                              backgroundSamplerKey: _flowingBackgroundKey,
                               onSeek: (duration) {
                                 _seekToLyric(duration);
                               },
@@ -3081,6 +3089,10 @@ class _FullPlayerState extends State<FullPlayer>
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
                                           accentColor: _lyricAccentFor(currentSong),
+                                          isPlaying: playerProvider.isPlaying &&
+                                              !playerProvider.isPlaybackNotReady,
+                                          songBpm: currentSong.bpm,
+                                          backgroundSamplerKey: _flowingBackgroundKey,
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },
@@ -3462,6 +3474,10 @@ class _FullPlayerState extends State<FullPlayer>
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
                                           accentColor: _lyricAccentFor(currentSong),
+                                          isPlaying: playerProvider.isPlaying &&
+                                              !playerProvider.isPlaybackNotReady,
+                                          songBpm: currentSong.bpm,
+                                          backgroundSamplerKey: _flowingBackgroundKey,
                                           onSeek: (duration) {
                                             _seekToLyric(duration);
                                           },
