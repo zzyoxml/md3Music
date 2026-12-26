@@ -10,6 +10,7 @@ import 'package:kupod_musicdisk/modules/player/md3_lyric_blur.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:kupod_musicdisk/widgets/md3_lyric_preferences.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_line_color.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -308,7 +309,7 @@ void main() {
     }
   });
 
-  testWidgets('动态赋色：整行赋色整行同色系；渐变赋色深色已播为白、浅色已播为深色', (tester) async {
+  testWidgets('动态赋色：整行赋色整行同色系；渐变赋色已播为浓的封面色（深色提亮、浅色压暗）', (tester) async {
     await shared.setUseDynamicLyricColor(true);
     await shared.setUseFlowingBackground(true);
     await pumpView(tester, ms: 2500, accentColor: accent);
@@ -319,7 +320,10 @@ void main() {
     await shared.setFillStyle(LyricFillStyle.wordGradient);
     await tester.pump();
     expect(colors().accent, isNotNull);
-    expect(await charColor(tester, 'abcd', 0), near(Colors.white));
+    expect(
+      await charColor(tester, 'abcd', 0),
+      near(activeLineColorOnDark(accent)),
+    );
 
     await shared.setFillStyle(LyricFillStyle.backgroundBloom);
     await tester.pump();
@@ -342,7 +346,10 @@ void main() {
     await shared.setUseFlowingBackground(true);
     await shared.setFillStyle(LyricFillStyle.wordGradient);
     await pumpView(tester, ms: 4600, accentColor: accent);
-    expect(await charColor(tester, 'abcd', 3), near(Colors.white));
+    expect(
+      await charColor(tester, 'abcd', 3),
+      near(activeLineColorOnDark(accent)),
+    );
   });
 
   testWidgets('背景增透：取当前行背后的背景色，而不是封面色', (tester) async {

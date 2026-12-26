@@ -150,13 +150,30 @@ void main() {
 
     await pumpView(tester, accentColor: accent, brightness: Brightness.dark);
     expect(
-      colorOf(tester, '第一句').toARGB32(),
-      resolveActiveLineColorValue(
-        useDynamicColor: true,
-        accentColor: accent,
-        customTextColor: null,
-        mixRatio: shared.dynamicColorMixRatio,
-      ),
+      colorOf(tester, '第一句'),
+      activeLineColorOnDark(accent),
+    );
+  });
+
+  test('深色主题动态颜色：保留封面色相与饱和度，且对深底保持可读', () {
+    for (var hue = 0; hue < 360; hue += 15) {
+      for (final double lightness in [0.1, 0.3, 0.5, 0.8]) {
+        final HSLColor cover = HSLColor.fromAHSL(
+          1,
+          hue.toDouble(),
+          0.7,
+          lightness,
+        );
+        final Color color = activeLineColorOnDark(cover.toColor());
+        final HSLColor hsl = HSLColor.fromColor(color);
+        expect(hsl.saturation, closeTo(0.7, 0.06), reason: '$cover');
+        expect(color.computeLuminance(), greaterThanOrEqualTo(0.31));
+      }
+    }
+    // 近灰封面：接近白色，不发灰
+    expect(
+      activeLineColorOnDark(const Color(0xFF404040)).computeLuminance(),
+      greaterThan(0.7),
     );
   });
 

@@ -11,7 +11,9 @@ import 'package:kupod_musicdisk/core/utils/app_text_context_menu.dart';
 import 'package:kupod_musicdisk/core/utils/app_toast.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_animation_preset_store.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
+import 'package:provider/provider.dart';
 import '../../core/utils/app_haptics.dart';
+import '../../providers/theme_provider.dart';
 import '../../widgets/glass/glass_controls.dart';
 import '../../widgets/glass/glass_dialog.dart';
 import '../../widgets/glass/glass_sheet.dart';
@@ -342,8 +344,10 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
               ),
               // 动态颜色混色比例：仅「歌词动态颜色」开启时显示（开关在
               // 「播放页样式 > 歌词效果」页；AnimatedBuilder 监听 prefs，
-              // 开关变化后进本页即自动显隐）
-              if (prefs.useDynamicLyricColor)
+              // 开关变化后进本页即自动显隐）。只作用于 AM 播放页：M3E 播放页
+              // 直接使用封面色，不与白混色
+              if (prefs.useDynamicLyricColor &&
+                  (context.watch<ThemeProvider?>()?.useAmStylePlayer ?? true))
                 _buildSliderTile<double>(
                   prefs: prefs,
                   title: '动态颜色混色比例',

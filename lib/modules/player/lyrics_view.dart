@@ -167,7 +167,6 @@ class LyricsViewState extends State<LyricsView>
     return (
       prefs.useDynamicLyricColor,
       prefs.useFlowingBackground,
-      prefs.dynamicColorMixRatio,
       prefs.useAboveLinesPlayedColor,
       prefs.fillStyle,
       prefs.gradientFillRatio,
@@ -734,14 +733,11 @@ class LyricsViewState extends State<LyricsView>
     final LyricPreferences prefs = LyricPreferences.instance;
     final Color? accent = widget.accentColor;
     if (!prefs.useDynamicLyricColor || accent == null) return null;
-    final int? value = resolveActiveLineColorValue(
-      useDynamicColor: true,
-      accentColor: accent,
-      customTextColor: null,
-      mixRatio: prefs.dynamicColorMixRatio,
+    return Color.lerp(
+      activeLineColorOnLight(accent),
+      activeLineColorOnDark(accent),
+      darkness,
     );
-    if (value == null) return null;
-    return Color.lerp(activeLineColorOnLight(accent), Color(value), darkness);
   }
 
   int get _glowThreshold =>
@@ -779,7 +775,6 @@ class LyricsViewState extends State<LyricsView>
     final Color? custom = _prefs.customTextColor;
     final bool dynamicColor =
         custom == null && _dynamicColor(darkness) != null;
-    Color sung = highlight;
     Color? accent;
     if (dynamicColor && prefs.fillStyle != LyricFillStyle.lineUniform) {
       final bool bloom = prefs.fillStyle == LyricFillStyle.backgroundBloom;
@@ -796,11 +791,6 @@ class LyricsViewState extends State<LyricsView>
         Color.lerp(white, raw, prefs.gradientFillRatio.clamp(0.0, 1.0)),
         darkness,
       );
-      sung = Color.lerp(
-        activeLineColorOnLight(widget.accentColor!),
-        white,
-        darkness,
-      )!;
     }
     final bool glows =
         prefs.useGlowEffect &&
@@ -809,13 +799,13 @@ class LyricsViewState extends State<LyricsView>
           LyricLine(startTime: 0, duration: 0, text: _parsedLyrics[index].text),
         );
     return KaraokeColors(
-      sung: sung,
+      sung: highlight,
       // 单独设色 / 动态颜色时整行同色系，未唱部分减淡；主题色时与其他行同色
       unsung: custom != null || dynamicColor
           ? highlight.withValues(alpha: highlight.a * 0.5)
           : inactive,
       accent: accent,
-      glow: glows ? (accent ?? sung) : null,
+      glow: glows ? (accent ?? highlight) : null,
     );
   }
 

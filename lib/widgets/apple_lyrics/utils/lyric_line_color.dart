@@ -43,6 +43,28 @@ int? resolveActiveLineColorValue({
       .toARGB32();
 }
 
+/// 深色背景（M3E 播放页深色主题）的「已播色」：保留封面的色相与饱和度，只把
+/// 亮度抬到可读，不与白混色——比 [resolveActiveLineColorValue] 浓得多。
+///
+/// 近灰封面没有色相可强调，抬到接近白色，避免唱过的字反而发灰。
+Color activeLineColorOnDark(Color accentColor) {
+  HSLColor hsl = HSLColor.fromColor(accentColor.withValues(alpha: 1));
+  final bool neutral = hsl.saturation < 0.10;
+  hsl = hsl.withLightness(
+    math.max(hsl.lightness, neutral ? 0.88 : kVividLyricMinLightness),
+  );
+  while (hsl.lightness < 0.98 &&
+      hsl.toColor().computeLuminance() < kVividLyricMinLuminance) {
+    hsl = hsl.withLightness(math.min(1, hsl.lightness + 0.02));
+  }
+  return hsl.toColor();
+}
+
+/// [activeLineColorOnDark] 的最小明度与最小相对亮度。蓝 / 紫等低亮度色相靠
+/// 后者继续提亮，在流光深色档上保持 4.5:1 左右的对比度。
+const double kVividLyricMinLightness = 0.60;
+const double kVividLyricMinLuminance = 0.32;
+
 /// 浅色背景下封面取色的最大明度（深色档 [kActiveLyricMinLightness] 的镜像）。
 const double kActiveLyricMaxLightnessOnLight = 0.32;
 
