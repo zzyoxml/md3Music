@@ -2176,11 +2176,11 @@ class _FullPlayerState extends State<_FullPlayerPage>
   Color? _lyricAccentColor;
   String? _lastAccentUrl;
 
-  /// 提取封面主色。与 AM 页同一套提取与缓存；只在动态颜色与流光背景都开启时
-  /// 执行，默认关闭时没有额外开销。
+  /// 提取封面主色。与 AM 页同一套提取与缓存；只在动态颜色开启时执行，
+  /// 默认关闭时没有额外开销。
   Future<void> _updateLyricAccent(String? url) async {
     final prefs = LyricPreferences.instance;
-    if (!prefs.useDynamicLyricColor || !prefs.useFlowingBackground) return;
+    if (!prefs.useDynamicLyricColor) return;
     if (url == _lastAccentUrl) return;
     _lastAccentUrl = url;
     final color = await ArtworkColorExtractor.extract(url);
@@ -2191,20 +2191,11 @@ class _FullPlayerState extends State<_FullPlayerPage>
     });
   }
 
-  /// 播放页存活期间打开动态颜色 / 流光背景时，立即为当前歌曲补提取。
+  /// 播放页存活期间打开动态颜色时，立即为当前歌曲补提取。
   void _onLyricColorPrefsChanged() {
     if (!mounted) return;
     final song = context.read<PlayerProvider>().currentSong;
     if (song != null) unawaited(_updateLyricAccent(song.artworkUri));
-  }
-
-  /// 传给歌词的封面色；写真铺满盖住流光背景时不提供。
-  Color? _lyricAccentFor(Song song) {
-    final coveredByPhoto =
-        context.read<ThemeProvider>().useArtistPhotoBackground &&
-        song.isOnline &&
-        _photoBgHasImages;
-    return coveredByPhoto ? null : _lyricAccentColor;
   }
 
   /// 把原始歌词文本转换为 LyricsView 能识别的标准 LRC 行文本。
@@ -2689,7 +2680,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                               adaptPosition: (position) =>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
-                              accentColor: _lyricAccentFor(currentSong),
+                              accentColor: _lyricAccentColor,
                               isPlaying: playerProvider.isPlaying &&
                                   !playerProvider.isPlaybackNotReady,
                               songBpm: currentSong.bpm,
@@ -3100,7 +3091,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
-                                          accentColor: _lyricAccentFor(currentSong),
+                                          accentColor: _lyricAccentColor,
                                           isPlaying: playerProvider.isPlaying &&
                                               !playerProvider.isPlaybackNotReady,
                                           songBpm: currentSong.bpm,
@@ -3485,7 +3476,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
-                                          accentColor: _lyricAccentFor(currentSong),
+                                          accentColor: _lyricAccentColor,
                                           isPlaying: playerProvider.isPlaying &&
                                               !playerProvider.isPlaybackNotReady,
                                           songBpm: currentSong.bpm,

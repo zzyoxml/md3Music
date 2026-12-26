@@ -29,13 +29,12 @@ import '../core/theme/app_theme_builder.dart';
   return (data: data, target: target);
 }
 
-/// 播放页内主题过渡的统一口径：目标明暗、当前进度与封面种子色。
+/// 播放页内主题过渡的统一口径：目标明暗与当前进度。
 class ThemeTransitionScope extends InheritedWidget {
   const ThemeTransitionScope({
     super.key,
     required this.target,
     required this.darkness,
-    required this.seed,
     required super.child,
   });
 
@@ -44,9 +43,6 @@ class ThemeTransitionScope extends InheritedWidget {
 
   /// 当前深色程度：0 = 浅色，1 = 深色，过渡期间连续变化。
   final double darkness;
-
-  /// 封面取色主题的种子色；null = 沿用全局主题色。
-  final Color? seed;
 
   static ThemeTransitionScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ThemeTransitionScope>();
@@ -59,8 +55,7 @@ class ThemeTransitionScope extends InheritedWidget {
   @override
   bool updateShouldNotify(ThemeTransitionScope oldWidget) =>
       oldWidget.target != target ||
-      oldWidget.darkness != darkness ||
-      oldWidget.seed != seed;
+      oldWidget.darkness != darkness;
 }
 
 /// AM 播放页及其共用组件的前景色：深底白字；浅色流光背景上为黑字，切换时连续过渡。
@@ -77,12 +72,10 @@ class ThemeTransitionHost extends StatelessWidget {
   const ThemeTransitionHost({
     super.key,
     required this.target,
-    required this.seed,
     required this.child,
   });
 
   final Brightness target;
-  final Color? seed;
   final Widget child;
 
   @override
@@ -95,7 +88,6 @@ class ThemeTransitionHost extends StatelessWidget {
       builder: (context, darkness, child) => ThemeTransitionScope(
         target: target,
         darkness: darkness,
-        seed: seed,
         child: child!,
       ),
     );

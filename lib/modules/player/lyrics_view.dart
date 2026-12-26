@@ -5,7 +5,6 @@ import 'package:dpad/dpad.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary, ScrollDirection;
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
 
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/duet_layout.dart';
@@ -19,7 +18,6 @@ import 'md3_karaoke_line.dart';
 import 'md3_line_stagger.dart';
 import 'md3_lyric_blur.dart';
 import '../../widgets/md3_lyric_preferences.dart';
-import '../../providers/theme_provider.dart';
 import '../../widgets/theme_transition_scope.dart';
 import '../../core/build_flags.dart';
 import '../../core/remote/tv_hint_bar.dart';
@@ -166,7 +164,6 @@ class LyricsViewState extends State<LyricsView>
     final LyricPreferences prefs = LyricPreferences.instance;
     return (
       prefs.useDynamicLyricColor,
-      prefs.useFlowingBackground,
       prefs.dynamicColorMixRatio,
       prefs.useAboveLinesPlayedColor,
       prefs.fillStyle,
@@ -727,19 +724,13 @@ class LyricsViewState extends State<LyricsView>
     };
   }
 
-  /// 「歌词动态颜色」的当前行颜色；null = 不生效，用主题色。
-  ///
-  /// 仅在动态流光背景显示时可用：没有封面色背景衬托时，封面色会与主题色打架。
+  /// 「歌词动态颜色」的当前行颜色；null = 不生效，用黑白。
   ///
   /// [darkness] 见 [ThemeTransitionScope.darkness]：深浅两套颜色之间连续过渡。
   Color? _dynamicColor(double darkness) {
     final LyricPreferences prefs = LyricPreferences.instance;
     final Color? accent = widget.accentColor;
-    if (!prefs.useDynamicLyricColor ||
-        !prefs.useFlowingBackground ||
-        accent == null) {
-      return null;
-    }
+    if (!prefs.useDynamicLyricColor || accent == null) return null;
     final int? value = resolveActiveLineColorValue(
       useDynamicColor: true,
       accentColor: accent,
@@ -1370,31 +1361,16 @@ class LyricsViewState extends State<LyricsView>
     final colorScheme = Theme.of(context).colorScheme;
     final prefs = _prefs;
     final lyricTextColor = prefs.customTextColor;
-    final themeProvider = context.read<ThemeProvider?>();
     final double darkness = ThemeTransitionScope.darknessOf(context);
-    // 流光背景上的歌词：开了「歌词动态颜色」才取封面色，否则与 AM 一样用黑白；
-    // 没有流光背景时跟随外观主题。
-    final LyricPreferences shared = LyricPreferences.instance;
-    final Color? monochrome =
-        shared.useFlowingBackground && !shared.useDynamicLyricColor
-        ? Color.lerp(Colors.black, Colors.white, darkness)
-        : null;
-    // 全局界面文字颜色不得改变未单独设色的歌词；还原主题原本的副文字色。
-    final defaultInactiveColor = monochrome != null
-        ? monochrome.withValues(alpha: LyricLayout.unplayedOpacity)
-        : themeProvider?.customTextColor == null
-        ? colorScheme.onSurfaceVariant
-        : ColorScheme.fromSeed(
-            seedColor:
-                ThemeTransitionScope.maybeOf(context)?.seed ??
-                themeProvider!.effectiveSeedColor,
-            brightness: Theme.of(context).brightness,
-          ).onSurfaceVariant;
-    // 高亮色：自定义歌词色 > 黑白 / 封面动态色 > 主题主色
-    final highlightColor = lyricTextColor ??
-        monochrome ??
-        _dynamicColor(darkness) ??
-        colorScheme.primary;
+    // 与 AM 同一口径：默认黑白，开了「歌词动态颜色」时当前行取封面色。
+    // 不经主题取色，全局界面文字颜色因此也不会改变歌词。
+    final Color monochrome = Color.lerp(Colors.black, Colors.white, darkness)!;
+    final defaultInactiveColor = monochrome.withValues(
+      alpha: LyricLayout.unplayedOpacity,
+    );
+    // 高亮色：自定义歌词色 > 封面动态色 > 黑白
+    final highlightColor =
+        lyricTextColor ?? _dynamicColor(darkness) ?? monochrome;
     final inactiveColor =
         lyricTextColor?.withValues(alpha: 0.7) ?? defaultInactiveColor;
     final bool playedAbove = LyricPreferences.instance.useAboveLinesPlayedColor;

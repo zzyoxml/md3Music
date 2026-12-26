@@ -5800,20 +5800,18 @@ class _SettingsPageState extends State<SettingsPage>
           ),
         ),
         // 歌词动态字体颜色：当前行按「(1-比例) 白 + 比例 封面提取色」混色
-        // （比例在「歌词动画」页调节）。M3E 播放页需有流光背景衬托才生效
+        // （比例在「歌词动画」页调节）。M3E 播放页的主题色也一并取自封面
         // search: 动态颜色 混色
         AppSwitchTile(
           title: const Text('歌词动态颜色'),
           subtitle: _useAmStylePlayer
               ? null
-              : const Text('当前行使用封面颜色；需开启「背景动态流光」'),
+              : const Text('歌词当前行与整个播放页都使用封面颜色'),
           value: _lyricDynamicColor,
-          onChanged: _useAmStylePlayer || _useFlowingBackground
-              ? (v) {
-                  setState(() => _lyricDynamicColor = v);
-                  LyricPreferences.instance.setUseDynamicLyricColor(v);
-                }
-              : null,
+          onChanged: (v) {
+            setState(() => _lyricDynamicColor = v);
+            LyricPreferences.instance.setUseDynamicLyricColor(v);
+          },
         ),
         // 动态赋色方式：「歌词动态颜色」生效时显示（两套播放页共用）。
         // 「整行赋色」= 当前行统一使用封面混色（历史行为）；「渐变赋色」=
@@ -5824,7 +5822,7 @@ class _SettingsPageState extends State<SettingsPage>
         // M3E 字段式下拉：初始选中值由 M3EDropdownItem.selected 表达，
         // 每次 build 按当前值重建 items；同值早退，避免 setItems 回调引发回环。
         // search: 赋色 整行 渐变 过曝 封面色 背景增透 增透
-        if (_lyricDynamicColor && (_useAmStylePlayer || _useFlowingBackground))
+        if (_lyricDynamicColor)
           ListTile(
             title: const Text('动态赋色方式'),
             subtitle: Column(

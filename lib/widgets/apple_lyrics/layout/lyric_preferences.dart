@@ -1038,7 +1038,9 @@ class LyricPreferences extends ChangeNotifier {
   /// 歌词省电模式是否开启（默认关闭）。
   bool get ecoMode => _ecoMode;
 
-  /// 歌词动态字体颜色是否开启（默认关闭，仅 AM 播放器生效）。
+  /// 歌词动态字体颜色是否开启（默认关闭）。
+  ///
+  /// M3E 播放页开启后，页内所有主题色也一并取自封面（见 PlayerCoverTheme）。
   bool get useDynamicLyricColor => _useDynamicLyricColor;
 
   /// 动态颜色混色比例（范围 [minDynamicColorMixRatio]~[maxDynamicColorMixRatio]）。

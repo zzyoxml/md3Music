@@ -49,8 +49,8 @@ class PlayerCoverSeed extends ChangeNotifier {
 }
 
 /// 播放界面的封面取色主题：[child] 内的主题色改由当前封面生成，否则原样沿用
-/// 外层主题。MD3 播放页在开启「动态流光背景」时启用；迷你播放条的进度条
-/// （[PlayerCoverTheme.miniProgress]）在 AM 样式或流光背景任一开启时启用。
+/// 外层主题。MD3 播放页在开启「歌词动态颜色」或「动态流光背景」时启用；迷你
+/// 播放条的进度条（[PlayerCoverTheme.miniProgress]）在 AM 样式下也启用。
 ///
 /// 同时提供 [ThemeTransitionScope]，让流光背景与歌词颜色跟主题同步过渡。
 class PlayerCoverTheme extends StatefulWidget {
@@ -92,12 +92,17 @@ class _PlayerCoverThemeState extends State<PlayerCoverTheme> {
     if (mounted) setState(() {});
   }
 
-  bool _wasFlowing = LyricPreferences.instance.useFlowingBackground;
+  static bool get _coverColorsWanted {
+    final LyricPreferences prefs = LyricPreferences.instance;
+    return prefs.useDynamicLyricColor || prefs.useFlowingBackground;
+  }
+
+  bool _wasWanted = _coverColorsWanted;
 
   void _onPrefsChanged() {
-    final bool flowing = LyricPreferences.instance.useFlowingBackground;
-    if (flowing == _wasFlowing) return;
-    _wasFlowing = flowing;
+    final bool wanted = _coverColorsWanted;
+    if (wanted == _wasWanted) return;
+    _wasWanted = wanted;
     _url = null;
     _rebuild();
   }
@@ -146,7 +151,7 @@ class _PlayerCoverThemeState extends State<PlayerCoverTheme> {
         provider != null &&
         (provider.useAmStylePlayer
             ? widget._enabledInAmStyle
-            : LyricPreferences.instance.useFlowingBackground);
+            : _coverColorsWanted);
     if (enabled) _requestSeed(url);
     final Color? seed = enabled ? PlayerCoverSeed.instance.color : null;
     // 两种状态保持同一棵树，开关切换时播放页不会被重建
@@ -158,7 +163,6 @@ class _PlayerCoverThemeState extends State<PlayerCoverTheme> {
       curve: kAppThemeAnimationCurve,
       child: ThemeTransitionHost(
         target: target,
-        seed: seed,
         child: widget.child,
       ),
     );

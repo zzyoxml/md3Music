@@ -146,6 +146,12 @@ void main() {
   ColorScheme scheme(WidgetTester tester) =>
       Theme.of(tester.element(find.byType(LyricsView))).colorScheme;
 
+  /// 未取色时的歌词颜色：深色主题白、浅色主题黑。
+  Color mono(WidgetTester tester) =>
+      scheme(tester).brightness == Brightness.dark
+      ? Colors.white
+      : Colors.black;
+
   group('逐字映射', () {
     test('跳过换行与空格，英文整词一个单元', () {
       final chars = mapKaraokeChars('I love\nyou', const <LyricWord>[
@@ -212,20 +218,27 @@ void main() {
 
   testWidgets('唱过的字用高亮色，未唱的字与其他行同色；无逐字信息时整行高亮', (tester) async {
     await pumpView(tester, ms: 2500);
-    expect(await charColor(tester, 'abcd', 0), near(scheme(tester).primary));
+    expect(await charColor(tester, 'abcd', 0), near(mono(tester)));
     expect(
       await charColor(tester, 'abcd', 3),
-      near(scheme(tester).onSurfaceVariant),
+      near(
+        // 像素取样是预乘值
+        Color.lerp(
+          Colors.transparent,
+          mono(tester),
+          shared.unplayedOpacity,
+        )!,
+      ),
     );
 
     position.value = const Duration(milliseconds: 4500);
     await tester.pump();
-    expect(await charColor(tester, 'abcd', 3), near(scheme(tester).primary));
+    expect(await charColor(tester, 'abcd', 3), near(mono(tester)));
 
     position.value = const Duration(milliseconds: 10500);
     await tester.pumpAndSettle();
     expect(karaoke(), findsNothing);
-    expect(await charColor(tester, 'ijkl', 3), near(scheme(tester).primary));
+    expect(await charColor(tester, 'ijkl', 3), near(mono(tester)));
   });
 
   testWidgets('逐字高亮不改变排版：与整行高亮的文字盒完全一致', (tester) async {
@@ -272,7 +285,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('歌词取色：无流光跟主题，有流光用黑白，再开动态颜色才取封面色', (tester) async {
+  testWidgets('歌词取色：默认黑白，开动态颜色取封面色，与流光背景无关', (tester) async {
     KaraokeColors colors() => tester.widget<Md3KaraokeLine>(karaoke()).colors;
     for (final (brightness, mono) in [
       (Brightness.dark, Colors.white),
@@ -284,25 +297,22 @@ void main() {
         accentColor: accent,
         brightness: brightness,
       );
-      await shared.setUseFlowingBackground(false);
-      await shared.setUseDynamicLyricColor(true);
-      await show();
-      expect(colors().sung, scheme(tester).primary);
+      for (final flowing in [false, true]) {
+        await shared.setUseFlowingBackground(flowing);
+        await shared.setUseDynamicLyricColor(false);
+        await show();
+        expect(colors().sung, near(mono));
+        expect(
+          colors().unsung,
+          near(mono.withValues(alpha: shared.unplayedOpacity)),
+        );
+        expect(await charColor(tester, 'abcd', 0), near(mono));
 
-      await shared.setUseFlowingBackground(true);
-      await shared.setUseDynamicLyricColor(false);
-      await show();
-      expect(colors().sung, near(mono));
-      expect(
-        colors().unsung,
-        near(mono.withValues(alpha: shared.unplayedOpacity)),
-      );
-      expect(await charColor(tester, 'abcd', 0), near(mono));
-
-      await shared.setUseDynamicLyricColor(true);
-      await show();
-      expect(colors().sung, isNot(near(mono)));
-      expect(colors().sung, isNot(scheme(tester).primary));
+        await shared.setUseDynamicLyricColor(true);
+        await show();
+        expect(colors().sung, isNot(near(mono)));
+        expect(colors().sung, isNot(scheme(tester).primary));
+      }
     }
   });
 
@@ -527,7 +537,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(sigma('efgh'), 0);
     expect(cached('abcd'), isTrue);
-    expect(await charColor(tester, 'efgh', 0), near(scheme(tester).primary));
+    expect(await charColor(tester, 'efgh', 0), near(mono(tester)));
 
     await tester.drag(find.byType(LyricsView), const Offset(0, 60));
     await tester.pumpAndSettle();

@@ -189,7 +189,6 @@ class _AmForegroundTheme extends StatelessWidget {
         target: LyricPreferences.instance.useFlowingBackground && !photo
             ? ambient
             : Brightness.dark,
-        seed: null,
         child: child!,
       ),
     );

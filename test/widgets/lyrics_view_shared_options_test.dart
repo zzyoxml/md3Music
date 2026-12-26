@@ -56,9 +56,6 @@ void main() {
   Color colorOf(WidgetTester tester, String text) =>
       DefaultTextStyle.of(tester.element(find.text(text))).style.color!;
 
-  ColorScheme scheme(WidgetTester tester) =>
-      Theme.of(tester.element(find.byType(LyricsView))).colorScheme;
-
   testWidgets('歌词位置：默认居中，与 AM 分开保存，切换即时生效', (tester) async {
     await pumpView(tester);
     expect(side(tester, '第一句'), 0);
@@ -90,7 +87,7 @@ void main() {
     );
     expect(find.text('男：你好'), findsOneWidget);
     expect(find.text('女：'), findsOneWidget);
-    expect(colorOf(tester, '我在'), scheme(tester).primary);
+    expect(colorOf(tester, '我在'), Colors.black);
 
     await shared.setUseDuetLayout(true);
     await tester.pumpAndSettle();
@@ -99,7 +96,7 @@ void main() {
     expect(side(tester, '我在'), 1);
     expect(side(tester, '一起唱'), 0);
     // 标记行移除后索引前移，当前行仍是同一句
-    expect(colorOf(tester, '我在'), scheme(tester).primary);
+    expect(colorOf(tester, '我在'), Colors.black);
 
     await shared.setUseDuetLayout(false);
     await tester.pumpAndSettle();
@@ -124,24 +121,19 @@ void main() {
 
   testWidgets('上方行使用已播颜色：只影响唱过的行', (tester) async {
     await pumpView(tester, position: const Duration(seconds: 6));
-    final primary = scheme(tester).primary;
-    expect(colorOf(tester, '第一句'), isNot(primary));
+    const played = Colors.black; // 浅色主题下未取色的已播颜色
+    expect(colorOf(tester, '第一句'), isNot(played));
 
     await shared.setUseAboveLinesPlayedColor(true);
     await tester.pumpAndSettle();
-    expect(colorOf(tester, '第一句'), primary);
-    expect(colorOf(tester, '第二句'), primary);
-    expect(colorOf(tester, '第三句'), isNot(primary));
+    expect(colorOf(tester, '第一句'), played);
+    expect(colorOf(tester, '第二句'), played);
+    expect(colorOf(tester, '第三句'), isNot(played));
   });
 
-  testWidgets('动态颜色：需流光背景开启，自定义歌词色优先', (tester) async {
+  testWidgets('动态颜色：不要求流光背景，自定义歌词色优先', (tester) async {
     await shared.setUseDynamicLyricColor(true);
     await pumpView(tester, accentColor: accent);
-    final primary = scheme(tester).primary;
-    expect(colorOf(tester, '第一句'), primary, reason: '流光关闭时不生效');
-
-    await shared.setUseFlowingBackground(true);
-    await tester.pumpAndSettle();
     expect(colorOf(tester, '第一句'), activeLineColorOnLight(accent));
 
     await md3.setCustomTextColor(const Color(0xFF123456));
@@ -149,9 +141,9 @@ void main() {
     expect(colorOf(tester, '第一句'), const Color(0xFF123456));
     await md3.setCustomTextColor(null);
 
-    // 写真盖住流光时宿主传 null
+    // 封面色还没取到：先用黑白
     await pumpView(tester);
-    expect(colorOf(tester, '第一句'), primary);
+    expect(colorOf(tester, '第一句'), Colors.black);
 
     await pumpView(tester, accentColor: accent, brightness: Brightness.dark);
     expect(

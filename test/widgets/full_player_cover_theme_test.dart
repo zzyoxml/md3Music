@@ -107,7 +107,7 @@ Widget _host(PlayerProvider player, KugouProvider kugou, Widget page) =>
 
 const Color _seed = Color(0xFFE0457B);
 
-/// MD3 播放页的封面取色主题与深浅切换（流光背景开启时）。
+/// MD3 播放页的封面取色主题与深浅切换。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -173,6 +173,7 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await LyricPreferences.instance.setUseFlowingBackground(false);
+      await LyricPreferences.instance.setUseDynamicLyricColor(false);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(seconds: 9));
       player.dispose();
@@ -196,7 +197,11 @@ void main() {
     }
   }
 
-  testWidgets('开启流光背景后整页改用封面取色，关闭后还原，页面不重建', (tester) async {
+  for (final (String name, Future<void> Function(bool) toggle) in [
+    ('流光背景', LyricPreferences.instance.setUseFlowingBackground),
+    ('歌词动态颜色', LyricPreferences.instance.setUseDynamicLyricColor),
+  ]) {
+  testWidgets('开启$name后整页改用封面取色，关闭后还原，页面不重建', (tester) async {
     await run(tester, (theme) async {
       final Color original = primary(tester);
       expect(
@@ -205,7 +210,7 @@ void main() {
       );
       final state = tester.state(find.byType(Scaffold).first);
 
-      await LyricPreferences.instance.setUseFlowingBackground(true);
+      await toggle(true);
       await settle(tester);
       final ThemeData cover = buildAppTheme(
         theme,
@@ -215,12 +220,13 @@ void main() {
       expect(primary(tester), cover.colorScheme.primary);
       expect(primary(tester), isNot(original));
 
-      await LyricPreferences.instance.setUseFlowingBackground(false);
+      await toggle(false);
       await settle(tester);
       expect(primary(tester), original);
       expect(tester.state(find.byType(Scaffold).first), same(state));
     });
   });
+  }
 
   for (final Size size in const [Size(400, 860), Size(1280, 800)]) {
     testWidgets('播放页与「更多」弹层里每个元件都取封面色 $size', (tester) async {
@@ -440,6 +446,20 @@ void main() {
       cover,
     );
     expect(miniNow(), cover);
+
+    // 「歌词动态颜色」单独开启即可，不要求流光背景
+    await LyricPreferences.instance.setUseFlowingBackground(false);
+    await settle(tester);
+    expect(colorNow(), original);
+    await LyricPreferences.instance.setUseDynamicLyricColor(true);
+    addTearDown(
+      () => LyricPreferences.instance.setUseDynamicLyricColor(false),
+    );
+    await settle(tester);
+    expect(colorNow(), cover);
+    expect(miniNow(), cover);
+    await LyricPreferences.instance.setUseDynamicLyricColor(false);
+    await LyricPreferences.instance.setUseFlowingBackground(true);
 
     await theme.setUseAmStylePlayer(true);
     await settle(tester);
