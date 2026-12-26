@@ -134,46 +134,20 @@ void main() {
     expect(colorOf(tester, '第三句'), isNot(played));
   });
 
-  testWidgets('动态颜色：不要求流光背景，自定义歌词色优先', (tester) async {
+  testWidgets('动态颜色：与播放键同用主题主色，自定义歌词色优先', (tester) async {
     await shared.setUseDynamicLyricColor(true);
     await pumpView(tester, accentColor: accent);
-    expect(colorOf(tester, '第一句'), activeLineColorOnLight(accent));
+    expect(colorOf(tester, '第一句'), scheme(tester).primary);
 
     await md3.setCustomTextColor(const Color(0xFF123456));
     await tester.pumpAndSettle();
     expect(colorOf(tester, '第一句'), const Color(0xFF123456));
     await md3.setCustomTextColor(null);
 
-    // 封面色还没取到：先用黑白
-    await pumpView(tester);
-    expect(colorOf(tester, '第一句'), Colors.black);
-
     await pumpView(tester, accentColor: accent, brightness: Brightness.dark);
     expect(
       colorOf(tester, '第一句'),
-      activeLineColorOnDark(accent),
-    );
-  });
-
-  test('深色主题动态颜色：保留封面色相与饱和度，且对深底保持可读', () {
-    for (var hue = 0; hue < 360; hue += 15) {
-      for (final double lightness in [0.1, 0.3, 0.5, 0.8]) {
-        final HSLColor cover = HSLColor.fromAHSL(
-          1,
-          hue.toDouble(),
-          0.7,
-          lightness,
-        );
-        final Color color = activeLineColorOnDark(cover.toColor());
-        final HSLColor hsl = HSLColor.fromColor(color);
-        expect(hsl.saturation, closeTo(0.7, 0.06), reason: '$cover');
-        expect(color.computeLuminance(), greaterThanOrEqualTo(0.31));
-      }
-    }
-    // 近灰封面：接近白色，不发灰
-    expect(
-      activeLineColorOnDark(const Color(0xFF404040)).computeLuminance(),
-      greaterThan(0.7),
+      scheme(tester).primary,
     );
   });
 

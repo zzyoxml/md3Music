@@ -726,19 +726,14 @@ class LyricsViewState extends State<LyricsView>
     };
   }
 
-  /// 「歌词动态颜色」的当前行颜色；null = 不生效，用黑白。
+  /// 「歌词动态颜色」的当前行颜色；null = 不生效。
   ///
-  /// [darkness] 见 [ThemeTransitionScope.darkness]：深浅两套颜色之间连续过渡。
-  Color? _dynamicColor(double darkness) {
-    final LyricPreferences prefs = LyricPreferences.instance;
-    final Color? accent = widget.accentColor;
-    if (!prefs.useDynamicLyricColor || accent == null) return null;
-    return Color.lerp(
-      activeLineColorOnLight(accent),
-      activeLineColorOnDark(accent),
-      darkness,
-    );
-  }
+  /// 与播放键同色：该选项开启时播放页主题由封面生成（见 PlayerCoverTheme），
+  /// 主题主色即封面取色，深浅切换也随主题过渡。
+  Color? _dynamicColor(ColorScheme colorScheme) =>
+      LyricPreferences.instance.useDynamicLyricColor
+      ? colorScheme.primary
+      : null;
 
   int get _glowThreshold =>
       _glowThresholdMs ??= EmphasizeEffect.resolveThresholdMs(
@@ -774,12 +769,15 @@ class LyricsViewState extends State<LyricsView>
     final LyricPreferences prefs = LyricPreferences.instance;
     final Color? custom = _prefs.customTextColor;
     final bool dynamicColor =
-        custom == null && _dynamicColor(darkness) != null;
+        custom == null && prefs.useDynamicLyricColor;
     Color? accent;
-    if (dynamicColor && prefs.fillStyle != LyricFillStyle.lineUniform) {
+    final Color? cover = widget.accentColor;
+    if (dynamicColor &&
+        cover != null &&
+        prefs.fillStyle != LyricFillStyle.lineUniform) {
       final bool bloom = prefs.fillStyle == LyricFillStyle.backgroundBloom;
       final Color source =
-          (bloom ? _backgroundColor.value : null) ?? widget.accentColor!;
+          (bloom ? _backgroundColor.value : null) ?? cover;
       const Color white = Color(0xFFFFFFFF);
       final Color raw = bloom
           ? Color(
@@ -1375,7 +1373,7 @@ class LyricsViewState extends State<LyricsView>
     // 高亮色：自定义歌词色 > 封面动态色 > 黑白 > 主题主色
     final highlightColor =
         lyricTextColor ??
-        _dynamicColor(darkness) ??
+        _dynamicColor(colorScheme) ??
         monochrome ??
         colorScheme.primary;
     final inactiveColor =
