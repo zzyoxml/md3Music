@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/core/layout/bottom_chrome_sink.dart';
-import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
 import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
 import 'package:kupod_musicdisk/core/widgets/page_reveal_backdrop.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
@@ -49,7 +48,6 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     playerExpansion.value = 0.0;
-    kSecondaryPlayerEnabled.value = true;
     collapsed = ValueNotifier<bool>(false);
     nav = GlobalKey<NavigatorState>();
   });
@@ -57,7 +55,6 @@ void main() {
   tearDown(() {
     collapsed.dispose();
     playerExpansion.value = 0.0;
-    kSecondaryPlayerEnabled.value = false;
     PlayerPanelSignal.publishAnchor(top: 0, bottom: 0);
     PlayerCoverMorphBus.instance.reset();
   });
