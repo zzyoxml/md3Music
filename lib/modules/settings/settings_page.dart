@@ -7458,6 +7458,7 @@ class _SettingsPageState extends State<SettingsPage>
         // search: 横屏 沉浸 状态栏 导航栏 隐藏 全屏播放器
         AppSwitchTile(
                     title: const Text('横屏隐藏状态栏'),
+          subtitle: const Text('平板模式下始终显示状态栏'),
           value: _landscapeImmersiveEnabled,
           onChanged: (value) {
             setState(() => _landscapeImmersiveEnabled = value);
