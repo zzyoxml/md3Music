@@ -894,6 +894,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
   /// 「相似歌单」底部弹窗：调 /playlist/similar 获取相似歌单并展示。
   /// 使用 original 歌单的 global_collection_id（listCreateGid 兜底 id）。
   void _showSimilarPlaylists(BuildContext context) {
+    final pageContext = context;
     final gid = widget.playlist.listCreateGid ?? widget.playlist.id;
     if (gid.isEmpty) return;
     showGlassModalSheet<void>(
@@ -913,10 +914,26 @@ class _PlaylistPageState extends State<PlaylistPage> {
             gid: gid,
             scrollController: scrollController,
             colorScheme: colorScheme,
+            onOpen: (target) => _openSimilarPlaylist(pageContext, target),
           );
         },
       ),
     );
+  }
+
+  /// 弹窗在根 Navigator 上，目标页必须用 [pageContext] 推回本页所在的栈，
+  /// 否则会盖住整个外壳（迷你播放器、双栏）。
+  void _openSimilarPlaylist(BuildContext pageContext, Playlist target) {
+    if (!pageContext.mounted) return;
+    Widget builder(BuildContext _) => PlaylistPage(playlist: target);
+    if (isDesktopLayout(pageContext) ||
+        DetailPaneContent.isTwoPaneOf(pageContext)) {
+      // 双栏：在详情 pane 内前进到相似歌单，浏览器式前进/后退接管；
+      // 不在 pane 作用域时 openDetail 自动回落为中央 Navigator push。
+      AdaptiveNav.openDetail(pageContext, builder);
+    } else {
+      Navigator.of(pageContext).push(MaterialPageRoute(builder: builder));
+    }
   }
 
   // ==================== 收藏本地缓存（解决后端 user/playlist 列表 ~1-2 分钟缓存才同步的问题）====================
@@ -2218,10 +2235,14 @@ class _SimilarPlaylistsView extends StatefulWidget {
   final ScrollController scrollController;
   final ColorScheme colorScheme;
 
+  /// 关闭弹窗后打开选中的歌单。
+  final ValueChanged<Playlist> onOpen;
+
   const _SimilarPlaylistsView({
     required this.gid,
     required this.scrollController,
     required this.colorScheme,
+    required this.onOpen,
   });
 
   @override
@@ -2469,24 +2490,8 @@ class _SimilarPlaylistsViewState extends State<_SimilarPlaylistsView> {
           subtitle: pl.songCount > 0 ? Text('${pl.songCount} 首歌曲') : null,
           onTap: () {
             final target = pl.toPlaylist();
-            if (isDesktopLayout(context)|| DetailPaneContent.isTwoPaneOf(context)) {
-              // 桌面双栏：在详情 pane 内前进到相似歌单，浏览器式前进/后退接管；
-              // 不在 pane 作用域时 openDetail 自动回落为中央 Navigator push。
-              AdaptiveNav.openDetail(
-                context,
-                (_) => PlaylistPage(playlist: target),
-              );
-            } else {
-              // 手机：保留「替换当前歌单」语义，避免相似歌单链式堆栈。
-              // 先取 navigator 再 pop，避免 pop 后使用已销毁的 context。
-              final navigator = Navigator.of(context);
-              navigator.pop();
-              navigator.push(
-                MaterialPageRoute(
-                  builder: (_) => PlaylistPage(playlist: target),
-                ),
-              );
-            }
+            Navigator.of(context).pop();
+            widget.onOpen(target);
           },
         );
       },

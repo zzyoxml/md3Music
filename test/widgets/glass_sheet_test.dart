@@ -13,8 +13,7 @@ import 'package:kupod_musicdisk/widgets/glass/glass_sheet.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:provider/provider.dart';
 
-/// 有歌在播的测试用 PlayerProvider：悬浮胶囊的可见条件之一
-/// （glass_sheet 的 capsuleOverSheet 判据要读到非空 currentSong）。
+/// 有歌在播的测试用 PlayerProvider：悬浮胶囊的可见条件之一。
 class _PlayerWithSong extends PlayerProvider {
   @override
   Song? get currentSong => Song(
@@ -27,9 +26,8 @@ class _PlayerWithSong extends PlayerProvider {
       );
 }
 
-/// 弹层面板的**底部避让 padding**（`_GlassSheetPane` 里 IME 门控的那一层）：
-/// `EdgeInsets.only(bottom: 8 + bottomAvoidance)`。测试视口无 Dock 槽位高，
-/// avoid 值即胶囊项（76dp 或 0）。
+/// 弹层面板的**底部避让 padding**（`_GlassSheetPane`）：
+/// `EdgeInsets.only(bottom: 8 + 系统净空)`。
 Finder _paneBottomPadding(double bottom) {
   return find.byWidgetPredicate(
     (w) => w is Padding && w.padding == EdgeInsets.only(bottom: bottom),
@@ -43,8 +41,6 @@ Widget _host({PlayerProvider? player, double systemInset = 0}) {
       ChangeNotifierProvider<CarModeProvider>(create: (_) => CarModeProvider()),
     ],
     child: MaterialApp(
-      // glass_sheet 用 appNavigatorKey 识别「弹层推在根导航器」——必须与
-      // app.dart 的接线同源，否则根路由判定恒假。
       navigatorKey: appNavigatorKey,
       localizationsDelegates: const [GlassUiLocalizations.delegate],
       builder: (context, child) => ListenableBuilder(
@@ -88,9 +84,12 @@ Widget _host({PlayerProvider? player, double systemInset = 0}) {
   );
 }
 
-/// 壳层形态宿主：内层 Navigator（弹层推在**内层**而非根导航器）+ 壳层
-/// BottomChromeScope —— 对应主界面上打开玻璃弹层的真实层级。
-Widget _shellHost({required PlayerProvider player}) {
+/// 壳层形态宿主：内层 Navigator + 疊在其上的懸浮播放器，
+/// 對應主界面上打開彈窗的真實層級。
+Widget _shellHost({
+  required PlayerProvider player,
+  required VoidCallback onCapsuleTap,
+}) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<PlayerProvider>.value(value: player),
@@ -110,23 +109,39 @@ Widget _shellHost({required PlayerProvider player}) {
       home: BottomChromeScope(
         hasBottomChrome: true,
         bottomChromeCollapse: 0,
-        child: Navigator(
-          onGenerateRoute: (settings) => MaterialPageRoute<dynamic>(
-            builder: (_) => Builder(
-              builder: (context) => Center(
-                child: TextButton(
-                  onPressed: () => showGlassModalSheet<void>(
-                    context: context,
-                    builder: (_) => const SizedBox(
-                      height: 200,
-                      child: Center(child: Text('托盘内容')),
+        child: Stack(
+          children: [
+            Navigator(
+              onGenerateRoute: (settings) => MaterialPageRoute<dynamic>(
+                builder: (_) => Builder(
+                  builder: (context) => Center(
+                    child: TextButton(
+                      onPressed: () => showGlassModalSheet<void>(
+                        context: context,
+                        builder: (_) => const SizedBox(
+                          height: 200,
+                          child: Center(child: Text('托盘内容')),
+                        ),
+                      ),
+                      child: const Text('打开托盘'),
                     ),
                   ),
-                  child: const Text('打开托盘'),
                 ),
               ),
             ),
-          ),
+            // 模擬外殼的懸浮播放器：疊在內層 Navigator 之上。
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 12,
+              height: 64,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onCapsuleTap,
+                child: const Center(child: Text('播放器')),
+              ),
+            ),
+          ],
         ),
       ),
     ),
@@ -324,30 +339,32 @@ void main() {
     expect(_paneBottomPadding(8 + 76), findsNothing);
   });
 
-  testWidgets('玻璃开 + 壳层内层弹层：有歌时照常让出胶囊高度', (tester) async {
-    await usePortrait(tester);
-    kLiquidGlassEnabled.value = true;
-    // 悬浮播放器总开关是胶囊在场的另一前提（避让函数的第一道门）。
-    await tester.pumpWidget(_shellHost(player: _PlayerWithSong()));
-    await openSheet(tester);
+  for (final glass in [false, true]) {
+    testWidgets('玻璃${glass ? '开' : '关'}：從分頁內層打開的彈窗蓋住懸浮播放器',
+        (tester) async {
+      await usePortrait(tester);
+      kLiquidGlassEnabled.value = glass;
+      var taps = 0;
+      await tester.pumpWidget(
+        _shellHost(player: _PlayerWithSong(), onCapsuleTap: () => taps++),
+      );
+      final capsule = tester.getCenter(find.text('播放器'));
+      await openSheet(tester);
 
-    expect(find.text('托盘内容'), findsOneWidget);
-    // 内层导航器上的弹层盖不住悬在其上的胶囊：8 + 胶囊 76dp
-    // （测试视口无 Dock 槽位高，抬升项为 0）。
-    expect(_paneBottomPadding(8 + 76), findsOneWidget);
-    expect(_paneBottomPadding(8), findsNothing);
-  });
-
-  testWidgets('玻璃开 + 壳层内层弹层：无歌时不让出胶囊高度', (tester) async {
-    await usePortrait(tester);
-    kLiquidGlassEnabled.value = true;
-    await tester.pumpWidget(_shellHost(player: PlayerProvider()));
-    await openSheet(tester);
-
-    expect(find.text('托盘内容'), findsOneWidget);
-    expect(_paneBottomPadding(8), findsOneWidget);
-    expect(_paneBottomPadding(8 + 76), findsNothing);
-  });
+      expect(find.text('托盘内容'), findsOneWidget);
+      expect(
+        Navigator.of(tester.element(find.text('托盘内容'))),
+        same(appNavigatorKey.currentState),
+      );
+      await tester.tapAt(capsule);
+      await tester.pump();
+      expect(taps, 0, reason: '播放器不得疊在彈窗上面');
+      if (glass) {
+        expect(_paneBottomPadding(8), findsOneWidget);
+        expect(_paneBottomPadding(8 + 76), findsNothing);
+      }
+    });
+  }
 
   testWidgets('玻璃开 + 系统手势条净空：显式计入且不与避让双份', (tester) async {
     await usePortrait(tester);

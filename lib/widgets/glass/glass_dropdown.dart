@@ -7,6 +7,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
 import '../../core/navigation/back_intent.dart';
+import '../../core/navigation/predictive_back_sheet.dart' show sheetNavigatorOf;
 import '../../core/theme/app_dimens.dart';
 
 /// 液态玻璃下拉：字段是 prism 玻璃胶囊，展开是 prism 锚定玻璃菜单。
@@ -195,7 +196,7 @@ class _GlassDropdownMenuState<T> extends State<GlassDropdownMenu<T>> {
     final box = _anchorKey.currentContext?.findRenderObject();
     if (box is! RenderBox || !box.attached || !box.hasSize) return null;
     final navigatorBox =
-        Navigator.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+        sheetNavigatorOf(context).context.findRenderObject() as RenderBox?;
     final origin = box.localToGlobal(Offset.zero, ancestor: navigatorBox);
     return origin & box.size;
   }
@@ -208,7 +209,7 @@ class _GlassDropdownMenuState<T> extends State<GlassDropdownMenu<T>> {
     // glass_sheet 的既有教训）。
     final themeData = prismThemeDataFrom(context);
     final colorScheme = themeData.colorScheme;
-    final navigator = Navigator.of(context);
+    final navigator = sheetNavigatorOf(context);
 
     final route = _GlassAnchoredPopupRoute<void>(
       // 过渡层（platter 形变）的配色来源，见类文档。
