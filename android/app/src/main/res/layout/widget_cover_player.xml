@@ -4,8 +4,10 @@
   底部三键（上一首/播放暂停/下一首）。播放键圆形底色由 Provider 从封面
   Palette 动态取色（setColorFilter），兜底链同 MusicWidgetProvider。
   兼容性约束与现有小部件相同：不用负 margin、不用裸 <View>。
+  文字块用 layout_above 锚在底部按钮栏上方（固定 marginBottom），随桌面格子
+  实际高度自适应，避免偏矮格子上整块居中导致歌手名贴/压播放圆键。
 -->
-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent">
@@ -29,11 +31,13 @@
         android:src="@drawable/cover_scrim_light"
         android:contentDescription="@null" />
 
-    <!-- 居中歌曲信息 -->
+    <!-- 歌曲信息：位于底部按钮栏正上方 12dp，水平居中 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_above="@+id/cover_bottom_controls"
+        android:layout_centerHorizontal="true"
+        android:layout_marginBottom="12dp"
         android:orientation="vertical"
         android:gravity="center"
         android:paddingStart="20dp"
@@ -64,9 +68,10 @@
 
     <!-- 底部三键：上一首 / 播放暂停（accent 圆底）/ 下一首 -->
     <LinearLayout
+        android:id="@id/cover_bottom_controls"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_gravity="bottom"
+        android:layout_alignParentBottom="true"
         android:orientation="horizontal"
         android:gravity="center_horizontal"
         android:paddingBottom="14dp">
@@ -140,4 +145,4 @@
                 android:contentDescription="@string/widget_next_desc" />
         </FrameLayout>
     </LinearLayout>
-</FrameLayout>
+</RelativeLayout>
