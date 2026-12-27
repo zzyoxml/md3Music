@@ -73,6 +73,7 @@ import 'audio_quality_dialog.dart';
 import 'sleep_timer_sheet.dart';
 import 'speed_picker_sheet.dart';
 import 'song_info_page.dart';
+import 'play_mode_menu.dart';
 import 'lyric_source_sheet.dart';
 import 'am_artist_photo_cover.dart';
 import 'am_transport_controls.dart';
@@ -280,10 +281,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
   /// 只在「换歌」或「能力变化」时重算：同一首歌内用户长按选的模式，
   /// 不该被后续补包/逐字合并触发的重新解析反复覆盖。
   String _subLineModeSyncKey = '';
-
-  // 歌词选择模式是否激活（AppleLyricsView 回调）：激活时隐藏歌词区右下角
-  // 的翻译/伴唱角标按钮，避免与选择模式底部操作栏重叠（真机验收反馈）
-  bool _lyricSelectionActive = false;
 
   // 背景（模糊大图）淡入淡出动画。封面自身的切歌过渡已改为
   // 「模糊 + 纵轴翻转」（见 widgets/cover_flip_crossfade.dart 的
@@ -2821,6 +2818,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop || _isDismissing) return;
+            if (PlayModeMenu.closeIfOpen()) return;
             // 车机面板常驻，返回键不得让它消失
             if (widget.dockMode) return;
             if (_zenMode) {
@@ -3237,7 +3235,9 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                   positionListenable:
                                       playerProvider.positionNotifier,
                                   adaptTimeMs: _adjustedLyricTimeMs,
-                                  isPlaying: playerProvider.isPlaying,
+                                  // 暫停淡出期間仍有聲音，逐字動畫要走到真正停下。
+                                  isPlaying: playerProvider.isPlaying ||
+                                      playerProvider.isPauseFadingOut,
                                   playbackNotReady:
                                       playerProvider.isPlaybackNotReady,
                                   forceDarkBackground: true,
@@ -3250,8 +3250,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                   // 歌曲 BPM（本地标签/接口，可空）：用于快慢歌辉光阈值
                                   songBpm: currentSong?.bpm,
                                   onSeek: _seekToLyric,
-                                  // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
-                                  onSelectionActiveChanged: _onLyricSelectionActive,
                                 );
                               },
                             ),
@@ -3648,8 +3646,8 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   positionListenable:
                                                       playerProvider
                                                           .positionNotifier,
-                                                  isPlaying:
-                                                      playerProvider.isPlaying,
+                                                  isPlaying: playerProvider.isPlaying ||
+                                      playerProvider.isPauseFadingOut,
                                                   playbackNotReady:
                                                       playerProvider
                                                           .isPlaybackNotReady,
@@ -3663,8 +3661,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   // 「背景增透」采样源：背景总层 boundary
                                                   backgroundSamplerKey: _bgLayerKey,
                                                   onSeek: _seekToLyric,
-                                                  // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
-                                                  onSelectionActiveChanged: _onLyricSelectionActive,
                                                 ),
                                           ),
                                         ),
@@ -4029,8 +4025,8 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   positionListenable:
                                                       playerProvider
                                                           .positionNotifier,
-                                                  isPlaying:
-                                                      playerProvider.isPlaying,
+                                                  isPlaying: playerProvider.isPlaying ||
+                                      playerProvider.isPauseFadingOut,
                                                   playbackNotReady:
                                                       playerProvider
                                                           .isPlaybackNotReady,
@@ -4044,8 +4040,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   // 「背景增透」采样源：背景总层 boundary
                                                   backgroundSamplerKey: _bgLayerKey,
                                                   onSeek: _seekToLyric,
-                                                  // 选择模式激活时隐藏歌词角标按钮（与操作栏重叠）
-                                                  onSelectionActiveChanged: _onLyricSelectionActive,
                                                 ),
                                           ),
                                         ),
@@ -5151,18 +5145,22 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
-            child: _buildEdgeAction(
-              debugLabel: 'tv/play-mode',
-              icon: _playModeIcon(shuffleEnabled, loopMode, heartbeatEnabled),
-              color: (!shuffleEnabled &&
-                  !heartbeatEnabled &&
-                  loopMode == AppLoopMode.off)
-                  ? _fg.withValues(alpha: 0.45)
-                  : _fg,
-              onTap: () {
-                AppHaptics.tick(HapticCategory.transport);
-                playerProvider.cyclePlayMode();
-              },
+            child: PlayModeMenu(
+              player: playerProvider,
+              builder: (context, openMenu) => _buildEdgeAction(
+                debugLabel: 'tv/play-mode',
+                icon: _playModeIcon(shuffleEnabled, loopMode, heartbeatEnabled),
+                color: (!shuffleEnabled &&
+                    !heartbeatEnabled &&
+                    loopMode == AppLoopMode.off)
+                    ? _fg.withValues(alpha: 0.45)
+                    : _fg,
+                onTap: () {
+                  AppHaptics.tick(HapticCategory.transport);
+                  playerProvider.cyclePlayMode();
+                },
+                onLongPress: kTvBuild ? openMenu : null,
+              ),
             ),
           ),
         ),
@@ -5429,9 +5427,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
     return Stack(
       children: [
         Positioned.fill(child: child),
-        // 选择模式激活：两枚角标按钮（伴唱/翻译）都会与底部操作栏重叠，
-        // 一并隐藏（view 的 onSelectionActiveChanged 回调驱动）
-        if (!_lyricSelectionActive) ...[
         // 伴唱按钮：翻译按钮**上方**（伴唱是歌词页的第二个开关）。
         // 叠在翻译按钮之上，两枚按钮沿右边缘竖排（伴唱在上、翻译在下）。
         Positioned(
@@ -5454,7 +5449,6 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
             listenable: LyricPreferences.instance,
             builder: (context, _) {
               if (_zenMode ||
-                  _lyricSelectionActive ||
                   (!_hasTranslation && !_hasRoma)) {
                 return const SizedBox.shrink();
               }
@@ -5495,16 +5489,8 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
             },
           ),
         ),
-        ],
       ],
     );
-  }
-
-  /// 歌词选择模式激活回调（AppleLyricsView）。
-  void _onLyricSelectionActive(bool active) {
-    if (mounted && _lyricSelectionActive != active) {
-      setState(() => _lyricSelectionActive = active);
-    }
   }
 
   /// 按当前歌曲的副行能力自动校正显示模式（翻译 / 罗马音）。

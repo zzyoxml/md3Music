@@ -12,6 +12,7 @@ add_executable(${BINARY_NAME} WIN32
   "media_controls.cpp"
   "spectrum_capture.cpp"
   "audio_input_devices.cpp"
+  "loudness_analyzer.cpp"
   "taskbar_controls.cpp"
   "window_placement.cpp"
   "video_hardware_decoder.cpp"
@@ -52,6 +53,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "msimg32.lib")
 # 音乐频谱（spectrum_capture.cpp）用 ActivateAudioInterfaceAsync / IAudioClient
 # 做 WASAPI 环回采集，接口与激活函数都在 Mmdevapi.lib。
 target_link_libraries(${BINARY_NAME} PRIVATE "mmdevapi.lib")
+# 整曲響度重算（loudness_analyzer.cpp）用 Media Foundation 解碼快取檔。
+target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib" "mfreadwrite.lib" "mfuuid.lib")
 # 桌面歌词悬浮窗用注册表持久化拖动后的窗口位置（RegSetValueExW）
 target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib")

@@ -5,6 +5,9 @@
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 
+#include <atomic>
+#include <optional>
+#include <thread>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,6 +16,7 @@
 #include "win32_window.h"
 #include "floating_lyric_window.h"
 #include "media_controls.h"
+#include "loudness_meter.h"
 #include "spectrum_capture.h"
 #include "taskbar_controls.h"
 #include "window_placement.h"
@@ -38,6 +42,11 @@ class FlutterWindow : public Win32Window {
   // 频谱帧：采集线程写入最新一帧并 PostMessage 唤醒本窗口，这里在平台线程
   // 上补发 onFft（跨线程直接发平台通道消息会要求 messenger 锁）。
   void HandleSpectrumFrame();
+
+  void StartLoudnessMeasurement(
+      const flutter::EncodableValue* arguments,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+  void HandleLoudnessDone();
 
   // 启动时按显示器工作区居中，或恢复上次保存的窗口几何。
   void ApplyStartupPlacement();
@@ -127,6 +136,17 @@ class FlutterWindow : public Win32Window {
   std::mutex spectrum_frame_mutex_;
   std::vector<double> spectrum_pending_bands_;
   bool spectrum_frame_pending_ = false;
+  // 整曲響度重算：與 Android 同名同協議（measureLoudness）。Dart 端逐首排隊，
+  // 同時最多一首；背景執行緒算完存入信箱，再由平台執行緒回覆。
+  static constexpr UINT kLoudnessDoneMessage = WM_APP + 3;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      loudness_channel_;
+  std::thread loudness_thread_;
+  std::atomic<bool> loudness_cancelled_{false};
+  std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+      loudness_reply_;
+  std::mutex loudness_mutex_;
+  std::optional<LoudnessMeter::Result> loudness_result_;
   FloatingLyricWindow floating_lyric_;
   // Windows 系统媒体传输控件（媒体浮层/锁屏/媒体键）。
   MediaControlsController media_controls_;

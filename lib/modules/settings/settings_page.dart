@@ -6543,7 +6543,9 @@ class _SettingsPageState extends State<SettingsPage>
   /// 失败处理：用户取消（path=null）→ 不切换，弹提示；
   /// 加载失败 → effectiveFontFamily 自动降级为 null（system 行为），弹错误提示。
   Future<void> _pickAndApplyCustomFont(ThemeProvider themeProvider) async {
-    final path = await CustomFontLoader.pickFontFile();
+    final path = await CustomFontLoader.pickFontFile(
+      fileName: CustomFontLoader.appUiFontFileName,
+    );
     if (path == null) {
       // 用户取消
       if (!mounted) return;
@@ -8432,8 +8434,8 @@ class _SettingsPageState extends State<SettingsPage>
         : '${formatDecimalBytes(stats.totalDataBytes)} / '
               '${formatOfflineCacheLimit(selectedLimit)}（${stats.completeSongCount} 首）';
     final tempUsageText = stats == null
-        ? '保留 7 天，过期后于充电时自动清除'
-        : '当前占用 ${formatDecimalBytes(stats.tempCacheBytes)}（保留 7 天，过期后于充电时清除）';
+        ? '保留 7 天，过期后于充电且闲置时自动清除'
+        : '当前占用 ${formatDecimalBytes(stats.tempCacheBytes)}（保留 7 天，过期后于充电且闲置时清除）';
 
     return <Widget>[
       // search: 离线 歌曲 管理 下载 固化

@@ -50,6 +50,19 @@ void main() {
       expect(song.artistCredits.last, const SongArtistCredit(id: '2002', name: '乙歌手'));
     });
 
+    test('authors 把歌手包在 base 里时同样解析', () {
+      final song = KugouSongDetail.fromJson({
+        'hash': 'H_BASE',
+        'songname': '合唱',
+        'authors': [
+          {'base': {'author_id': 1001, 'author_name': '甲'}},
+          {'base': {'author_id': 2002, 'author_name': '乙'}},
+        ],
+      });
+      expect(song.artistCredits.map((c) => c.id), ['1001', '2002']);
+      expect(song.artistCredits.map((c) => c.name), ['甲', '乙']);
+    });
+
     test('旧接口 Singers[] / singerinfo[] 也归一成同一份署名', () {
       final singers = KugouSongDetail.fromJson({
         'hash': 'H1',

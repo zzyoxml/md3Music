@@ -40,7 +40,12 @@ class ControlledAudioService {
   just_audio.ProcessingState get processingState => _player.processingState;
 
   /// 硬解（audio offload）让路判定要读：测试替身固定视为「音量均衡未开启」。
-  bool get volumeNormalizationEnabled => false;
+  bool volumeNormalizationEnabled = false;
+
+  /// 播放層補給目前歌曲的響度。
+  final List<({double? lufs, double? peakDb})> appliedLoudness = [];
+  Future<void> applyMeasuredLoudness(double? lufs, {double? peakDb}) async =>
+      appliedLoudness.add((lufs: lufs, peakDb: peakDb));
 
   /// 恢复播放淡入时读取的原始音量倍数（生产实现按音量均衡返回），替身固定 1.0。
   double get originalVolumeScale => 1.0;
@@ -51,11 +56,32 @@ class ControlledAudioService {
   /// 记录 Provider 在恢复淡入前是否调用了状态清理。
   int prepareUserResumeFadeCalls = 0;
 
-  /// 与 AudioService 对齐：重载淡入窗口的音量保护开关（测试记录调用值）。
-  bool userResumeFadeVolumeGuard = false;
+  /// 当前活动播放器应输出的有效音量；测试可注入音量均衡衰减模拟响歌压低。
+  ///
+  /// 为 null 时按 `userVolume × originalVolumeScale × focusDuckFactor` 计算，
+  /// 与无音量均衡时的行为一致。
+  double? activePlaybackVolumeTargetOverride;
+  double userVolume = 1.0;
+  double get activePlaybackVolumeTarget =>
+      activePlaybackVolumeTargetOverride ??
+      userVolume * originalVolumeScale * focusDuckFactor;
 
-  void setUserResumeFadeVolumeGuard(bool active) {
-    userResumeFadeVolumeGuard = active;
+  /// 与 AudioService 对齐：恢复淡入窗口的音量保护开关（测试记录调用值）。
+  bool userResumeFadeVolumeGuard = false;
+  int _resumeFadeGuardToken = 0;
+  int _nextResumeFadeGuardToken = 0;
+
+  int beginUserResumeFadeVolumeGuard() {
+    final token = ++_nextResumeFadeGuardToken;
+    _resumeFadeGuardToken = token;
+    userResumeFadeVolumeGuard = true;
+    return token;
+  }
+
+  void endUserResumeFadeVolumeGuard(int token) {
+    if (_resumeFadeGuardToken != token) return;
+    _resumeFadeGuardToken = 0;
+    userResumeFadeVolumeGuard = false;
   }
 
   /// 与 AudioService 对齐：清掉 duck 标记（不写音量），使随后的目标读取为 1.0。
@@ -121,7 +147,8 @@ class ControlledAudioService {
   void setInterruptionMode(Object _) {}
   double? lastSetVolume;
   Future<void> setVolume(double v) async {
-    lastSetVolume = v;
+    userVolume = v.clamp(0.0, 1.0);
+    lastSetVolume = userVolume;
   }
   Future<void> pause() async {
     pauseCommandCount++;
@@ -144,9 +171,6 @@ class ControlledAudioService {
   void abortCrossfade({bool keepVolume = false}) {}
   void discardPreparedCrossfade() {}
   Future<void> resetAutomixRate(double _) async {}
-
-  /// AutoMix 实测响度补给（真实实现会改音量均衡增益）；替身只吞掉调用。
-  Future<void> applyMeasuredLoudness(double? _, {double? peakDb}) async {}
 
   Future<void> playCommand({
     void Function(Object error, StackTrace stackTrace)? onError,

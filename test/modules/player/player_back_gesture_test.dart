@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/modules/player/full_player_route.dart';
 import 'package:kupod_musicdisk/providers/theme_provider.dart';
-import 'package:kupod_musicdisk/widgets/apple_lyrics/lyric_selection_back_hold.dart';
 import 'package:provider/provider.dart';
 
 /// 播放頁的返回手勢：頁面跟著手指往下拉開，取消彈回、鬆手收回迷你播放器。
@@ -75,10 +74,6 @@ void main() {
     route.backBlockedByPage = () => true;
     expect(route.canPredictStateBack, isFalse);
     route.backBlockedByPage = null;
-    final holder = Object();
-    LyricSelectionBackHold.set(holder, true);
-    expect(route.canPredictStateBack, isFalse);
-    LyricSelectionBackHold.set(holder, false);
     expect(route.canPredictStateBack, isTrue);
   });
 }

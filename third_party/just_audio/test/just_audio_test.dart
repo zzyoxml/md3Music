@@ -123,14 +123,17 @@ void runTests() {
       'artist': 'artist',
       'album': null,
       'artUri': 'https://foo.foo/cover.jpg',
+      'songKey': 'song-1',
     });
     final message =
         mock.mostRecentPlayer!._audioSource! as ProgressiveAudioSourceMessage;
-    // id is withheld on purpose: the media session needs an empty MEDIA_ID.
+    // id is withheld on purpose: the platform derives MEDIA_ID from songKey,
+    // except on vivo, which needs its own identity.
     expect(message.toMap()['tag'], {
       'title': 'title',
       'artist': 'artist',
       'artUri': 'https://foo.foo/cover.jpg',
+      'songKey': 'song-1',
     });
     await player.setUrl('https://foo.foo/foo.mp3', tag: 'plain');
     expect(

@@ -223,6 +223,29 @@ void main() {
       expect(snapshot.hasMore, isTrue);
     });
 
+    test('同時帶多個時間欄位時以 ot 為準，缺少 ot 才用其他欄位', () {
+      final snapshot = KugouHistorySnapshot.fromJson(
+        const {
+          'data': {
+            'lists': [
+              {
+                'hash': 'h1',
+                'filename': '歌一',
+                'timestamp': 1600000000,
+                'time': 240,
+                'ot': 1700000000,
+              },
+              {'hash': 'h2', 'filename': '歌二', 'timestamp': 1650000000},
+            ],
+          },
+        },
+      );
+      expect(snapshot.entries.map((e) => e.timestampSec), [
+        1700000000,
+        1650000000,
+      ]);
+    });
+
     test('无游标 → hasMore=false', () {
       final snapshot = KugouHistorySnapshot.fromJson(
         const {

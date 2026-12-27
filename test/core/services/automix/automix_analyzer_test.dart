@@ -92,6 +92,26 @@ void main() {
     expect((await analyzer.store.read('song2|h')), isNotNull);
   });
 
+  test('測不出節拍的歌仍保留響度與峰值，但不參與對拍', () async {
+    const sr = 48000;
+    final pcm = Int16List(sr * 3 ~/ 10);
+    for (var i = 0; i < pcm.length; i++) {
+      pcm[i] = i.isEven ? 3277 : -3277;
+    }
+    final analyzer = AutomixAnalyzer.forTest(
+      store: AutomixAnalysisStore(directory: await Directory.systemTemp.createTemp('n')),
+      handler: (call) async => <String, dynamic>{
+        'sampleRate': sr,
+        'pcm': Uint8List.view(pcm.buffer),
+      },
+    );
+    final a = await analyzer.analyze(key: 'flat', url: 'u');
+    expect(a, isNotNull);
+    expect(a!.usable, isFalse);
+    expect(a.loudnessDbfs, closeTo(-20, 0.5));
+    expect(a.peakDbfs, closeTo(-20, 0.5));
+  });
+
   test('原生解码失败返回 null，且被记入失败抑制（不会每首重试）', () async {
     var attempts = 0;
     final analyzer = AutomixAnalyzer.forTest(

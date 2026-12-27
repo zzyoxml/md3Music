@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 重新開機後保留「充電且閒置」的快取維護排程 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- P0-6: 后台播放可靠性面板——申请电池优化豁免直达页所需权限（仅查询/跳转，不默认授予） -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -180,6 +182,11 @@
             android:name=".AudioPlaybackService"
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="false"
+            android:exported="false" />
+        <!-- 充電且閒置時清過期快取、計算響度；由系統 JobScheduler 叫起 -->
+        <service
+            android:name=".CacheMaintenanceService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
             android:exported="false" />
         <!-- 独立任务移除监听：系统划掉任务时直接停止该服务并销毁应用进程。
              不改动播放服务自身的 stopWithTask，避免影响正常暂停和通知生命周期。 -->

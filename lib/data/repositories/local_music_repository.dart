@@ -22,6 +22,9 @@ import '../../core/utils/audio_scanner.dart';
 ///    （如 `/storage/emulated/0/Music`、`/Download`），用 `audio_metadata_reader`
 ///    读取 metadata。
 class LocalMusicRepository {
+  /// 曲庫內容存檔後通知，供響度待算清單同步。
+  static Future<void> Function(List<Song> songs)? onSongsSaved;
+
   static const String _foldersKey = 'local_music_scan_folders';
   static const String _excludedFoldersKey = 'local_music_excluded_folders';
   static const String _scanOnlySelectedFoldersKey = 'local_music_scan_only_selected_folders';
@@ -112,6 +115,7 @@ class LocalMusicRepository {
       await prefs.setString(_cachedSongsKey, jsonEncode(jsonList));
       await prefs.setInt(_cachedAtKey, DateTime.now().millisecondsSinceEpoch);
       debugPrint('[LocalMusicRepository] 已缓存 ${songs.length} 首歌曲');
+      await onSongsSaved?.call(songs);
     } catch (e) {
       debugPrint('[LocalMusicRepository] 缓存歌曲失败: $e');
     }
@@ -157,6 +161,7 @@ class LocalMusicRepository {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_cachedSongsKey);
     await prefs.remove(_cachedAtKey);
+    await onSongsSaved?.call(const []);
   }
 
   /// 原地刷新缓存里某几个文件的标签与歌词（外部编辑器改过文件后调用）。

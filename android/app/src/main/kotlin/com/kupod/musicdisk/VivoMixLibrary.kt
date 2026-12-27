@@ -3,6 +3,7 @@ package com.kupod.musicdisk
 import android.os.Bundle
 import androidx.media3.session.legacy.MediaBrowserCompat
 import androidx.media3.session.legacy.MediaDescriptionCompat
+import com.ryanheise.just_audio.AudioPlayer
 
 /**
  * MD3Music fork v40：vivo 原子随身听（vivomusicmix）的三棵列表树。
@@ -56,14 +57,37 @@ object VivoMixLibrary {
         val durationMs: Long,
     ) {
         /**
-         * v41：当前播放树的 mediaId 用 `title|artist` 口径——与岛识别"正在播放"的
+         * 标准机型：当前播放项的 mediaId 就是 Song.id，与会话的 MEDIA_ID 相同，
+         * 系统、车机与手表据此认出正在播放的项目。
+         *
+         * vivo/iQOO（v41）：改用 `title|artist` 口径——与岛识别"正在播放"的
          * ID（hook 补进 framework MEDIA_ID 的身份，同 lrc_change meidia_id）一致，
          * 岛靠 mediaId 相等来高亮当前项。收藏/本地树保持 `<来源>:<songId>` 稳定
          * 寻址（它们不需要高亮）。
          */
         val mediaId: String get() =
-            if (source == SOURCE_CURRENT) "$title|$artist" else "$source:$songId"
+            mediaIdOf(source, songId, title, artist, AudioPlayer.isVivoFamily())
     }
+
+    internal fun mediaIdOf(
+        source: String,
+        songId: String,
+        title: String,
+        artist: String,
+        vivoFamily: Boolean,
+    ): String = when {
+        source != SOURCE_CURRENT -> "$source:$songId"
+        vivoFamily || songId.isEmpty() -> "$title|$artist"
+        else -> songId
+    }
+
+    /** 控制端以标准 Song.id 点播当前队列时，转成 Dart 侧认得的 `queue:<songId>`。 */
+    fun queueRequestFor(mediaId: String): String? =
+        if (mediaId.isNotEmpty() && snapshot.current.any { it.songId == mediaId }) {
+            "$SOURCE_CURRENT:$mediaId"
+        } else {
+            null
+        }
 
     /** 三棵树的不可变快照（整体替换）。 */
     data class Snapshot(

@@ -155,6 +155,13 @@ class AudioPlaybackService : Service() {
         /// 服务启动期间待套用的播放状态；只在主线程读写。
         private var pendingState: PlaybackState? = null
 
+        /// 服务启动被拒期间，当前歌曲与它领到的代次；只在主线程读写。
+        private var rejectedIdentity: Pair<String, Long>? = null
+
+        /// 进行中的兜底封面任务（代次|封面源），避免同一首歌重复排队。
+        private val pendingCoverInjections: MutableSet<String> =
+            java.util.concurrent.ConcurrentHashMap.newKeySet()
+
         /// Dart 播放层进入本服务的唯一入口，前台引擎与后台引擎共用。
         ///
         /// 服务的启停只由播放状态决定，与哪个界面存活无关。返回 false 表示不是播放方法。
@@ -221,10 +228,53 @@ class AudioPlaybackService : Service() {
                     Log.w(TAG, "playback service start rejected: $e")
                     pendingState = null
                     injectCover(
-                        context, state.mediaId, state.title, state.artist,
+                        context, advanceRejectedIdentity(state),
+                        state.mediaId, state.title, state.artist,
                         state.artUrl, state.fallbackFilePath)
                 }
             }
+        }
+
+        /// v68：把封面源规整成媒体3 位图加载器（DefaultBitmapLoader）能解析的 URI。
+        ///
+        /// 为什么必须规整：`applyPlaybackState` 的封面源有三种口径（在线 http(s)、
+        /// content://、以及**裸文件路径**——本地歌与在线已缓存歌都走 fallbackFilePath）。
+        /// 裸路径直接 `Uri.parse()` 会得到 scheme=null 的 URI，媒体3 的位图加载器只
+        /// 认 file/content/http(s)/resource，见到无 scheme 直接放弃 → 先行帧退化成
+        /// 空封面。`local://` 是本 App 私有约定，也要换成 `file://`。
+        /// 无封面源返回 null（调用方据此清掉继承的旧封面 uri，而不是留着上一首的）。
+        private fun normalizeSessionArtUri(raw: String?): String? {
+            if (raw.isNullOrEmpty()) return null
+            return try {
+                when {
+                    raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                    raw.startsWith("content://") -> raw
+                    raw.startsWith("file://") -> raw
+                    raw.startsWith("local://") ->
+                        "file://" + raw.substring("local://".length)
+                    else -> "file://" + raw
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "normalizeSessionArtUri 失败 raw=$raw ${e.message}")
+                null
+            }
+        }
+
+        /// 服务没跑起来时代为换代并先写入新歌标题，上一首遗留的任务才会被拒绝。
+        /// 同一首歌的重复推送沿用原代次，以免作废自己还在下载的封面。
+        private fun advanceRejectedIdentity(state: PlaybackState): Long {
+            rejectedIdentity?.let { (mediaId, generation) ->
+                if (mediaId == state.mediaId &&
+                    generation >= AudioPlayer.currentMetadataGeneration()) return generation
+            }
+            val generation = AudioPlayer.nextSessionMetadataGeneration()
+            rejectedIdentity = state.mediaId to generation
+            if (state.mediaId.isNotEmpty()) {
+                AudioPlayer.prewriteActiveSessionTitleArtist(
+                    state.mediaId, generation, state.title, state.artist,
+                    normalizeSessionArtUri(state.artUrl ?: state.fallbackFilePath))
+            }
+            return generation
         }
 
         /// 明确结束播放（划掉通知、退出 App 等）：移除通知并停掉两个服务。
@@ -423,6 +473,7 @@ class AudioPlaybackService : Service() {
         @JvmStatic
         fun injectCover(
             context: Context,
+            generation: Long,
             mediaId: String,
             title: String,
             artist: String,
@@ -431,6 +482,8 @@ class AudioPlaybackService : Service() {
         ) {
             val effective = artUrl ?: fallbackFilePath ?: return
             val appContext = context.applicationContext
+            val taskKey = "$generation|$effective"
+            if (!pendingCoverInjections.add(taskKey)) return
             val accepted = coverArtworkExecutor.executePriority {
                 try {
                     val bmp = synchronized(coverDownloadLock(effective)) {
@@ -449,28 +502,35 @@ class AudioPlaybackService : Service() {
                     if (bmp != null && !bmp.isRecycled) {
                         // 降采样到 512px 后再注入，避免大图常驻内存
                         val display = resizeCoverBitmap(bmp, 512)
-                        // v68：原先传 0L 表示「不限代次」，在代次守卫里等于永远有效
-                        // 直接放行，于是这条兜底链路的迟到结果可以覆盖到任意更晚的
-                        // 曲目上 —— 正是「切歌后旧封面回闪」的另一个入口。改为向
-                        // fork 要当前代次：同一首照常补封面，晚于换歌的结果被守卫丢弃。
+                        // 代次在提交任务时就已固定：下载完才去取会拿到最新代次，
+                        // 旧歌的结果反而能通过守卫，把旧歌名写回通知。
                         AudioPlayer.updateActiveSessionMetadata(
-                            mediaId,
-                            AudioPlayer.currentMetadataGeneration(),
-                            title, artist, display, effective)
-                        // 小组件封面同样要走这条兜底路径：本方法在「服务启动被系统拒绝」
-                        // 时被 MainActivity 调用，此时 updateNotification 那条主链路没跑，
-                        // 小组件就拿不到封面（用户看到 2×2 只有文字、封面空白）。
-                        // 这里补上落盘 + 状态写入 + 通知刷新，与主链路口径一致。
-                        widgetCoverWriter(appContext, display, effective)
-                        Log.i(TAG, "injectCover: 封面注入成功 title=" + title)
+                            mediaId, generation,
+                            title, artist, display, effective
+                        ) {
+                            // 小组件封面同样要走这条兜底路径：本方法在「服务启动被系统拒绝」
+                            // 时被 MainActivity 调用，此时 updateNotification 那条主链路没跑，
+                            // 小组件就拿不到封面（用户看到 2×2 只有文字、封面空白）。
+                            // 这里补上落盘 + 状态写入 + 通知刷新，与主链路口径一致。
+                            // 只有真的写入会话才更新，旧歌封面不会闪回小组件；写盘移出 player 线程。
+                            Thread {
+                                widgetCoverWriter(appContext, display, effective)
+                                Log.i(TAG, "injectCover: 封面注入成功 title=" + title)
+                            }.start()
+                        }
                     } else {
                         Log.w(TAG, "injectCover: 封面加载失败 url=" + effective)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "injectCover 异常 " + e.message)
+                } finally {
+                    pendingCoverInjections.remove(taskKey)
                 }
             }
-            if (!accepted) Log.w(TAG, "封面注入队列已满，未能提交关键封面任务")
+            if (!accepted) {
+                pendingCoverInjections.remove(taskKey)
+                Log.w(TAG, "封面注入队列已满，未能提交关键封面任务")
+            }
         }
 
         /// 清空三个桌面小组件的封面（当前歌曲没有可用封面时调用）。
@@ -2725,31 +2785,6 @@ class AudioPlaybackService : Service() {
         } catch (_: Exception) {}
     }
 
-    /// v68：把封面源规整成媒体3 位图加载器（DefaultBitmapLoader）能解析的 URI。
-    ///
-    /// 为什么必须规整：`applyPlaybackState` 的封面源有三种口径（在线 http(s)、
-    /// content://、以及**裸文件路径**——本地歌与在线已缓存歌都走 fallbackFilePath）。
-    /// 裸路径直接 `Uri.parse()` 会得到 scheme=null 的 URI，媒体3 的位图加载器只
-    /// 认 file/content/http(s)/resource，见到无 scheme 直接放弃 → 先行帧退化成
-    /// 空封面。`local://` 是本 App 私有约定，也要换成 `file://`。
-    /// 无封面源返回 null（调用方据此清掉继承的旧封面 uri，而不是留着上一首的）。
-    private fun normalizeSessionArtUri(raw: String?): String? {
-        if (raw.isNullOrEmpty()) return null
-        return try {
-            when {
-                raw.startsWith("http://") || raw.startsWith("https://") -> raw
-                raw.startsWith("content://") -> raw
-                raw.startsWith("file://") -> raw
-                raw.startsWith("local://") ->
-                    "file://" + raw.substring("local://".length)
-                else -> "file://" + raw
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "normalizeSessionArtUri 失败 raw=$raw ${e.message}")
-            null
-        }
-    }
-
     /// 根据 URI 类型加载封面 Bitmap，支持：
     /// - http(s):// → URL 下载（在线音乐）
     /// - content:// → ContentResolver 加载（MediaStore albumart）
@@ -2898,7 +2933,8 @@ class AudioPlaybackService : Service() {
         }
         if (mediaId.isNotEmpty() && mediaId != originalMediaId) {
             originalMediaId = mediaId
-            metadataGeneration++
+            // 代次由进程级分配器发放：本服务会独立重建，自行从 0 计数会被播放器当成旧任务。
+            metadataGeneration = AudioPlayer.nextSessionMetadataGeneration()
             if (currentLyricInfoMediaId.isNotEmpty() &&
                 currentLyricInfoMediaId != mediaId) {
                 currentLyricInfo = ""

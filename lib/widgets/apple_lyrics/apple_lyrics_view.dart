@@ -23,7 +23,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import '../../core/utils/app_toast.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../../core/utils/app_haptics.dart';
@@ -50,8 +49,6 @@ import 'renderers/word_renderer.dart';
 import 'utils/lyric_bg_bloom.dart';
 import 'utils/lyric_line_color.dart';
 import 'utils/lyric_semantics.dart';
-import 'selection/lyric_selection_state.dart';
-import 'lyric_selection_back_hold.dart';
 import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
@@ -155,11 +152,6 @@ class AppleLyricsView extends StatefulWidget {
   /// （如在线歌词时间偏移：渲染位置 = 播放位置 - 偏移），可为 null。
   final int Function(Duration)? adaptTimeMs;
 
-  /// 歌词选择模式激活状态回调（长按进入/退出/切歌退出时通知宿主）。
-  /// 宿主据此隐藏歌词区的角标按钮（翻译/伴唱开关），避免与选择模式
-  /// 底部操作栏重叠（真机验收反馈）。
-  final ValueChanged<bool>? onSelectionActiveChanged;
-
   const AppleLyricsView({
     super.key,
     required this.lines,
@@ -176,7 +168,6 @@ class AppleLyricsView extends StatefulWidget {
     this.songBpm,
     this.positionListenable,
     this.adaptTimeMs,
-    this.onSelectionActiveChanged,
   });
 
   /// 找到当前应高亮的行索引：最后一个 `startTime <= currentTimeMs` 的行。
@@ -272,21 +263,6 @@ class AppleLyricsView extends StatefulWidget {
       previousEnd = effectiveLineEndTime(line);
     }
     return result;
-  }
-
-  /// 视口边缘自动滚动的速度（px/事件）：手指距上下边缘越近滚得越快。
-  /// <0 = 看后面的行（posY 减小），>0 = 看前面的行，0 = 不在边缘带。
-  /// 口径与 [_AppleLyricsViewState._onPointerSignal] 的滚动方向一致。纯函数便于单测。
-  @visibleForTesting
-  static double selectionEdgeScrollDelta(double localY, double viewportHeight) {
-    const double edge = 72.0;
-    const double maxSpeed = 14.0;
-    if (viewportHeight <= 0) return 0;
-    if (localY < edge) return (edge - localY) / edge * maxSpeed;
-    if (localY > viewportHeight - edge) {
-      return -((localY - (viewportHeight - edge)) / edge * maxSpeed);
-    }
-    return 0;
   }
 
   @override
@@ -414,47 +390,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   @visibleForTesting
   int get currentLineIndexForTest => _currentLineIndex;
 
-  // ============== 歌词选择模式（长按选择 / 复制） ==============
-
-  /// 选择模式状态：激活、锚点行、选中集合（见 [LyricSelectionState]）。
-  final LyricSelectionState _selection = LyricSelectionState();
-
-  /// 长按拖动当前悬停的行索引（区间扩展以它为目标）；-1 = 无。
-  int _selectionHoverIndex = -1;
-
-  /// 仅测试用：选择模式状态。
-  @visibleForTesting
-  LyricSelectionState get selectionStateForTest => _selection;
-
-  /// 进入选择模式瞬间的每行显示 scale 快照（卡拉OK层 `_reusedPerLineScales`
-  /// 口径）：行块层淡入期间按行从快照插值到 1.0，切换瞬间非当前行大小连续，
-  /// 不会从缩小状态突变到正常大小（真机验收反馈）。
-  List<double> _selectionStartScales = const <double>[];
-
-  /// 行块层淡入进度（0→1，由 build 的 TweenAnimationBuilder 逐帧写入并
-  /// fireRepaint 驱动行块重画；稳态恒 1.0）。painter 读取做逐行 scale 插值。
-  double _selectionFadeProgress = 1.0;
-
-  /// 进入选择模式后的 220ms 过渡期：卡拉OK层（含模糊层）作为底层挂树
-  /// 淡出（1→0），避免模糊背景瞬间消失突变（真机验收反馈）；动画结束
-  /// （onEnd）后移除底层，停止模糊烘焙与绘制开销。
-  bool _selectionUnderlayVisible = false;
-
-  /// 选择模式行块化 painter（进入模式时懒创建，见 build；释放见 [_disposeSelectionPainters]）。
-  _LyricSelectionPainter? _selectionPainter;
-
-  /// build 时缓存的字号（供选择 painter 使用，卡拉OK painter 走逐帧同步）。
+  /// build 時快取的字號（背景取樣用）。
   double _currentFontSize = 0;
-
-  /// 行选中状态翻转时刻（epoch ms）→ 供行块填充渐变过渡（220ms）取插值。
-  final Map<int, int> _selectionFlipAt = {};
-
-  /// 行块填充过渡的限帧重绘 Timer（过渡期间 16ms 一帧，全部完成后自停；
-  /// 非常驻动画，符合「非跟手动画用限帧 Timer」约束）。
-  Timer? _selectionAnimTimer;
-
-  /// 行块填充过渡时长（ms），参考 Android 版 Apple Music 的选中渐变节奏。
-  static const int _selectionFadeMs = 220;
 
   Offset? _tapDownPosition;
 
@@ -2025,7 +1962,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     }
     final LyricPreferences prefs = LyricPreferences.instance;
     return resolveAuxTarget(
-      scope: _selection.isActive ? LyricAuxScope.allLines : prefs.auxScope,
+      scope: prefs.auxScope,
       enabled: prefs.showTranslation,
       hasAuxText: _lineHasAuxText(i),
       lineIndex: i,
@@ -2081,13 +2018,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (_auxTransStartMs.length != n) _auxTransStartMs = Float64List(n);
     if (_auxTransDurMs.length != n) _auxTransDurMs = Float64List(n);
     final prefs = LyricPreferences.instance;
-    // 选择模式激活：副行展开目标强制「所有行」——行块内显示所有行副行（与
-    // 复制口径一致），布局也自动拉开副行空间；否则「仅当前行/已播行除外」
-    // 设置下非当前行行盒没有副行空间，行块会被 clamp 挤压得过于紧凑
-    // （真机验收反馈）。退出选择模式后签名变化自动收回原范围。
-    final LyricAuxScope scope = _selection.isActive
-        ? LyricAuxScope.allLines
-        : prefs.auxScope;
+    final LyricAuxScope scope = prefs.auxScope;
     final bool enabled = prefs.showTranslation;
     final int current = _focusLineIndex;
     _auxAnimating.clear();
@@ -2187,7 +2118,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       prefs.displayMode,
       _cleanedLines.length,
       _auxSubHeights.length,
-      _selection.isActive,
     );
   }
 
@@ -3147,8 +3077,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 释放；桌面端长会话切歌会持续创建新歌的位图，是引擎侧内存峰值来源之一。
       // 必须在下面的弹簧/驱动状态重置之前完成，避免下一帧复用已释放的纹理。
       if (!identical(oldWidget.lines, widget.lines)) {
-        // 切歌：选择模式立即退出（旧行号失效，避免悬空高亮/复制到错行）
-        _exitLyricSelection();
         _clearLineBlurCache();
         _cachedBlurLineIndex = -1;
         _cachedBlurLevels = const {};
@@ -3197,7 +3125,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
   @override
   void dispose() {
-    LyricSelectionBackHold.set(this, false);
     WidgetsBinding.instance.removeObserver(this);
     widget.positionListenable?.removeListener(_onExternalPosition);
     if (_ecoDriverBound) {
@@ -3213,7 +3140,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _textRepaint.dispose();
     _currentTextRepaint.dispose();
     _blurRepaint.dispose();
-    _disposeSelectionPainters();
     _clearLineBlurCache();
     _releaseRendererCaches();
     LyricPreferences.instance.removeListener(_onPreferencesChanged);
@@ -4892,7 +4818,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 命中测试：返回视图局部坐标 [localDy] 所在的行索引；不落任何行返回 -1。
   ///
   /// 行区间口径与绘制一致：`lineTops[i] + 间奏占位偏移 + 副行展开偏移`
-  /// 到 `+ 行高 + 副行展开额外高度`。点击跳转、双击跳转与选择模式共用。
+  /// 到 `+ 行高 + 副行展开额外高度`。点击跳转与双击跳转共用。
   int _hitTestLineAt(double localDy) {
     frameWorkCounters?.countHitTestScan();
     if (_lineTops.isEmpty) return -1;
@@ -4919,12 +4845,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final delta = (details.localPosition - downPos).distance;
     if (delta >= LyricLayout.clickThresholdPx) return;
 
-    // 选择模式下点击 = 切换该行选中（不跳转）
-    if (_selection.isActive) {
-      _toggleSelectionAt(details.localPosition.dy);
-      return;
-    }
-
     final int index = _hitTestLineAt(details.localPosition.dy);
     if (index < 0 && _lineTops.isEmpty) return;
     // 兜底：找最接近的行（与历史口径一致：取最后一行）
@@ -4935,26 +4855,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     widget.onSeek?.call(_cleanedLines[resolved].startTime);
   }
 
-  /// 选择模式下切换 [localDy] 所在行的选中态（点按/双击共用）。
-  void _toggleSelectionAt(double localDy) {
-    final int index = _hitTestLineAt(localDy);
-    if (index < 0) return;
-    AppHaptics.tick(HapticCategory.gesture);
-    setState(() => _mutateSelection(() => _selection.toggle(index)));
-    _textRepaint.fireRepaint();
-  }
-
   /// 双击跳转：使用 onDoubleTapDown 已存储的 _tapDownPosition 触发跳转。
   void _triggerDoubleTapSeek() {
     final downPos = _tapDownPosition;
     if (downPos == null) return;
     _tapDownPosition = null;
-
-    // 选择模式下双击同样切换选中（双击跳转开启时单击路径不走这里）
-    if (_selection.isActive) {
-      _toggleSelectionAt(downPos.dy);
-      return;
-    }
 
     final int index = _hitTestLineAt(downPos.dy);
     if (index < 0 && _lineTops.isEmpty) return;
@@ -5010,144 +4915,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _ecoUnlocked = true;
     _syncEcoDriver();
     _scrollController.onUserWheelScroll(-event.scrollDelta.dy);
-  }
-
-  // ============== 长按选择手势 ==============
-
-  /// 行块填充过渡期间的限帧重绘：全部行过渡完成后自停。
-  void _startSelectionAnimTimer() {
-    _selectionAnimTimer ??= Timer.periodic(const Duration(milliseconds: 16), (
-      _,
-    ) {
-      final int now = DateTime.now().millisecondsSinceEpoch;
-      _selectionFlipAt.removeWhere((_, t) => now - t >= _selectionFadeMs);
-      if (_selectionFlipAt.isEmpty) {
-        _selectionAnimTimer?.cancel();
-        _selectionAnimTimer = null;
-        return;
-      }
-      _textRepaint.fireRepaint();
-    });
-  }
-
-  /// 统一修改选中集合并为变化行登记填充过渡（选中渐显 / 取消渐隐）。
-  /// 长按起始、拖动扩展、点按切换、全选/清除全部经由此处。
-  void _mutateSelection(void Function() mutate) {
-    final Set<int> before = _selection.selected.toSet();
-    mutate();
-    final int now = DateTime.now().millisecondsSinceEpoch;
-    for (final int i in _selection.selected) {
-      if (!before.contains(i)) _selectionFlipAt[i] = now;
-    }
-    for (final int i in before) {
-      if (!_selection.selected.contains(i)) _selectionFlipAt[i] = now;
-    }
-    if (_selectionFlipAt.isNotEmpty) _startSelectionAnimTimer();
-    _textRepaint.fireRepaint();
-  }
-
-  /// 长按起始：命中歌词行 → 触感 + 进入选择模式并选中该行。
-  /// TV 构建不注册长按入口（见 build 的 kTvBuild 门控），此处无需再判。
-  void _onSelectionLongPressStart(LongPressStartDetails details) {
-    if (_cleanedLines.isEmpty) return;
-    final int index = _hitTestLineAt(details.localPosition.dy);
-    if (index < 0) return;
-    _syncEcoDriver();
-    AppHaptics.tick(HapticCategory.listItem);
-    setState(() {
-      _mutateSelection(() => _selection.begin(index));
-      LyricSelectionBackHold.set(this, true);
-      _selectionHoverIndex = index;
-      // 冻结自动跟随与 5s 回弹：选择期间画面静止
-      _scrollController.suppressFollow = true;
-      // 记录卡拉OK层当前每行 scale 快照：行块层淡入期间逐行插值到 1.0，
-      // 保证切换瞬间非当前行大小连续（卡拉OK层缩放 → 行块层正常大小的连贯过渡）
-      _selectionStartScales = List<double>.of(_reusedPerLineScales);
-      _selectionFadeProgress = 0.0;
-      // 卡拉OK层（含模糊层）作为底层挂树淡出，避免模糊背景瞬间消失
-      _selectionUnderlayVisible = true;
-    });
-    // 通知宿主隐藏歌词角标按钮（翻译/伴唱开关），避免与操作栏重叠
-    widget.onSelectionActiveChanged?.call(true);
-  }
-
-  /// 长按拖动：扩展/收缩选中区间 + 视口边缘自动滚动。
-  void _onSelectionLongPressMoveUpdate(LongPressMoveUpdateDetails details) {
-    if (!_selection.isActive) return;
-    final int index = _hitTestLineAt(details.localPosition.dy);
-    if (index >= 0 && index != _selectionHoverIndex) {
-      setState(() {
-        _selectionHoverIndex = index;
-        _mutateSelection(() => _selection.dragTo(index));
-      });
-      AppHaptics.tick(HapticCategory.gesture);
-    }
-    _edgeAutoScroll(details.localPosition.dy);
-  }
-
-  /// 长按结束：保留选择模式与选中集合（等待栏上按钮操作）。
-  void _onSelectionLongPressEnd([LongPressEndDetails? details]) {
-    if (!_selection.isActive) return;
-    _selectionHoverIndex = -1;
-    _textRepaint.fireRepaint();
-    setState(() {}); // 显示顶部/底部操作栏
-  }
-
-  void _edgeAutoScroll(double localY) {
-    final double delta = AppleLyricsView.selectionEdgeScrollDelta(
-      localY,
-      _scrollController.viewportHeight,
-    );
-    if (delta != 0) {
-      _scrollController.onUserScroll(delta);
-      _textRepaint.fireRepaint();
-    }
-  }
-
-  /// 退出选择模式：清状态、恢复自动跟随、释放选择 painter 与过渡资源。
-  void _exitLyricSelection() {
-    if (!_selection.isActive) return;
-    setState(() {
-      _selection.exit();
-      LyricSelectionBackHold.set(this, false);
-      _selectionHoverIndex = -1;
-      _scrollController.suppressFollow = false;
-      // 若仍在 220ms 过渡期内退出（罕见），同步移除卡拉OK淡出底层
-      _selectionUnderlayVisible = false;
-      // 唤醒帧驱动：选择期间静止可能已让 Ticker 收敛停止，若不唤醒，
-      // 下面设置的 scale 弹簧回弹无人推进（字体停在大号不缩回）
-      _syncEcoDriver();
-      // 立即回滚到当前行：退出选择模式即回到正常歌词浏览，不再等
-      // 剩余的自动回弹倒计时（真机验收反馈）
-      _scrollController.returnToCurrentLineNow();
-      // 退出连贯（真机验收反馈）：行块层显示为 1.0，卡拉OK层接管瞬间若非
-      // 当前行直接回到 inactiveScale 会突变——把窗口内各行 scale 弹簧从
-      // 1.0 起自然弹回非当前行缩放（弹簧过渡）。当前行 target 本就是 1.0，
-      // 落位不动；窗口外行不在视口内，稳态由 _tickPerLineScales 维护。
-      final int startI = math.max(0, _currentLineIndex - _overscan);
-      final int endI = math.min(
-        _cleanedLines.length,
-        _currentLineIndex + _overscan,
-      );
-      for (int i = startI; i < endI; i++) {
-        if (i < 0 || i >= _reusedPerLineScales.length) continue;
-        _perLineScaleSprings[i]?.setPosition(1.0, 0);
-        _reusedPerLineScales[i] = 1.0;
-      }
-    });
-    _disposeSelectionPainters();
-    // 通知宿主恢复歌词角标按钮（翻译/伴唱开关）
-    widget.onSelectionActiveChanged?.call(false);
-  }
-
-  /// 释放选择 painter 与过渡动画资源（退出选择模式 / dispose 时调用；
-  /// dispose 阶段不能走 setState，故拆成独立函数）。
-  void _disposeSelectionPainters() {
-    _selectionAnimTimer?.cancel();
-    _selectionAnimTimer = null;
-    _selectionFlipAt.clear();
-    _selectionPainter?._disposeTextCache();
-    _selectionPainter = null;
   }
 
   // ============== 「背景增透」低频背景取样 ==============
@@ -5388,18 +5155,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             ? amForegroundOf(context).toARGB32()
             : (isLightTheme ? 0xFF000000 : 0xFFFFFFFF));
 
-    // 拦截系统返回手势：选择（复制）模式激活时，返回先退出选择模式回到
-    // 卡拉OK歌词，而不是直接退出宿主播放页（真机反馈：手势返回直接退出
-    // FullPlayer，缺少拦截）。嵌套 PopScope 就近生效——选择激活时本次返回
-    // 被本层吞掉，宿主播放页的 PopScope 不会触发；选择退出后 canPop 翻转
-    // 为 true，下一次返回才由宿主收起播放页。TV 无选择模式入口，等价空操作。
-    return PopScope(
-      canPop: !_selection.isActive,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop || !_selection.isActive) return;
-        _exitLyricSelection();
-      },
-      child: LayoutBuilder(
+    return LayoutBuilder(
       builder: (context, constraints) {
         // 设置视口大小，供 scrollController 计算 targetY
         _scrollController.setViewportSize(
@@ -5470,23 +5226,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // （十几张全宽纹理）与整屏 ShaderMask 一起拖进同一帧。
         // P1-1：文字层拆成「其余行 / 当前行」两个 RepaintBoundary。
         // 逐字帧只重绘当前行层（1 行），其余行层保持静态位图。
-        final bool selectionMode = _selection.isActive;
-        if (selectionMode) {
-          // 选择模式：懒创建行块化 painter（实时读 state 布局字段，无需逐帧同步）
-          _selectionPainter ??= _LyricSelectionPainter(
-            state: this,
-            repaint: _textRepaint,
-          );
-        }
-        final Widget selectionContent = RepaintBoundary(
-          child: CustomPaint(
-            painter: _selectionPainter,
-            size: Size.infinite,
-          ),
-        );
-        // 卡拉OK内容（两层 painter；高斯模糊开启时叠加模糊层烘焙）。
-        // 非选择模式直接显示；选择模式过渡期作为底层挂树淡出（见下）。
-        final Widget karaokeLayer = useGaussian
+        final Widget lyricsContent = useGaussian
             ? ClipRect(
                 child: Builder(
                   builder: (context) {
@@ -5538,47 +5278,6 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                   ],
                 ),
               );
-        final Widget lyricsContent = selectionMode            // 进入选择模式的双层交叉：卡拉OK层（含模糊层）淡出 + 行块层淡入，
-            // 各 220ms——模糊背景不再瞬间消失（真机验收反馈）；淡出结束
-            // （onEnd）移除底层，停止模糊烘焙与绘制开销。
-            ? Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (_selectionUnderlayVisible)
-                    TweenAnimationBuilder<double>(
-                      // key 防元素错配：两个 TweenAnimationBuilder 同类型无 key 时，
-                      // onEnd 移除底层会让行块层复用淡出层的 State（tween end 0→1）
-                      // → 淡入动画从头重启（第二次放大 + opacity 归零闪烁）
-                      key: const ValueKey('selectionKaraokeFadeOut'),
-                      tween: Tween(begin: 1, end: 0),
-                      duration: const Duration(milliseconds: 220),
-                      onEnd: () {
-                        if (mounted) {
-                          setState(() => _selectionUnderlayVisible = false);
-                        }
-                      },
-                      builder: (context, opacity, child) =>
-                          Opacity(opacity: opacity, child: child),
-                      child: karaokeLayer,
-                    ),
-                  // 行块层整层淡入（一次性隐式动画，非常驻，合规）。
-                  // builder 逐帧写入进度并 fireRepaint，让行块 painter 同步做
-                  // 逐行 scale 插值（卡拉OK快照 → 1.0），行大小连贯过渡。
-                  TweenAnimationBuilder<double>(
-                    key: const ValueKey('selectionBlocksFadeIn'),
-                    tween: Tween(begin: 0, end: 1),
-                    duration: const Duration(milliseconds: 220),
-                    builder: (context, opacity, child) {
-                      _selectionFadeProgress = opacity;
-                      _textRepaint.fireRepaint();
-                      return Opacity(opacity: opacity, child: child);
-                    },
-                    child: selectionContent,
-                  ),
-                ],
-              )
-            : karaokeLayer;
-
         // P3-3：歌词是纯 CustomPaint，读屏软件读不到内容。
         // 语义层必须包在 Listener / GestureDetector **之外**：那两者会合并子节点
         // 语义，包在内层会被吞掉（实测语义树只剩一个空节点）。
@@ -5604,29 +5303,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             children: [
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                // 选择模式下单击 = toggle 选中：双击跳转开启时也必须注册
-                // onTap*（此前双击识别把单击吞掉，真机上表现为"点击不选择"）；
-                // 选择期间暂停双击识别，连点两下净效果 = toggle 两次（回到原状）。
-                onTapDown:
-                    (selectionMode || !widget.doubleTapToJump)
-                    ? _onTapDown
-                    : null,
-                onTapUp:
-                    (selectionMode || !widget.doubleTapToJump) ? _onTapUp : null,
-                onDoubleTapDown:
-                    (widget.doubleTapToJump && !selectionMode)
-                    ? _onTapDown
-                    : null,
+                onTapDown: widget.doubleTapToJump ? null : _onTapDown,
+                onTapUp: widget.doubleTapToJump ? null : _onTapUp,
+                onDoubleTapDown: widget.doubleTapToJump ? _onTapDown : null,
                 onDoubleTap:
-                    (widget.doubleTapToJump && !selectionMode)
-                    ? _triggerDoubleTapSeek
-                    : null,
-                // 长按选择（TV 无触屏长按选择语义，不注册入口，也免去焦点接线）
-                onLongPressStart: kTvBuild ? null : _onSelectionLongPressStart,
-                onLongPressMoveUpdate:
-                    kTvBuild ? null : _onSelectionLongPressMoveUpdate,
-                onLongPressEnd: kTvBuild ? null : _onSelectionLongPressEnd,
-                onLongPressCancel: kTvBuild ? null : _onSelectionLongPressEnd,
+                    widget.doubleTapToJump ? _triggerDoubleTapSeek : null,
+                // 長按刻意不做任何事：不註冊的話，按久再放開會被當成點擊而跳句。
+                onLongPress: kTvBuild ? null : () {},
                 onVerticalDragUpdate: _onVerticalDragUpdate,
                 onVerticalDragEnd: _onVerticalDragEnd,
                 // 上下 24px 渐隐改为绘制期按行做离屏遮罩（见 _LyricsPainter 与
@@ -5636,163 +5319,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                 // 语义层包在 Listener 外（见下方 return），这里只留原内容。
                 child: lyricsContent,
               ),
-              if (selectionMode) ...[
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: _buildSelectionTopBar(),
-                ),
-              ],
             ],
           ),
           ),
         );
       },
-      ),
     );
-  }
-
-  // ============== 选择模式操作栏 ==============
-
-  /// 当前歌词的行文本列表（字数统计口径：主行文本）。
-  List<String> get _selectionLineTexts =>
-      [for (final l in _cleanedLines) l.text];
-
-  /// 复制用行文本：主行 + 副行（跟随副行显示模式——翻译模式拼 `translation`、
-  /// 罗马音模式拼 `roma`，有副文本时换行拼接；罗马音的行不重复拼翻译）。
-  /// 字数统计仍走 [_selectionLineTexts]（主行口径）。
-  List<String> get _selectionCopyTexts {
-    final prefs = LyricPreferences.instance;
-    // 副行显示总开关同时决定副行是否参与复制：右下角按钮关闭副行显示 =
-    // 「不显示、不复制翻译」的模式（用户诉求）；显示范围（auxScope）只影响
-    // 渲染展开，不影响复制。
-    final bool subEnabled = prefs.showTranslation;
-    final bool useRoma = prefs.displayMode == LyricDisplayMode.roma;
-    return [
-      for (final l in _cleanedLines)
-        [
-          l.text,
-          if (subEnabled &&
-              !useRoma &&
-              (l.translation ?? '').trim().isNotEmpty)
-            l.translation!,
-          if (subEnabled &&
-              useRoma &&
-              (l.roma ?? '').trim().isNotEmpty)
-            l.roma!,
-        ].join('\n'),
-    ];
-  }
-
-  /// 选择模式顶栏：关闭 + 「已选择 N 行 / M/T 个字符」+ 复制歌词 + 全选（清除）。
-  Widget _buildSelectionTopBar() {
-    final int count = _selection.selectedCount;
-    final int total = _cleanedLines.length;
-    final bool allSelected = total > 0 && count >= total;
-    final int selectedChars = LyricSelectionState.charCountOf(
-      _selection.selected,
-      _selectionLineTexts,
-    );
-    // 背景放 SafeArea 外层：状态栏/手势条 padding 区域也要有底色，
-    // 否则行块从操作栏上下的"空闲"区域透出（真机验收问题）
-    return Container(
-      color: Colors.black.withValues(alpha: 0.66),
-      child: SafeArea(
-        bottom: false,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          child: Row(
-          children: [
-            IconButton(
-              icon: const Icon(Icons.close),
-              color: Colors.white,
-              tooltip: '退出选择',
-              onPressed: _exitLyricSelection,
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '已选择 $count 行',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  Text(
-                    '$selectedChars/${LyricSelectionState.totalCharCount(_selectionLineTexts)} 个字符',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.7),
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // 复制歌词（主操作，从底栏上移）：选中非空时可用
-            FilledButton.icon(
-              onPressed: _selection.selectedCount > 0
-                  ? _copySelectedLyrics
-                  : null,
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-              icon: const Icon(Icons.copy_rounded, size: 16),
-              label: const Text(
-                '复制歌词',
-                style: TextStyle(fontSize: 13),
-              ),
-            ),
-            const SizedBox(width: 4),
-            TextButton(
-              onPressed: () {
-                AppHaptics.tick(HapticCategory.control);
-                setState(() {
-                  _mutateSelection(() {
-                    if (allSelected) {
-                      _selection.clearSelection();
-                    } else {
-                      _selection.selectAll(total);
-                    }
-                  });
-                });
-              },
-              child: Text(
-                allSelected ? '清除' : '全选',
-                style: const TextStyle(color: Colors.white),
-              ),
-            ),
-          ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 复制选中歌词：主行 + 副行按行序拼接写入剪贴板，Toast 反馈后退出。
-  Future<void> _copySelectedLyrics() async {
-    final String text = _selection.copyText(_selectionCopyTexts);
-    // 复制诊断：定位"翻译没复制"——withTranslation=0 说明数据层 translation
-    // 就是空的（解析合并失败/该歌无翻译），而非复制链路问题。
-    debugPrint(
-      '[LyricCopy] rows=${_cleanedLines.length}, '
-      'withTranslation=${_cleanedLines.where((l) => (l.translation ?? '').trim().isNotEmpty).length}, '
-      'withRoma=${_cleanedLines.where((l) => (l.roma ?? '').trim().isNotEmpty).length}, '
-      'selected=${_selection.selectedCount}, copyLen=${text.length}',
-    );
-    if (text.isEmpty) {
-      showToast('未选中歌词');
-      return;
-    }
-    await Clipboard.setData(ClipboardData(text: text));
-    showToast('已复制 ${_selection.selectedCount} 行歌词');
-    _exitLyricSelection();
   }
 
   /// 计算指定行的模糊等级（参考 applemusic-like-lyrics 的 computeLineBlur）。
@@ -7467,324 +6999,6 @@ class _BlurLayersPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BlurLayersPainter oldDelegate) => true;
-}
-
-/// 选择模式行块化 painter：把卡拉OK渲染替换为「圆角行块 + 纯文本」，
-/// 选中行高亮，长按中在手指上方画放大镜气泡（参考 Apple Music 歌词选择）。
-///
-/// 布局口径与卡拉OK层完全一致（`_lineTops/_lineHeights/_wrapPlans/posY`
-/// + 间奏占位与副行展开偏移），保证进入/退出选择模式时行位置不跳动。
-/// 布局数据从 [_AppleLyricsViewState] 实时读取，重绘由 `_textRepaint` 驱动
-/// （选择集合变化处已 fireRepaint）。只画视口内可见行，
-/// 行文本 TextPainter 按行懒建缓存（签名变化整体重建，退出时释放）。
-/// 行块以字形视觉中心（ideographic baseline）垂直居中，文字不贴块顶。
-class _LyricSelectionPainter extends CustomPainter {
-  _LyricSelectionPainter({required this.state, required Listenable repaint})
-    : super(repaint: repaint);
-
-  final _AppleLyricsViewState state;
-
-  /// 行文本 TextPainter 缓存（按行索引，懒建）。
-  final Map<int, List<TextPainter>> _textCache = {};
-
-  /// 副行 TextPainter 缓存（按行索引；null = 该行无副文本）。
-  /// 签名含显示模式（翻译/罗马音切换即重建）。
-  final Map<int, TextPainter?> _auxCache = {};
-
-  /// 副行缓存签名：lines/行高代次、字号、视口宽、显示模式任一变化即重建。
-  String _auxCacheSig = '';
-
-  /// 缓存签名：lines/行高代次、字号、视口宽任一变化即整体重建。
-  String _cacheSig = '';
-
-  /// 未选中行块底色：歌词文字色 8%（歌词面上的一层淡框）。
-  static Color get _unselectedBoxColor =>
-      Color(LyricLayout.textColorValue).withValues(alpha: 0x14 / 255);
-
-  /// 取（或懒建）指定行的行文本 TextPainter 列表。
-  List<TextPainter> _textCacheFor(int lineIndex, double fontSize) {
-    final s = state;
-    final String sig = '${s._linesGeneration}|${s._lineHeightsGeneration}'
-        '|$fontSize|${s._viewportWidth}|${LyricLayout.textColorValue}';
-    if (sig != _cacheSig) {
-      _cacheSig = sig;
-      _disposeMainCache();
-    }
-    return _textCache.putIfAbsent(lineIndex, () {
-      final LyricLine line = s._cleanedLines[lineIndex];
-      // 视觉行文本一律取换行计划（测量与绘制共用同一份断点，本仓铁律）
-      final List<String> rows =
-          lineIndex < s._wrapPlans.length
-          ? s._wrapPlans[lineIndex].rowTexts
-          : <String>[line.text];
-      final double maxLineWidth = s._viewportWidth > 0
-          ? LyricLayout.maxLineWidth(s._viewportWidth, fontSize)
-          : 0;
-      return [
-        for (final String rowText in rows)
-          TextPainter(
-            text: TextSpan(
-              text: rowText,
-              style: LyricLayout.mainStyle(fontSize).copyWith(
-                color: Color(LyricLayout.textColorValue),
-              ),
-            ),
-            textDirection: TextDirection.ltr,
-          )..layout(maxWidth: maxLineWidth),
-      ];
-    });
-  }
-
-  /// 释放主行缓存（仅 `_textCacheFor` 的签名重建时调用）。
-  ///
-  /// 签名释放必须与副行缓存独立：paint 循环里主行 tps 的局部引用先于
-  /// `_auxPainterFor` 取出，若副行签名变化连带清掉主行缓存，已取出的
-  /// TextPainter 会变成 disposed-after-use（真机组合跑下的闪烁断言）。
-  void _disposeMainCache() {
-    for (final List<TextPainter> tps in _textCache.values) {
-      for (final TextPainter tp in tps) {
-        tp.dispose();
-      }
-    }
-    _textCache.clear();
-  }
-
-  /// 释放副行缓存（仅 `_auxPainterFor` 的签名重建时调用）。
-  void _disposeAuxCache() {
-    for (final TextPainter? tp in _auxCache.values) {
-      tp?.dispose();
-    }
-    _auxCache.clear();
-  }
-
-  /// 释放全部缓存（退出选择模式 / dispose 时调用）。
-  void _disposeTextCache() {
-    _disposeMainCache();
-    _disposeAuxCache();
-  }
-
-  /// 取（或懒建）指定行的副行 TextPainter；无副文本返回 null。
-  ///
-  /// 跟随副行显示模式（翻译/罗马音），与复制口径一致——选择模式行块内
-  /// 一并显示副行，补上卡拉OK层为副行预留的行盒空间（否则成为块间空隙）。
-  TextPainter? _auxPainterFor(int lineIndex, bool useRoma, double fontSize) {
-    final s = state;
-    final String sig =
-        '${s._linesGeneration}|$fontSize|${s._viewportWidth}|$useRoma'
-        '|${LyricLayout.textColorValue}';
-    if (sig != _auxCacheSig) {
-      _auxCacheSig = sig;
-      _disposeAuxCache();
-    }
-    if (_auxCache.containsKey(lineIndex)) return _auxCache[lineIndex];
-    final LyricLine line = s._cleanedLines[lineIndex];
-    // 副行显示总开关关闭：选择模式行块同样不画副行（与卡拉OK层口径一致，
-    // 也是「不显示、不复制翻译」模式的显示侧）
-    if (!LyricPreferences.instance.showTranslation) {
-      _auxCache[lineIndex] = null;
-      return null;
-    }
-    final String? aux = useRoma ? line.roma : line.translation;
-    if (aux == null || aux.trim().isEmpty) {
-      _auxCache[lineIndex] = null;
-      return null;
-    }
-    final double maxLineWidth = s._viewportWidth > 0
-        ? LyricLayout.maxLineWidth(s._viewportWidth, fontSize)
-        : 0;
-    final TextPainter tp = TextPainter(
-      text: TextSpan(
-        text: aux,
-        style: LyricLayout.auxStyle(fontSize).copyWith(
-          color: Color(LyricLayout.textColorValue).withValues(alpha: 0.70),
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: maxLineWidth);
-    _auxCache[lineIndex] = tp;
-    return tp;
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = state;
-    if (s._cleanedLines.isEmpty || s._lineTops.isEmpty) return;
-    final double fontSize = s._currentFontSize;
-    if (fontSize <= 0) return;
-    final double mainLineHeight = fontSize * LyricLayout.lineHeight;
-    final double rowAdvance = mainLineHeight * LyricLayout.wrapLineHeightFactor;
-    final double posY = s._scrollController.posY;
-    final Paint boxPaint = Paint();
-    final int nowMs = DateTime.now().millisecondsSinceEpoch;
-
-    // 选中行渐变端色（封面提取色提亮后左浓右淡；暗背景上深色填充对比弱，
-    // 提亮到接近实色才能与非选中淡块拉开差距。无提取色退白色系）
-    final Color? accent = s.widget.accentColor;
-    final Color selBase = accent == null
-        ? const Color(0xFFFFFFFF)
-        // 浅色流光背景上是黑字，底块要更浅才可读
-        : Color.lerp(
-            accent,
-            Colors.white,
-            ui.lerpDouble(0.65, 0.25, LyricLayout.backgroundDarkness)!,
-          )!;
-    final Color selStart = selBase.withValues(alpha: 0.80);
-    final Color selEnd = selBase.withValues(alpha: 0.60);
-
-    final double boxRadius = fontSize * 0.35;
-
-    for (int i = 0; i < s._lineTops.length; i++) {
-      final double top =
-          s._lineTops[i] +
-          s._interludeOffsetBefore(i) +
-          s._transDeltaBefore(i) +
-          posY;
-      final double height =
-          (s._lineHeights.length > i ? s._lineHeights[i] : 0) +
-          s._transExtraHeightFor(i);
-      if (top + height < -fontSize || top > size.height + fontSize) {
-        continue; // 视口外
-      }
-      final bool isSelected = s._selection.selected.contains(i);
-
-      // 选中态 alpha：翻转过渡期（220ms）内在 0↔1 间插值，稳态为 0/1
-      double selAlpha = isSelected ? 1.0 : 0.0;
-      final int? flipAt = s._selectionFlipAt[i];
-      if (flipAt != null) {
-        final double t =
-            ((nowMs - flipAt) / _AppleLyricsViewState._selectionFadeMs)
-                .clamp(0.0, 1.0);
-        selAlpha = isSelected ? t : 1.0 - t;
-      }
-
-      // 对唱对齐（块缩放 pivot 与文本 x 共用）
-      final DuetAlignment align = i < s._duetAlignments.length
-          ? s._duetAlignments[i]
-          : DuetAlignment.defaultAlign;
-
-      // 行缩放连贯（真机验收反馈）：行块层淡入期间按卡拉OK层快照 scale →
-      // 1.0 逐行插值——t=0 与卡拉OK层完全一致（切换瞬间非当前行大小连续，
-      // 不再从缩小状态突变），稳态 t=1 恒为 1.0。transform 口径与卡拉OK层
-      // 一致（_LyricsPainter.paint）：pivotX 按对齐锚点（左=左缘、右=右缘、
-      // 中=视口中点），pivotY = 主行盒垂直中心。
-      final double startScale =
-          i < s._selectionStartScales.length ? s._selectionStartScales[i] : 1.0;
-      final double fadeT = s._selectionFadeProgress.clamp(0.0, 1.0);
-      final double lineScale = 1.0 + (startScale - 1.0) * (1.0 - fadeT);
-      final bool scaled = (lineScale - 1.0).abs() > 0.0001;
-      if (scaled) {
-        final double pivotX = switch (align) {
-          DuetAlignment.right => size.width - fontSize,
-          DuetAlignment.center => size.width / 2,
-          _ => fontSize,
-        };
-        final double pivotY = top + (height - s._transExtraHeightFor(i)) / 2;
-        canvas.save();
-        canvas.translate(pivotX, pivotY);
-        canvas.scale(lineScale, lineScale);
-        canvas.translate(-pivotX, -pivotY);
-      }
-
-      // 行块定位：以「主行字形视觉区间 ∪ 副行盒」为参照。TextPainter 的字形
-      // 在 height 行盒内贴顶且 baseline 位置随 height 拉伸，块以行盒居中会让
-      // 文字偏上、换行行的第二视觉行落在块外（真机截图）。主行用 alphabetic
-      // baseline 反推字形视觉区间（顶 ≈ baseline − 0.88×字号、底 ≈ baseline
-      // + 0.14×字号）；副行（跟随显示模式，与复制口径一致）接在主行字形下方，
-      // 补上卡拉OK层为副行预留的行盒空间（否则成为块间空隙）。块 clamp 回
-      // 行盒保 ≥0.04×字号相邻间隙（不交叉）。
-      final List<TextPainter> tps = _textCacheFor(i, fontSize);
-      final double firstBaseline = tps.first
-          .computeDistanceToActualBaseline(TextBaseline.alphabetic);
-      final double lastBaseline = tps.last
-          .computeDistanceToActualBaseline(TextBaseline.alphabetic);
-      final double glyphTop = firstBaseline - fontSize * 0.88;
-      final double glyphBottom =
-          (tps.length - 1) * rowAdvance + lastBaseline + fontSize * 0.14;
-      final double boxVPad = fontSize * 0.12;
-      final bool useRoma =
-          LyricPreferences.instance.displayMode == LyricDisplayMode.roma;
-      final TextPainter? auxTp = _auxPainterFor(i, useRoma, fontSize);
-      double blockTopV = glyphTop - boxVPad;
-      double blockBottomV = glyphBottom + boxVPad;
-      double? auxTopV;
-      if (auxTp != null) {
-        auxTopV = glyphBottom + LyricLayout.auxGap(fontSize);
-        blockBottomV = math.max(
-          blockBottomV,
-          auxTopV + auxTp.height + boxVPad * 0.5,
-        );
-      }
-      final double boxH = blockBottomV - blockTopV;
-      final double boxTop = (top + blockTopV).clamp(
-        top + fontSize * 0.04,
-        math.max(top + fontSize * 0.04, top + height - boxH - fontSize * 0.04),
-      );
-      final Rect box = Rect.fromLTWH(
-        fontSize * 0.3,
-        boxTop,
-        size.width - fontSize * 0.6,
-        boxH,
-      );
-      final RRect rrect = RRect.fromRectAndRadius(
-        box,
-        Radius.circular(boxRadius),
-      );
-
-      // 未选中底块（白色 8%）恒画；选中渐变按 selAlpha 叠加其上，
-      // 再补一圈白色半透明描边强化选中行轮廓（暗背景上的关键区分手段）
-      boxPaint
-        ..shader = null
-        ..color = _unselectedBoxColor;
-      canvas.drawRRect(rrect, boxPaint);
-      if (selAlpha > 0) {
-        boxPaint.shader = LinearGradient(
-          begin: Alignment.centerLeft,
-          end: Alignment.centerRight,
-          colors: [
-            selStart.withValues(alpha: selStart.a * selAlpha),
-            selEnd.withValues(alpha: selEnd.a * selAlpha),
-          ],
-        ).createShader(box);
-        canvas.drawRRect(rrect, boxPaint);
-        boxPaint
-          ..shader = null
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..color = Colors.white.withValues(alpha: 0.45 * selAlpha);
-        canvas.drawRRect(rrect, boxPaint);
-        boxPaint
-          ..style = PaintingStyle.fill
-          ..strokeWidth = 0.0;
-      }
-
-      // 纯文本行（对齐方式跟随对唱/位置设置，与卡拉OK层一致）
-      for (int r = 0; r < tps.length; r++) {
-        final double rowWidth = tps[r].width;
-        final double x = switch (align) {
-          DuetAlignment.center => (size.width - rowWidth) / 2,
-          DuetAlignment.right => size.width - fontSize - rowWidth,
-          _ => fontSize,
-        };
-        tps[r].paint(canvas, Offset(x, top + r * rowAdvance));
-      }
-
-      // 副行文字（翻译/罗马音）：画在主行字形下方块内，对齐跟随主行
-      if (auxTp != null && auxTopV != null) {
-        final double auxX = switch (align) {
-          DuetAlignment.center => (size.width - auxTp.width) / 2,
-          DuetAlignment.right => size.width - fontSize - auxTp.width,
-          _ => fontSize,
-        };
-        auxTp.paint(canvas, Offset(auxX, top + auxTopV));
-      }
-      if (scaled) {
-        canvas.restore();
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _LyricSelectionPainter oldDelegate) => false;
 }
 
 /// 歌词绘制器。

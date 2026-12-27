@@ -126,6 +126,14 @@ String formatSongFullCopyText(Song song) {
   return buffer.toString();
 }
 
+/// 本機已快取完成的音源；響度來自快取當時的伺服器資料，沒有時為 null。
+typedef LocalAudioSource = ({
+  String path,
+  String quality,
+  double? loudnessLufs,
+  double? loudnessPeakDb,
+});
+
 class Song {
   final String id;
   final String title;
