@@ -36,6 +36,7 @@ import 'controllers/lyric_scroll_controller.dart';
 import 'animation/line_stagger.dart';
 import 'animation/spring.dart';
 import 'layout/duet_layout.dart';
+import 'layout/lyric_aux_animation.dart';
 import 'layout/lyric_aux_scope.dart';
 import 'layout/lyric_layout.dart';
 import 'layout/lyric_preferences.dart';
@@ -49,6 +50,7 @@ import 'renderers/word_renderer.dart';
 import 'utils/lyric_bg_bloom.dart';
 import 'utils/lyric_line_color.dart';
 import 'utils/lyric_semantics.dart';
+import 'package:kupod_musicdisk/widgets/lyric_text_selection_sheet.dart';
 import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
@@ -614,6 +616,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           ? _reusedPerLineScales[i]
           : double.nan;
 
+  /// 第 i 行的 [LineRenderer]（未创建返回 null）。仅测试用：验证按行距渐隐
+  /// 倍率已注入清晰层等 renderer 侧状态。
+  @visibleForTesting
+  LineRenderer? lineRendererForTest(int i) => _lineRenderers[i];
+
   /// 当前滚动弹簧位置。仅测试用：验证快速连切兜底把 posY 直接瞬移到目标。
   @visibleForTesting
   double get scrollPosYForTest => _scrollController.posY;
@@ -662,7 +669,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   @visibleForTesting
   double auxProgressForTest(int i) => _auxProgressAt(i);
 
-  /// 第 i 行副行目标进度（由「副行显示范围」决定）。仅测试用。
+  /// 第 i 行副行目标进度（由「副行范围」决定）。仅测试用。
   @visibleForTesting
   double auxTargetForTest(int i) => _auxTargetAt(i);
 
@@ -1449,6 +1456,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   bool _lastTick4EnableScale = false;
   double _lastTick4PlayedOpacity = double.nan;
   double _lastTick4UnplayedOpacity = double.nan;
+  bool _lastTick4UseLineDistanceOpacity = false;
+  double _lastTick4LineDistanceStep = double.nan;
+  double _lastTick4LineDistanceFloor = double.nan;
+  bool _lastTick4BrowsingLyrics = false;
 
   /// 文字层重绘信号源。
   ///
@@ -1476,6 +1487,8 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   // 模糊层重绘门控的上次快照：只有这些值变化才需要重画模糊纹理。
   // 逐字 alpha / 文字 renderer 的变化不进这里。
   int _lastBlurRepaintLine = -1;
+  // 焦点提前前进（音频当前行尚未变化）也会改变行距梯度，必须触发模糊层重绘。
+  int _lastBlurRepaintFocus = -999;
   bool _lastBlurRepaintVisualHold = false;
   /// 上次模糊重绘时的头部槽位占据状态（焦点 / 视觉冻结 / 头部槽位 / 行集几何）。
   bool _lastBlurRepaintHeadSlot = false;
@@ -1521,7 +1534,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
   /// 逐行副行展开进度（0 = 完全收起，1 = 完全展开），索引与 [_cleanedLines] 对齐。
   ///
-  /// 引入「副行显示范围」前本状态是单值（只有当前行有副行）。泛化为逐行数组后：
+  /// 引入「副行范围」前本状态是单值（只有当前行有副行）。泛化为逐行数组后：
   /// - 目标值由 [resolveAuxTarget] 按 [LyricAuxScope] 给出（见 [_auxTargets]）；
   /// - 「收起余量 + 展开量 ≡ 预留总量」不变量由「下行行与上行行共用同一速率」维持，
   ///   于是稳态切行时当前行以下的行零位移（与原单值实现同一性质）；
@@ -1559,12 +1572,18 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   /// 第一句的副行就此消失（「隐藏歌词作者信息」+ 英文歌仅首句异常的根因）。
   int _lastAuxRebuildFocus = -999;
 
+  /// 上次重建副行目标时使用的动画模式；切模式时让进行中的过渡按新时长续跑。
+  LyricAuxAnim? _auxTargetsAnim;
+
 
   /// 判定「已到位」的误差阈值（与原单值实现的 0.001 同口径）。
   static const double _auxSettleEpsilon = 0.001;
 
-  /// 当前切行过渡的副行动画时长（ms），切行时按退场行时长捕获
-  /// （[_auxTransitionMsForLine]：快歌短、慢歌最多 1s），收起与展开共用。
+  /// 当前切行过渡的副行基准时长（ms），切行时按退场行时长捕获
+  /// （[_auxTransitionMsForLine]：快歌短、慢歌最多 1s）。
+  ///
+  /// 翻转模式下收起与展开共用该时长；reveal 模式下按逐字罗马音带公式
+  /// 拆成入场半时长（夹 [40,500]ms）与出场全长（夹 [40,600]ms）。
   ///
   /// 副行过渡用「固定时长 + smoothstep」而不是逐帧指数插值：指数插值首帧
   /// 就会跳出 10%~40% 的副行高度（速率越高跳得越多），把下方所有行整体
@@ -1903,6 +1922,15 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
   double _pronProgressAt(int i) =>
       (i >= 0 && i < _pronProgress.length) ? _pronProgress[i] : 0.0;
 
+  /// 当前是否使用「淡入」副行动画（无 3D 翻转的渐显展开）。
+  ///
+  /// 仅在翻译显示模式生效；整行罗马音副行仍走原有日历翻转。
+  bool get _auxRevealNow {
+    final prefs = LyricPreferences.instance;
+    return prefs.auxAnim == LyricAuxAnim.reveal &&
+        prefs.displayMode == LyricDisplayMode.translation;
+  }
+
   /// 第 i 行的副行目标进度（越界 → 0）。
   double _auxTargetAt(int i) =>
       (i >= 0 && i < _auxTargets.length) ? _auxTargets[i] : 0.0;
@@ -2030,7 +2058,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     _auxPrefixDirty = false;
   }
 
-  /// 按副行显示范围重算逐行目标值（只在签名变化时调用）。
+  /// 按副行范围重算逐行目标值（只在签名变化时调用）。
   void _rebuildAuxTargets() {
     final int n = _cleanedLines.length;
     if (_auxTargets.length != n) _auxTargets = Float64List(n);
@@ -2046,11 +2074,13 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     if (_auxTransStartMs.length != n) _auxTransStartMs = Float64List(n);
     if (_auxTransDurMs.length != n) _auxTransDurMs = Float64List(n);
     final prefs = LyricPreferences.instance;
+    final bool animChanged = _auxTargetsAnim != prefs.auxAnim;
     final LyricAuxScope scope = prefs.auxScope;
     final bool enabled = prefs.showTranslation;
     final int current = _focusLineIndex;
     _auxAnimating.clear();
     if (current >= 0 || _currentLineIndex >= 0) {
+      _auxTargetsAnim = prefs.auxAnim;
       for (int i = 0; i < n; i++) {
         final double t = resolveAuxTarget(
           scope: scope,
@@ -2059,10 +2089,18 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           lineIndex: i,
           currentLineIndex: current,
         );
-        if ((t - _auxTargets[i]).abs() > 1e-6) {
+        final bool targetChanged = (t - _auxTargets[i]).abs() > 1e-6;
+        final bool modeResample =
+            animChanged && (t - _auxProgress[i]).abs() > _auxSettleEpsilon;
+        if (targetChanged || modeResample) {
           _auxTransFrom[i] = _auxProgress[i];
           _auxTransStartMs[i] = _frameClockMs;
-          _auxTransDurMs[i] = _auxSwitchDurationMs;
+          final bool entering = t > _auxTransFrom[i];
+          _auxTransDurMs[i] = prefs.auxAnim == LyricAuxAnim.reveal
+              ? (entering
+                    ? auxRevealEnterDurationMs(_auxSwitchDurationMs)
+                    : auxRevealExitDurationMs(_auxSwitchDurationMs))
+              : _auxSwitchDurationMs;
         }
         _auxTargets[i] = t;
         if ((t - _auxProgress[i]).abs() > _auxSettleEpsilon) {
@@ -2115,11 +2153,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
           if (t > _pronTransFrom[i]) {
             // 展开（入场）：紧凑利落（副行的 50%，夹 [40, 500]ms）
             _pronTransDurMs[i] =
-                (_auxSwitchDurationMs * 0.5).clamp(40.0, 500.0);
+                auxRevealEnterDurationMs(_auxSwitchDurationMs);
           } else {
             // 收起（退场）：与副行切换**同全长**——罗马音带随主行退场窗口
             // 同步收起（高度塌缩 + 淡出贯穿整个过渡）。
-            _pronTransDurMs[i] = _auxSwitchDurationMs.clamp(40.0, 600.0);
+            _pronTransDurMs[i] =
+                auxRevealExitDurationMs(_auxSwitchDurationMs);
           }
         }
         _pronTargets[i] = t;
@@ -2142,6 +2181,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final prefs = LyricPreferences.instance;
     return Object.hash(
       prefs.auxScope,
+      prefs.auxAnim,
       prefs.showTranslation,
       prefs.displayMode,
       _cleanedLines.length,
@@ -3852,6 +3892,15 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 焦点行索引本帧只求值一次：下面 step 4 的逐行循环与门控全部复用，
     // 不再在循环内反复调用 getter（原实现每帧数十次 O(N)/O(log N) 重算）。
     final int focusNow = _focusLineIndex;
+    // 按行距渐隐的焦点基准：通常等于视觉焦点行；头部间奏（焦点 -1）以首行 0 为中心。
+    final int distanceOpacityAnchor = focusNow >= 0
+        ? focusNow
+        : (_currentLineIndex >= 0 ? _currentLineIndex : 0);
+    // 用户滚动查看歌词（含松手后等待回弹/回弹中）期间关闭按行距渐隐，
+    // 让被翻看的远处歌词保持原有档位亮度；回弹归位后自动恢复梯度。
+    final bool browsingLyrics =
+        _scrollController.isUserScrolling ||
+        _scrollController.isWaitingForAutoReturn;
     final bool anyScaleChanged = _tickPerLineScales(dt, snap: fastLineSwitch);
 
     // 4. 推进每行的 renderer
@@ -3877,6 +3926,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     final bool enableScaleNow = widget.enableScale;
     final double playedOpacity = LyricPreferences.instance.playedOpacity;
     final double unplayedOpacity = LyricPreferences.instance.unplayedOpacity;
+    final bool useLineDistanceOpacity =
+        LyricPreferences.instance.useLineDistanceOpacity;
+    final double lineDistanceStep =
+        LyricPreferences.instance.lineDistanceOpacityStep;
+    final double lineDistanceFloor =
+        LyricPreferences.instance.lineDistanceOpacityFloor;
     // P1-5：非当前行状态注入是全局批量条件——焦点/窗口/行集/副行或音译进度/
     // 颜色/模糊/透明度任一变化才需要重注入；稳态逐字帧只处理当前行。
     final bool nonActiveStateDirty =
@@ -3893,7 +3948,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _visualHold != _lastTick4VisualHold ||
         enableScaleNow != _lastTick4EnableScale ||
         playedOpacity != _lastTick4PlayedOpacity ||
-        unplayedOpacity != _lastTick4UnplayedOpacity;
+        unplayedOpacity != _lastTick4UnplayedOpacity ||
+        useLineDistanceOpacity != _lastTick4UseLineDistanceOpacity ||
+        lineDistanceStep != _lastTick4LineDistanceStep ||
+        lineDistanceFloor != _lastTick4LineDistanceFloor ||
+        browsingLyrics != _lastTick4BrowsingLyrics;
     if (nonActiveStateDirty) {
       _lastTick4Focus = focusNow;
       _lastTick4Current = _currentLineIndex;
@@ -3909,6 +3968,10 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _lastTick4EnableScale = enableScaleNow;
       _lastTick4PlayedOpacity = playedOpacity;
       _lastTick4UnplayedOpacity = unplayedOpacity;
+      _lastTick4UseLineDistanceOpacity = useLineDistanceOpacity;
+      _lastTick4LineDistanceStep = lineDistanceStep;
+      _lastTick4LineDistanceFloor = lineDistanceFloor;
+      _lastTick4BrowsingLyrics = browsingLyrics;
     }
     for (int i = startIdx; i < endIdx; i++) {
       final line = _cleanedLines[i];
@@ -3943,6 +4006,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         // 不受本 ±overscan 窗口限制），这里是 tick 阶段的口径对齐。
         renderer.translationExpand = _auxProgressAt(i);
         renderer.translationFade = _auxProgressAt(i);
+        renderer.translationReveal = _auxRevealNow;
         // 音译带只在当前行展开（与行高动画叠加同口径）
         renderer.pronProgress = _pronProgressAt(i);
         renderer.translationExiting = false;
@@ -4006,19 +4070,23 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             isAboveCurrent: i < focusNow,
           );
           // 副行动画注入（必须无条件赋值——renderer 字段跨帧保留，漏设会残留
-          // 旧值画出幽灵副行）：直接取该行自己的进度，与「副行显示范围」无关——
+          // 旧值画出幽灵副行）：直接取该行自己的进度，与「副行范围」无关——
           // 当前行 / 未播行 / 已播行都可能是同一个数组里的不同行。
           // 方向标记按「目标 < 当前」判定：下行 = 出场（绕顶边向上翻走），
           // 上行 = 入场（绕底边从下翻出）。
           final double auxP = _auxProgressAt(i);
           renderer.translationExpand = auxP;
           renderer.translationFade = auxP;
+          renderer.translationReveal = _auxRevealNow;
           renderer.translationExiting = _auxTargetAt(i) < auxP - 1e-4;
           // 音译带进度（退场行反向淡出，与行高动画叠加同口径）
           renderer.pronProgress = _pronProgressAt(i);
           // 音译带收起期间让清晰层主行保持可见（与 paint 阶段同口径），
           // 模糊图随 pronProgress 淡入，收完才接管。
           final bool pronExitingTick = !isActive && _pronProgressAt(i) > 0.001;
+          final double distanceOpacityScale =
+              LyricLayout.lineDistanceOpacityScale(
+                  browsingLyrics ? 0 : (i - distanceOpacityAnchor).abs());
           renderer.setLineState(
             isActive: isActive,
             scale: scale,
@@ -4029,6 +4097,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             // 原暗态层次，避免开关打开但没有可用颜色时整屏变亮。
             // P1-3：与 painter 侧同口径，用焦点行判定上方行。
             isAboveCurrent: _aboveLineColorValue != null && i < focusNow,
+            distanceOpacityScale: distanceOpacityScale,
           );
         } else {
           renderer = existing;
@@ -4128,7 +4197,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       _lastActiveAnchorIdx = _noInterludeAnchor;
     }
 
-    // 7.5 逐行副行展开进度：目标由「副行显示范围」决定（见 [LyricAuxScope]），
+    // 7.5 逐行副行展开进度：目标由「副行范围」决定（见 [LyricAuxScope]），
     // 只有变化到目标的行会被推进（[_auxAnimating]），稳态帧零计算。
     // alpha 与位置共用同一进度（淡入淡出贯穿整个过渡时长，慢歌最多 ~1s
     // 清晰可感知），因此不维护独立的 fade 状态。
@@ -4541,9 +4610,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
 
 
     // 10. 模糊渐隐动画：滚动/等待时淡出到0，回弹开始后淡入到1
-    final bool shouldBlurFadeOut =
-        _scrollController.isUserScrolling ||
-        _scrollController.isWaitingForAutoReturn;
+    final bool shouldBlurFadeOut = browsingLyrics;
     final double blurFadeTarget = shouldBlurFadeOut ? 0.0 : 1.0;
     // 修复：淡入速度 4.0 → 12.0，约 150ms 完成（原 700-1000ms）。
     // 配合修改 1，模糊图在新当前行周围快速淡入出现。
@@ -4721,6 +4788,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             perLineOffsets: offsets,
             perLineOffsetsGeneration: _perLineOffsetsGeneration,
             perLineScales: _reusedPerLineScales,
+            disableDistanceOpacity: browsingLyrics,
           );
         }
 
@@ -4747,6 +4815,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     // 稳态逐字演唱时模糊层保持静止，不再每帧重画十几张全宽纹理。
     final bool blurVisualChange =
         _currentLineIndex != _lastBlurRepaintLine ||
+        focusNow != _lastBlurRepaintFocus ||
         _visualHold != _lastBlurRepaintVisualHold ||
         _headSlotOwnsFocus != _lastBlurRepaintHeadSlot ||
         (currentPosY - _lastBlurRepaintPosY).abs() > 0.5 ||
@@ -4761,6 +4830,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         _lastActiveAnchorIdx != _lastBlurRepaintAnchor;
     if (blurVisualChange) {
       _lastBlurRepaintLine = _currentLineIndex;
+      _lastBlurRepaintFocus = focusNow;
       _lastBlurRepaintVisualHold = _visualHold;
       _lastBlurRepaintHeadSlot = _headSlotOwnsFocus;
       _lastBlurRepaintPosY = currentPosY;
@@ -4957,6 +5027,30 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
         : (_lineTops.length - 1).clamp(0, _cleanedLines.length - 1);
     AppHaptics.tick(HapticCategory.gesture);
     widget.onSeek?.call(_cleanedLines[resolved].startTime);
+  }
+
+  /// 长按歌词：把整首文字交给共用的选取面板。
+  void _onLongPressStart(LongPressStartDetails details) {
+    _tapDownPosition = null;
+    final int index = _hitTestLineAt(details.localPosition.dy);
+    if (index < 0 || _cleanedLines[index].text.trim().isEmpty) return;
+    final LyricPreferences prefs = LyricPreferences.instance;
+    AppHaptics.longPress(HapticCategory.gesture);
+    showLyricTextSelectionSheet(
+      context,
+      lines: <SelectableLyricLine>[
+        for (final LyricLine line in _cleanedLines)
+          (
+            text: line.text,
+            aux: !prefs.showTranslation
+                ? null
+                : prefs.displayMode == LyricDisplayMode.roma
+                ? line.roma
+                : line.translation,
+          ),
+      ],
+      index: index,
+    );
   }
 
   /// 双击跳转：使用 onDoubleTapDown 已存储的 _tapDownPosition 触发跳转。
@@ -5412,8 +5506,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                 onDoubleTapDown: widget.doubleTapToJump ? _onTapDown : null,
                 onDoubleTap:
                     widget.doubleTapToJump ? _triggerDoubleTapSeek : null,
-                // 長按刻意不做任何事：不註冊的話，按久再放開會被當成點擊而跳句。
-                onLongPress: kTvBuild ? null : () {},
+                onLongPressStart: kTvBuild ? null : _onLongPressStart,
                 onVerticalDragUpdate: _onVerticalDragUpdate,
                 onVerticalDragEnd: _onVerticalDragEnd,
                 // 上下 24px 渐隐改为绘制期按行做离屏遮罩（见 _LyricsPainter 与
@@ -5566,6 +5659,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       perLineOffsets: _buildPerLineOffsets(),
       blurFade: _clearLayerBlurFade,
       blurActive: false,
+      disableDistanceOpacity:
+          _scrollController.isUserScrolling ||
+              _scrollController.isWaitingForAutoReturn,
       blurReadyLineIndices: _lineBlurImages.keys,
       auxBlurReadyLineIndices: _auxBlurImages.keys,
       auxTextImages: _auxTextImages,
@@ -5609,6 +5705,9 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     p.maxLineWidth = maxLineWidth;
     p.currentTimeMs = _authorityTimeMs;
     p.enableScale = widget.enableScale;
+    p.disableDistanceOpacity =
+        _scrollController.isUserScrolling ||
+        _scrollController.isWaitingForAutoReturn;
     p.wordRenderers = _wordRenderers;
     p.lineRenderers = _lineRenderers;
     p.perLineScales = _reusedPerLineScales;
@@ -5691,6 +5790,12 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     );
     // 焦点行循环外求值一次（逐行比较复用；避免每行重复计算 _focusLineIndex）。
     final int focusIndex = _focusLineIndex;
+    final int distanceOpacityAnchor = focusIndex >= 0
+        ? focusIndex
+        : (_currentLineIndex >= 0 ? _currentLineIndex : 0);
+    final bool browsingLyrics =
+        _scrollController.isUserScrolling ||
+        _scrollController.isWaitingForAutoReturn;
 
     for (final entry in _cachedBlurLevels.entries) {
       final int i = entry.key;
@@ -5747,7 +5852,16 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
       // 不触发离屏重烘焙，清晰层与模糊层的互补关系保持不变。
       // P1-3：与主行模糊层同口径，上方行按焦点行判定。
       final bool isAbove = i < focusIndex;
-      final double prefScale = LyricLayout.blurOpacityScaleFor(isAbove: isAbove);
+      final int distance =
+          browsingLyrics ? 0 : (i - distanceOpacityAnchor).abs();
+      final double prefScale = LyricLayout.blurOpacityScaleFor(
+        isAbove: isAbove,
+        distance: distance,
+      );
+      final double auxPrefScale = LyricLayout.blurAuxOpacityScaleFor(
+        isAbove: isAbove,
+        distance: distance,
+      );
       final int? tint = lineColorOverrideValue(
         activeLineColorValue: _activeLineColorValue,
         aboveLineColorValue: _aboveLineColorValue,
@@ -5864,11 +5978,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             final double oldAuxPivotY = oldAuxPadding + auxSubH / 2;
             final double opacity =
                 (_blurFade *
-                        prefScale *
+                        auxPrefScale *
                         auxP *
                         _crossfadeOldWeight(
                           _blurLevelFade,
-                          _blurFade * prefScale * auxP,
+                          _blurFade * auxPrefScale * auxP,
                           LyricLayout.blurAuxBakedAlpha,
                         ))
                     .clamp(0.0, 1.0);
@@ -5897,7 +6011,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             tint: tint,
             // 烘焙 alpha 已是 translationOpacity，这里只叠进度与模糊淡入
             opacity: (_blurFade *
-                    prefScale *
+                    auxPrefScale *
                     auxP *
                     (auxCrossfading ? _blurLevelFade : 1.0))
                 .clamp(0.0, 1.0),
@@ -5962,8 +6076,11 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
             // 起始不透明度 = 该行作为「下方未播行」时模糊层的合成 alpha，
             // 而不是 1.0：满不透明整块覆盖正是历史上「切行闪一下」的根因。
             // 低起点淡出与当前行清晰文字的逐字淡入互补交接。
-            final double baseAlpha =
-                _blurFade * LyricLayout.blurOpacityScaleFor(isAbove: false);
+            // 切行前它相对旧当前行距离为 1，用距离 1 起步避免开启按行距渐隐
+            // 后入场层从 1.0 瞬间跳亮。
+            final double baseAlpha = _blurFade *
+                LyricLayout.blurOpacityScaleFor(
+                    isAbove: false, distance: browsingLyrics ? 0 : 1);
             final double edyMain =
                 LyricLayout.blurPivotShiftMain(
                   auxSubHeight: _auxSubHeightOf(ci),
@@ -7179,6 +7296,13 @@ class _LyricsPainter extends CustomPainter {
   List<double> auxTopsPrefix;
   int auxProgressGeneration;
 
+  /// 与 State._auxRevealNow 同口径：翻译模式下是否用淡入渐显展开。
+  bool get _auxRevealNow {
+    final prefs = LyricPreferences.instance;
+    return prefs.auxAnim == LyricAuxAnim.reveal &&
+        prefs.displayMode == LyricDisplayMode.translation;
+  }
+
   /// 逐行副行预留高度（含过长换行，索引与 lines 对齐）。
   List<double> auxSubHeights;
 
@@ -7195,6 +7319,10 @@ class _LyricsPainter extends CustomPainter {
   List<double> perLineOffsets;
   double blurFade;
   bool blurActive;
+
+  /// 用户滚动查看歌词期间关闭按行距渐隐（与 State 的 browsingLyrics 同口径）。
+  bool disableDistanceOpacity;
+
   // P2-I：已就绪模糊图的行索引集合（live view，零分配）。
   // 当 blurActive && blurFade > 0.99 时，非当前行文字 alpha≈0（不可见），
   // 若该行模糊图已就绪则跳过文字层绘制——模糊层已覆盖显示。
@@ -7263,6 +7391,7 @@ class _LyricsPainter extends CustomPainter {
     required this.perLineOffsets,
     required this.blurFade,
     required this.blurActive,
+    required this.disableDistanceOpacity,
     this.blurReadyLineIndices = const <int>[],
     this.auxBlurReadyLineIndices = const <int>[],
     this.auxTextImages = const <int, AuxTextImage>{},
@@ -7284,6 +7413,7 @@ class _LyricsPainter extends CustomPainter {
     required double posY,
     required int currentTimeMs,
     required double blurFade,
+    required bool disableDistanceOpacity,
     required double interludeExpandProgress,
     required int activeInterludeIdx,
     required int lastActiveAnchorIdx,
@@ -7303,6 +7433,7 @@ class _LyricsPainter extends CustomPainter {
     this.posY = posY;
     this.currentTimeMs = currentTimeMs;
     this.blurFade = blurFade;
+    this.disableDistanceOpacity = disableDistanceOpacity;
     this.interludeExpandProgress = interludeExpandProgress;
     this.activeInterludeIdx = activeInterludeIdx;
     this.lastActiveAnchorIdx = lastActiveAnchorIdx;
@@ -7421,6 +7552,7 @@ class _LyricsPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     // 行水平起始位置：左留 1em 边距（对应 LyricLayout.linePadding 的 horizontal）
     final double startX = fontSize * 1.0;
+    final int distanceOpacityAnchor = focusLineIndex >= 0 ? focusLineIndex : 0;
 
     // 绘制裁剪缓冲：上下各约一行即可。LyricLayout.overscanPx（300px）只用于
     // 布局/渲染器/模糊图预热窗口，不能拿来做绘制裁剪——按 300px 会把视口外
@@ -7477,6 +7609,11 @@ class _LyricsPainter extends CustomPainter {
       if (y > viewportHeight + paintPad) break;
 
       final bool isActive = !activationHeld && i == focusLineIndex;
+      final double distanceOpacityScale = disableDistanceOpacity
+          ? 1.0
+          : LyricLayout.lineDistanceOpacityScale(
+              (i - distanceOpacityAnchor).abs(),
+            );
 
       // P1-1 分层：当前行层只画焦点行，其余行层跳过焦点行。
       if (onlyFocusLine && i != focusLineIndex) continue;
@@ -7606,6 +7743,7 @@ class _LyricsPainter extends CustomPainter {
         final double auxP = _auxProgressAt(i);
         renderer.translationExpand = auxP;
         renderer.translationFade = auxP * auxClearFade;
+        renderer.translationReveal = _auxRevealNow;
         renderer.translationExiting = false;
         // 音译带进度（当前行展开；painter 侧按绘制行号注入）
         renderer.pronProgress = _pronProgressAt(i);
@@ -7640,6 +7778,7 @@ class _LyricsPainter extends CustomPainter {
             : 0.0;
         renderer.translationExpand = auxP;
         renderer.translationFade = auxP * auxClearFade;
+        renderer.translationReveal = _auxRevealNow;
         renderer.translationExiting = auxT < auxP - 1e-4;
         renderer.setLineState(
           isActive: isActive,
@@ -7652,6 +7791,7 @@ class _LyricsPainter extends CustomPainter {
           activeColorValue: lineColorValue,
           // 与 _onTick 同一口径：仅上方行且确有已播色时提高清晰层 alpha。
           isAboveCurrent: aboveLineColorValue != null && i < focusLineIndex,
+          distanceOpacityScale: distanceOpacityScale,
         );
         final double pronP = _pronProgressAt(i);
         final bool staticPainted =

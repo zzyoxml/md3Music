@@ -348,8 +348,6 @@ void main() {
 
       expect(before, greaterThanOrEqualTo(0));
       expect(after, greaterThanOrEqualTo(0));
-      // ignore: avoid_print
-      print('字切换亮度: before=$before after=$after');
     });
   });
 
@@ -663,6 +661,50 @@ void main() {
         ui.Offset(50, anchorY),
       );
       expect(fixed.dy, closeTo(anchorY, 1e-6), reason: '锚线是不动点');
+    });
+
+    test('淡入模式：中途无翻转变换，文字仍在槽位展开路径上', () {
+      renderer.setLineState(isActive: true, scale: LyricLayout.activeScale);
+      renderer.translationReveal = true;
+      renderer.translationExiting = false;
+
+      renderer.translationExpand = 0.5;
+      renderer.translationFade = 0.5;
+      final half = RecordingCanvas();
+      renderer.paintLine(
+        half,
+        ui.Offset.zero,
+        krcLineWithTrans,
+        20,
+        maxWidth: 200,
+        viewportWidth: 200,
+      );
+      expect(half.transforms, isEmpty, reason: '淡入不做 3D 翻转');
+      expect(half.drawParagraphOffsets, isNotEmpty);
+      final double halfY = half.drawParagraphOffsets.last.dy;
+
+      renderer.translationExpand = 1.0;
+      renderer.translationFade = 1.0;
+      final full = RecordingCanvas();
+      renderer.paintLine(
+        full,
+        ui.Offset.zero,
+        krcLineWithTrans,
+        20,
+        maxWidth: 200,
+        viewportWidth: 200,
+      );
+      expect(full.transforms, isEmpty, reason: '就位态同样无画布变换');
+      final double fullY = full.drawParagraphOffsets.last.dy;
+      final double subH = LyricLayout.auxSubHeight(
+        20,
+        LyricLayout.measureAuxRows('译文', 20, 200),
+      );
+      expect(
+        fullY - halfY,
+        closeTo(subH * 0.5, 1e-6),
+        reason: '中途位置必须由槽位展开进度决定（subH × (expand-1)）',
+      );
     });
   });
 

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'dart:io' show Platform;
 import '../../core/a11y/a11y_slider.dart';
 
@@ -349,12 +351,17 @@ class _DesktopLyricSettingsPanelState
   Widget _buildPreview() {
     final fontSize = _svc.fontSize;
     final alpha = _svc.opacity / 100.0;
+    // 歌词行高 1.34 + 上下各 14 内边距；双行或大字号装不下 128 时跟着长高。
+    final lineHeight =
+        MediaQuery.textScalerOf(context).scale(fontSize) * 1.34;
+    final contentHeight =
+        28 + (_svc.doubleLine ? lineHeight * 2 + 2 : lineHeight);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
       // Stack 里两个 child 都是 Positioned.fill，本身不产生尺寸 —— 必须显式
       // 给出高度，否则在 Sliver/ListView 的无界主轴约束下会 RenderBox 报错。
       child: SizedBox(
-        height: 128,
+        height: math.max(128, contentHeight.ceilToDouble() + 2),
         width: double.infinity,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(AppSpacing.md),

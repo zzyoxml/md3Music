@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/apple_lyrics_view.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
+import 'package:kupod_musicdisk/widgets/lyric_text_selection_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -43,12 +44,20 @@ void main() {
   // 目前這一行固定落在視口 35% 高度。
   const firstLine = Offset(400, 210);
 
-  testWidgets('長按歌詞沒有任何反應：不進選取，放開也不跳句', (tester) async {
+  testWidgets('長按歌詞開啟選取面板並選好該行，不跳句', (tester) async {
     final seeks = await pump(tester);
     await tester.longPressAt(firstLine);
-    await tester.pump(const Duration(milliseconds: 400));
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
     expect(seeks, isEmpty);
-    expect(find.text('复制歌词'), findsNothing);
+    expect(find.byType(LyricTextSelectionView), findsOneWidget);
+    final value = tester
+        .state<EditableTextState>(find.byType(EditableText))
+        .textEditingValue;
+    expect(value.selection.textInside(value.text), '第1行歌词');
+    expect(value.text, contains('第12行歌词'));
+    expect(find.text('复制'), findsOneWidget);
   });
 
   testWidgets('點一下仍會跳到那一句', (tester) async {

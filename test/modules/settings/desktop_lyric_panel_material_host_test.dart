@@ -141,11 +141,11 @@ void main() {
       (WidgetTester tester) async {
     await pumpUnderMaterialUiHost(tester);
 
-    // `doubleLine` 默认 false（单行）；点「双行」才是有效变更。
+    // `doubleLine` 默认 true（双行）；点「单行」才是有效变更。
     final before = DesktopLyricService.instance.doubleLine;
-    expect(before, isFalse, reason: '默认应为单行，否则本用例的变更方向无效');
-    await tester.tap(find.text('双行').hitTestable());
+    expect(before, isTrue, reason: '默认应为双行，否则本用例的变更方向无效');
+    await tester.tap(find.text('单行').hitTestable());
     await tester.pumpAndSettle();
-    expect(DesktopLyricService.instance.doubleLine, isTrue);
+    expect(DesktopLyricService.instance.doubleLine, isFalse);
   });
 }

@@ -100,6 +100,7 @@ import '../../core/services/depth_cover_feature.dart';
 import '../../utils/landscape_immersive.dart';
 import '../../widgets/player_top_bar_actions.dart';
 import '../../widgets/player_top_bar_tab_dots.dart';
+import '../../widgets/apple_lyrics/layout/lyric_aux_animation.dart';
 import '../../widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import '../../widgets/apple_lyrics/layout/lyric_preferences.dart';
 import '../../widgets/apple_lyrics/utils/lyric_credit_filter.dart';
@@ -118,6 +119,7 @@ import '../../providers/car_mode_provider.dart';
 import '../sound/sounds_page.dart';
 import 'equalizer_settings_page.dart';
 import 'desktop_lyric_settings_panel.dart';
+import 'line_distance_opacity_tiles.dart';
 import 'settings_group_heading.dart';
 import 'settings_section.dart';
 import 'settings_slider_row.dart';
@@ -292,6 +294,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool _lyricAutoSpace = true;
   // 副行（翻译 / 罗马音）显示范围：AM 与 MD3 两张播放页共用同一份偏好
   LyricAuxScope _lyricAuxScope = LyricAuxScope.currentLine;
+  // 翻译副行出入场动画：默认保留原有的日历翻转
+  LyricAuxAnim _lyricAuxAnim = LyricAuxAnim.flip;
   // 屏蔽歌词作者信息（参考 EchoMusic 歌词过滤）：开启后播放页/桌面歌词等
   // 显示面剔除在线歌词头部的「作者 - 歌名」首行、作词/作曲等制作名单与
   // 版权声明行，只显示纯歌词。
@@ -1183,6 +1187,7 @@ class _SettingsPageState extends State<SettingsPage>
       _showRuby = LyricPreferences.instance.showRuby;
       _lyricCreditPattern = LyricPreferences.instance.creditPattern;
       _lyricAuxScope = LyricPreferences.instance.auxScope;
+      _lyricAuxAnim = LyricPreferences.instance.auxAnim;
       _bluetoothLyricEnabled = bluetoothLyricEnabled;
       _bluetoothLyricCompressArt = bluetoothLyricCompressArt;
       _depthCoverEnabled = depthCoverEnabled;
@@ -2269,7 +2274,7 @@ class _SettingsPageState extends State<SettingsPage>
         SettingsSubpage(
           title: '歌词效果',
           icon: Icons.auto_awesome_outlined,
-          description: '对唱优化、歌词位置、动态颜色、模糊、辉光与省电模式',
+          description: '对唱优化、歌词位置、动态颜色、模糊、渐隐、副行显示、辉光与省电模式',
           builder: _buildLyricEffectSubpage,
         ),
         // 音乐频谱：Android 走 PCM 截取 / Visualizer，Windows 走 WASAPI 环回采集
@@ -2318,7 +2323,7 @@ class _SettingsPageState extends State<SettingsPage>
         SettingsSubpage(
           title: '歌词内容',
           icon: Icons.subject_outlined,
-          description: '副行显示范围、歌词作者信息与过滤规则',
+          description: '注音、歌词作者信息与过滤规则',
           builder: _buildLyricTail,
         ),
       ],
@@ -3260,65 +3265,14 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   /// 「歌词」二级页尾部：歌词内容 + 歌词同步。
-  /// 歌词内容两项与播放页歌词特效无关（不改渲染，只改**显示哪些行**），
-  /// 故放在本二级页而非「歌词效果」三级页。
+  /// 注音与作者信息过滤只决定显示哪些文字，故不放进「歌词效果」三级页。
   Widget _buildLyricTail(ColorScheme colorScheme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 副行显示范围三选一（翻译 / 罗马音共用）。AM 与经典播放页都读这一项，
-        // 故不加 `_useAmStylePlayer` 门控。
-        // M3E 字段式下拉（TV 走 TvDropdownMenu 包装，触屏直出 M3EDropdownMenu）：
-        // 初始选中值由 M3EDropdownItem.selected 表达（无 initialSelection 参数），
-        // 每次 build 按当前值重建 items 是本仓既定手法；onSelectionChanged 必须
-        // 同值早退，否则「setItems 回调 → setState → 重建 → setItems」无限回环。
-        // 下拉框不能放 trailing：字段式控件会撑出近整行宽度，把 title 挤到
-        // 竖排（见「暂停后自动停止保活」处的同款注释），控件下沉到 subtitle。
-        // search: 副行 翻译 罗马音 音译 双语 所有行 全部显示 已播 已唱 只显示当前 显示范围
-        ListTile(
-          title: const Text('副行显示范围'),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('翻译 / 罗马音在哪些歌词行上显示'),
-              const Gap(AppSpacing.sm),
-              TvDropdownMenu<LyricAuxScope>(
-                items: [
-                  for (final scope in LyricAuxScope.values)
-                    M3EDropdownItem(
-                      label: auxScopeLabel(scope),
-                      value: scope,
-                      selected: _lyricAuxScope == scope,
-                    ),
-                ],
-                singleSelect: true,
-                showChipAnimation: false,
-                fieldStyle: M3EDropdownFieldStyle(
-                  hintText: '选择副行显示范围',
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md,
-                    vertical: AppSpacing.sm,
-                  ),
-                  selectedTextStyle: Theme.of(context).textTheme.bodyMedium,
-                ),
-                onSelectionChanged: (selected) {
-                  // 单选下再次点击已选中项会被取消选中：强制重建恢复原值
-                  if (selected.isEmpty) {
-                    setState(() {});
-                    return;
-                  }
-                  final scope = selected.first.value;
-                  if (scope == _lyricAuxScope) return;
-                  _selectAuxScope(scope);
-                },
-              ),
-            ],
-          ),
-        ),
         // 注音（Ruby / 振假名）总开关。日语歌词的汉字上方会挂一行小字读音，
         // 它是**正文上方**的一条独立带子（副行翻译/罗马音在正文下方），
-        // 因此不能并进「副行显示范围」。此前没有入口能关掉它，只能靠歌词源
+        // 因此不能并进「副行范围」。此前没有入口能关掉它，只能靠歌词源
         // 恰好不带假名；本项补上。关闭后注音带高度归零、行距同步收紧。
         // search: 注音 振假名 ruby 假名 读音 关闭 隐藏 上方小字
         AppSwitchTile(
@@ -3370,7 +3324,7 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 选中副行显示范围：写偏好并轻反馈（值未变则不动）。
+  /// 选中副行范围：写偏好并轻反馈（值未变则不动）。
   ///
   /// 偏好是 AM / MD3 两张播放页共享的单值，写入后各页监听即时生效。
   void _selectAuxScope(LyricAuxScope scope) {
@@ -3378,6 +3332,14 @@ class _SettingsPageState extends State<SettingsPage>
     AppHaptics.lightImpact(HapticCategory.control);
     setState(() => _lyricAuxScope = scope);
     LyricPreferences.instance.setAuxScope(scope);
+  }
+
+  /// 选中副行动画：写偏好并轻反馈（值未变则不动）。
+  void _selectAuxAnim(LyricAuxAnim anim) {
+    if (_lyricAuxAnim == anim) return;
+    AppHaptics.lightImpact(HapticCategory.control);
+    setState(() => _lyricAuxAnim = anim);
+    LyricPreferences.instance.setAuxAnim(anim);
   }
 
   /// 写入 AM 歌词水平位置。对唱开启时下拉已禁用，这里只保留同值守卫。
@@ -5900,6 +5862,99 @@ class _SettingsPageState extends State<SettingsPage>
             setState(() => _useGaussianBlur = v);
             LyricPreferences.instance.setUseGaussianBlur(v);
           },
+        ),
+        const LineDistanceOpacityTiles(),
+        // 副行范围三选一（翻译 / 罗马音共用）。AM 与经典播放页都读这一项，
+        // 故不加 `_useAmStylePlayer` 门控。
+        // M3E 字段式下拉（TV 走 TvDropdownMenu 包装，触屏直出 M3EDropdownMenu）：
+        // 初始选中值由 M3EDropdownItem.selected 表达（无 initialSelection 参数），
+        // 每次 build 按当前值重建 items 是本仓既定手法；onSelectionChanged 必须
+        // 同值早退，否则「setItems 回调 → setState → 重建 → setItems」无限回环。
+        // 下拉框不能放 trailing：字段式控件会撑出近整行宽度，把 title 挤到
+        // 竖排（见「暂停后自动停止保活」处的同款注释），控件下沉到 subtitle。
+        // search: 副行 翻译 罗马音 音译 双语 所有行 全部显示 已播 已唱 只显示当前 显示范围
+        ListTile(
+          title: const Text('副行范围'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('翻译 / 罗马音在哪些歌词行上显示'),
+              const Gap(AppSpacing.sm),
+              TvDropdownMenu<LyricAuxScope>(
+                items: [
+                  for (final scope in LyricAuxScope.values)
+                    M3EDropdownItem(
+                      label: auxScopeLabel(scope),
+                      value: scope,
+                      selected: _lyricAuxScope == scope,
+                    ),
+                ],
+                singleSelect: true,
+                showChipAnimation: false,
+                fieldStyle: M3EDropdownFieldStyle(
+                  hintText: '选择副行范围',
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  selectedTextStyle: Theme.of(context).textTheme.bodyMedium,
+                ),
+                onSelectionChanged: (selected) {
+                  // 单选下再次点击已选中项会被取消选中：强制重建恢复原值
+                  if (selected.isEmpty) {
+                    setState(() {});
+                    return;
+                  }
+                  final scope = selected.first.value;
+                  if (scope == _lyricAuxScope) return;
+                  _selectAuxScope(scope);
+                },
+              ),
+            ],
+          ),
+        ),
+        // 翻译副行出入场动画二选一：保留原有日历翻转，或改用与逐字罗马音
+        // 同节奏的渐显 / 槽位展开（无 3D 透视）。两套播放页共用。
+        // search: 副行 翻译 动画 翻转 日历 罗马音 音译 渐显 展开 出入场 过渡
+        ListTile(
+          title: const Text('副行动画'),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TvDropdownMenu<LyricAuxAnim>(
+                items: [
+                  for (final anim in LyricAuxAnim.values)
+                    M3EDropdownItem(
+                      label: auxAnimLabel(anim),
+                      value: anim,
+                      selected: _lyricAuxAnim == anim,
+                    ),
+                ],
+                singleSelect: true,
+                showChipAnimation: false,
+                fieldStyle: M3EDropdownFieldStyle(
+                  hintText: '选择副行动画',
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  selectedTextStyle: Theme.of(context).textTheme.bodyMedium,
+                ),
+                onSelectionChanged: (selected) {
+                  // 单选下再次点击已选中项会被取消选中：强制重建恢复原值
+                  if (selected.isEmpty) {
+                    setState(() {});
+                    return;
+                  }
+                  final anim = selected.first.value;
+                  if (anim == _lyricAuxAnim) return;
+                  _selectAuxAnim(anim);
+                },
+              ),
+            ],
+          ),
         ),
         // search: 辉光 发光
         AppSwitchTile(

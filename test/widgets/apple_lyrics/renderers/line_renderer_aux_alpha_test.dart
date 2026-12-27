@@ -135,4 +135,38 @@ void main() {
       reason: '模糊态下副行必须比主行暗，否则调透明度时层次错乱',
     );
   });
+
+  test('距离倍率作用于副行基准，自定义亮度时不重复乘倍率', () async {
+    final r = newRenderer();
+    r.setLineState(
+      isActive: false,
+      scale: LyricLayout.inactiveScale,
+      blurActive: false,
+      distanceOpacityScale: 0.75,
+    );
+    expect(r.targetAlpha, closeTo(0.2 * 0.75, 1e-9));
+    expect(r.auxBaseAlpha, closeTo(0.2 * 0.75, 1e-9));
+    expect(
+      LyricLayout.auxAlphaFor(
+        isPlayed: false,
+        mainAlpha: r.auxBaseAlpha,
+        distanceScale: 0.75,
+      ),
+      closeTo(0.2 * 0.75 * 0.5, 1e-9),
+      reason: '跟随主行时 mainAlpha 已含倍率，不能再乘一次',
+    );
+
+    final prefs = LyricPreferences.instance;
+    await prefs.setAuxFollowsMain(false);
+    await prefs.setAuxUnplayedOpacity(0.4);
+    expect(
+      LyricLayout.auxAlphaFor(
+        isPlayed: false,
+        mainAlpha: r.auxBaseAlpha,
+        distanceScale: 0.75,
+      ),
+      closeTo(0.4 * 0.75, 1e-9),
+      reason: '自定义副行不经过 mainAlpha，必须显式乘距离倍率',
+    );
+  });
 }

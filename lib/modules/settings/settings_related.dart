@@ -76,34 +76,15 @@ const List<SettingsRelation> kSettingsRelations = [
     ),
     reason: '混色比例在「歌词动画」里调',
   ),
-  // 显示哪些行（歌词内容）与怎么渲染（歌词效果）是两个不同子页。
+  // 副行范围要先开翻译 / 罗马音才有内容（两个开关同在「歌词推送」）。
   SettingsRelation(
     anchor: SettingsTarget(
-      category: '播放页样式', subpage: '歌词效果', label: '男女对唱歌词优化',
-    ),
-    related: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '歌词内容',
-    ),
-    reason: '显示哪些行在「歌词内容」里设',
-  ),
-  // 副行显示范围要先开翻译/罗马音才有内容。
-  SettingsRelation(
-    anchor: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+      category: '播放页样式', subpage: '歌词效果', label: '副行范围',
     ),
     related: SettingsTarget(
       category: '歌词', subpage: '歌词推送', label: '翻译歌词',
     ),
-    reason: '先在这里开启翻译',
-  ),
-  SettingsRelation(
-    anchor: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
-    ),
-    related: SettingsTarget(
-      category: '歌词', subpage: '歌词推送', label: '罗马音歌词',
-    ),
-    reason: '先在这里开启罗马音',
+    reason: '先在这里开启翻译或罗马音',
   ),
   // 注音（正文上方的假名）与副行（正文下方的翻译/罗马音）是两条独立的带子，
   // 但都属于「歌词上显示哪些附加文字」，互相指路避免用户找错地方。
@@ -112,7 +93,7 @@ const List<SettingsRelation> kSettingsRelations = [
       category: '歌词', subpage: '歌词内容', label: '注音（Ruby）',
     ),
     related: SettingsTarget(
-      category: '歌词', subpage: '歌词内容', label: '副行显示范围',
+      category: '播放页样式', subpage: '歌词效果', label: '副行范围',
     ),
     reason: '副行是正文下方的翻译/罗马音，注音是正文上方的假名',
   ),

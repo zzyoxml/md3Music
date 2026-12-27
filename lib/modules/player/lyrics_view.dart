@@ -16,15 +16,18 @@ import 'package:kupod_musicdisk/widgets/apple_lyrics/renderers/emphasize_effect.
 import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_bg_bloom.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/utils/lyric_line_color.dart';
 import 'md3_karaoke_line.dart';
+import 'md3_aux_line.dart';
 import 'md3_line_stagger.dart';
 import 'md3_lyric_blur.dart';
 import '../../providers/theme_provider.dart';
+import '../../widgets/lyric_text_selection_sheet.dart';
 import '../../widgets/md3_lyric_preferences.dart';
 import '../../widgets/theme_transition_scope.dart';
 import '../../core/build_flags.dart';
 import '../../core/remote/tv_hint_bar.dart';
 import '../../core/remote/tv_lyrics_focus.dart';
 import '../../core/services/windows_default_font.dart';
+import '../../core/utils/app_haptics.dart';
 import '../../core/utils/lyric_autospace.dart';
 import '../../core/utils/lyric_line_balance.dart';
 import '../../core/utils/lyric_wrap_plan.dart';
@@ -110,6 +113,25 @@ class LyricsViewState extends State<LyricsView>
     scrollTarget: () => _autoScrollTarget,
   );
 
+  /// 没有错峰时，用位移把行高变化摊到与切行滚动相同的 300ms 里，
+  /// 避免副行显隐让下方歌词瞬间跳位。
+  late final AnimationController _reflow = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 300),
+    value: 1,
+  );
+  List<double> _reflowFrom = const <double>[];
+  bool _reflowPending = false;
+
+  /// 新位移已算好、动画下一帧才重新计时，这一帧按起点取值。
+  bool _reflowRestarting = false;
+
+  double _reflowOffsetOf(int index) {
+    if (index >= _reflowFrom.length) return 0;
+    final double progress = _reflowRestarting ? 0 : _reflow.value;
+    return _reflowFrom[index] * (1 - Curves.easeOut.transform(progress));
+  }
+
   /// 切行滚动正要到达的位置；滚动结束或被用户打断后为 null。
   double? _autoScrollTarget;
   int _autoScrollToken = 0;
@@ -137,7 +159,7 @@ class LyricsViewState extends State<LyricsView>
   // 长歌词行（如英文整句）换行后行高自适应缓存：
   // 每行高度按实际换行数测量，滚动用累计偏移；避免每帧 TextPainter 重测。
   bool _layoutDirty = true;
-  /// 只需按当前「副行显示范围」重排行高（文本测量结果未变）。
+  /// 只需按当前「副行范围」重排行高（文本测量结果未变）。
   ///
   /// 与 [_layoutDirty] 分开是为了避免每次切行都重跑 N 次 `TextPainter.layout`：
   /// 行高 = 主行块高 + (该行是否显示副行 ? 副行块高 : 0) + 行间留白，
@@ -148,7 +170,7 @@ class LyricsViewState extends State<LyricsView>
   List<double> _lineTopOffsets = [];
 
   /// 逐行纯主行块高 / 纯副行块高（含副行顶部 0.25em 间隙），索引与
-  /// [_parsedLyrics] 对齐。行高按「副行显示范围」由两者合成，见 [_recomposeHeights]。
+  /// [_parsedLyrics] 对齐。行高按「副行范围」由两者合成，见 [_recomposeHeights]。
   List<double> _mainHeights = const <double>[];
   List<double> _auxHeights = const <double>[];
 
@@ -176,6 +198,11 @@ class LyricsViewState extends State<LyricsView>
       prefs.fillStyle,
       prefs.gradientFillRatio,
       prefs.unplayedOpacity,
+      (
+        prefs.useLineDistanceOpacity,
+        prefs.lineDistanceOpacityStep,
+        prefs.lineDistanceOpacityFloor,
+      ),
       prefs.useGaussianBlur,
       prefs.blurIntensity,
       prefs.softEdgeAntiAlias,
@@ -292,7 +319,7 @@ class LyricsViewState extends State<LyricsView>
     // 若外层提供 positionListenable（性能优化：内部仅当前行变化才重建），订阅它
     _effPosition = widget.position;
     // 首帧即定位当前行。此前 `_currentLineIndex` 保持 -1 直到下一次
-    // didUpdateWidget，导致首帧整页都按「非当前行」渲染——引入「副行显示范围」
+    // didUpdateWidget，导致首帧整页都按「非当前行」渲染——引入「副行范围」
     // 后这个中间态更明显（默认「仅当前行」时首帧一条副行都不显示）。
     _currentLineIndex = _findLineIndex(_effPosition);
     _positionMs.value = _effPosition.inMilliseconds;
@@ -303,7 +330,7 @@ class LyricsViewState extends State<LyricsView>
     }
     // 监听 MD3 歌词偏好变化（字号/行间距/字体），实时刷新视图
     _prefs.addListener(_onPrefsChanged);
-    // 「副行显示范围」「平衡行换行」「中英文自动间距」与 AM 播放页共用同一份偏好（LyricPreferences）
+    // 「副行范围」「平衡行换行」「中英文自动间距」与 AM 播放页共用同一份偏好（LyricPreferences）
     _cachedAuxScope = LyricPreferences.instance.auxScope;
     _cachedLineBalance = LyricPreferences.instance.lineBalance;
     _cachedAutoSpace = LyricPreferences.instance.autoSpace;
@@ -348,6 +375,7 @@ class LyricsViewState extends State<LyricsView>
     _backgroundColor.dispose();
     _positionMs.dispose();
     _stagger.dispose();
+    _reflow.dispose();
     _cancelResumeTimer();
     // tv: 状态机只持有 4s 恢复跟随的 Timer，页面销毁时必须取消
     // （AGENTS §10.4 第 7 条）；逐行 FocusNode 由各行 State 自行释放。
@@ -487,7 +515,7 @@ class LyricsViewState extends State<LyricsView>
     if (mounted) setState(() {});
   }
 
-  /// 与 AM 共用的偏好变化：换行 / 自动间距开关变化需全量重测；副行显示范围变化只需重排
+  /// 与 AM 共用的偏好变化：换行 / 自动间距开关变化需全量重测；副行范围变化只需重排
   /// 行高（文本测量结果不变），不重跑 TextPainter。
   ///
   /// 与 [_onPrefsChanged] 分开是因为 LyricPreferences 还承载几十项其它偏好
@@ -829,6 +857,13 @@ class LyricsViewState extends State<LyricsView>
     return (level * prefs.blurIntensity).clamp(0.5, 10.0);
   }
 
+  /// 该行的按行距渐隐倍率，与 AM 共用开关、系数与下限；用户滚动查看时不渐隐。
+  double _distanceOpacityOf(int index, {required bool isCurrent}) {
+    if (isCurrent || _browsing) return 1;
+    final int anchor = _currentLineIndex < 0 ? 0 : _currentLineIndex;
+    return LyricLayout.lineDistanceOpacityScale((index - anchor).abs());
+  }
+
   /// 合并相邻且时间戳完全相同的行：第一行为主歌词，第二行为翻译，第三行为
   /// 罗马音，其余丢弃。
   ///
@@ -924,6 +959,8 @@ class LyricsViewState extends State<LyricsView>
       // 当前行变化 → 「仅当前行 / 已播行除外」下行高要跟着变（副行显隐）。
       // 只置脏标记，真正合成发生在下一次 build 的 [_ensureLayout]。
       _heightsDirty = true;
+      _reflowPending =
+          _initialJumpDone && !MediaQuery.disableAnimationsOf(context);
     }
     _currentLineIndex = newIndex;
 
@@ -941,6 +978,7 @@ class LyricsViewState extends State<LyricsView>
             LyricPreferences.instance.lineStagger &&
             !MediaQuery.disableAnimationsOf(context)) {
           _topsBeforeSwitch = _lineTopOffsets;
+          _reflowPending = false;
         }
         _forceScroll = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1011,7 +1049,29 @@ class LyricsViewState extends State<LyricsView>
       _lastLayoutWidth = width;
       _measureLayout(width, fontSize, fontFamily);
     }
+    final List<double> oldTops = _lineTopOffsets;
     _recomposeHeights();
+    final bool reflow = _reflowPending;
+    _reflowPending = false;
+    if (needMeasure || oldTops.length != _lineTopOffsets.length) {
+      _reflowFrom = const <double>[];
+    } else {
+      // 错峰已接手时只留上一段未走完的位移
+      _reflowFrom = <double>[
+        for (int i = 0; i < oldTops.length; i++)
+          _reflowOffsetOf(i) + (reflow ? oldTops[i] - _lineTopOffsets[i] : 0),
+      ];
+      // 正在排版，不能同步通知监听者重建
+      if (_reflowFrom.every((offset) => offset == 0)) {
+        _reflowFrom = const <double>[];
+      } else {
+        _reflowRestarting = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _reflowRestarting = false;
+          if (mounted) _reflow.forward(from: 0);
+        });
+      }
+    }
     if (needMeasure) {
       _stagger.reset();
     } else if (before != null && before.length == _lineTopOffsets.length) {
@@ -1083,7 +1143,7 @@ class LyricsViewState extends State<LyricsView>
       if (aux == null) return null;
       return _wrapPlainText(aux, auxStyle, width, balanced);
     });
-    // 主行 / 副行块高分开存：行高按「副行显示范围」合成（[_recomposeHeights]），
+    // 主行 / 副行块高分开存：行高按「副行范围」合成（[_recomposeHeights]），
     // 于是切行 / 切范围时无需重跑 TextPainter，只做 O(N) 加法。
     final List<double> mainHeights = List<double>.filled(n, 0);
     final List<double> auxHeights = List<double>.filled(n, 0);
@@ -1204,7 +1264,7 @@ class LyricsViewState extends State<LyricsView>
     return plan.rowTexts.join('\n').trim();
   }
 
-  /// 该行此刻是否应当显示副行（按「副行显示范围」+ 副行开关 + 副行文本）。
+  /// 该行此刻是否应当显示副行（按「副行范围」+ 副行开关 + 副行文本）。
   bool _shouldShowAux(int index) {
     if (index < 0 || index >= _parsedLyrics.length) return false;
     if (index >= _auxDisplayTexts.length) return false;
@@ -1219,11 +1279,11 @@ class LyricsViewState extends State<LyricsView>
     return target > 0.5;
   }
 
-  /// 按当前副行显示范围合成每行高度与累计偏移（O(N) 加法）。
+  /// 按当前副行范围合成每行高度与累计偏移（O(N) 加法）。
   ///
   /// MD3 播放页是滚动视图而非自定义绘制，行高必须与渲染一致（否则点击跳行 /
-  /// 自动滚动会命中错行），所以这里不做过渡动画——切行瞬间的高度变化由紧随
-  /// 其后的 300ms 滚动动画覆盖，比引入逐帧重排（ListView 每帧重建可见行）更稳。
+  /// 自动滚动会命中错行），所以高度一次到位；切行时的高度变化由错峰或 [_reflow]
+  /// 用位移抵消，不逐帧重排。
   void _recomposeHeights() {
     _heightsDirty = false;
     final n = _parsedLyrics.length;
@@ -1280,6 +1340,21 @@ class LyricsViewState extends State<LyricsView>
         ? line.translation
         : line.roma;
     return text == null || text.isEmpty ? null : text;
+  }
+
+  /// 长按歌词：把整首文字交给共用的选取面板。
+  void _onLineLongPress(int index) {
+    if (index >= _parsedLyrics.length) return;
+    if (_parsedLyrics[index].text.trim().isEmpty) return;
+    AppHaptics.longPress(HapticCategory.gesture);
+    showLyricTextSelectionSheet(
+      context,
+      lines: <SelectableLyricLine>[
+        for (final line in _parsedLyrics)
+          (text: line.text, aux: _selectedAuxiliaryText(line)),
+      ],
+      index: index,
+    );
   }
 
   void _onLineTap(int index) {
@@ -1458,13 +1533,11 @@ class LyricsViewState extends State<LyricsView>
                   LyricPosition.right => TextAlign.right,
                 };
                 final line = _parsedLyrics[index];
-                // 副行按「副行显示范围」显隐。行高已在 [_recomposeHeights] 里
+                // 副行按「副行范围」显隐。行高已在 [_recomposeHeights] 里
                 // 用同一判定合成，两处必须一致——否则会出现「预留了高度但
                 // 不显示副行」的空白，或副行压到下一行。
                 final bool showAux = _shouldShowAux(index);
-                final auxiliaryText = showAux
-                    ? _selectedAuxiliaryText(line)
-                    : null;
+                final auxiliaryText = _selectedAuxiliaryText(line);
                 final auxiliaryFontSize = _auxiliaryFontSize(fontSize);
                 // 只有正在唱的行逐字高亮（遥控焦点行仍是整行高亮）
                 final List<KaraokeChar>? karaoke = index == _currentLineIndex
@@ -1540,10 +1613,12 @@ class LyricsViewState extends State<LyricsView>
                                 ),
                         ),
                         if (auxiliaryText != null)
-                          Padding(
-                            padding: EdgeInsets.only(
-                              top: auxiliaryFontSize * 0.25,
-                            ),
+                          Md3AuxLine(
+                            // 换歌或切换翻译 / 罗马音时直接换字，不播动画
+                            key: ValueKey<String>(auxiliaryText),
+                            visible: showAux,
+                            anim: shared.auxAnim,
+                            gap: auxiliaryFontSize * 0.25,
                             child: Text.rich(
                               _lyricSpan(
                                 index < _auxDisplayTexts.length &&
@@ -1579,33 +1654,44 @@ class LyricsViewState extends State<LyricsView>
                   onDoubleTap: widget.doubleTapToJump
                       ? () => _onLineTap(index)
                       : null,
+                  onLongPress: kTvBuild ? null : () => _onLineLongPress(index),
                   child: Container(
                     // 行高随换行自适应（1 行或 2 行），不再裁切长歌词
                     height: _lineHeights[index],
-                    child: useBlur
-                        ? Md3LyricBlur(
-                            sigma: _blurSigmaOf(index, isCurrent: isCurrent),
-                            signature: (
-                              _blurGeneration,
-                              isCurrent,
-                              highlighted ? highlightColor : inactiveColor,
-                              auxiliaryText,
-                              position,
-                            ),
-                            live: karaoke != null,
-                            child: lineBody,
-                          )
-                        : lineBody,
+                    child: AnimatedOpacity(
+                      opacity: _distanceOpacityOf(index, isCurrent: isCurrent),
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 200),
+                      curve: Curves.easeInOut,
+                      child: useBlur
+                          ? Md3LyricBlur(
+                              sigma: _blurSigmaOf(index, isCurrent: isCurrent),
+                              signature: (
+                                _blurGeneration,
+                                isCurrent,
+                                highlighted ? highlightColor : inactiveColor,
+                                showAux ? auxiliaryText : null,
+                                position,
+                              ),
+                              live: karaoke != null,
+                              child: lineBody,
+                            )
+                          : lineBody,
+                    ),
                   ),
                 );
 
                 // tv: 每行一个遥控停点（上/下移行、OK 跳到该行时间戳）。
                 // 非 TV 构建原样返回上面那棵树，触屏路径逐像素不变。
                 final Widget shifted = AnimatedBuilder(
-                  animation: _stagger,
+                  animation: Listenable.merge([_stagger, _reflow]),
                   child: row,
                   builder: (context, child) => Transform.translate(
-                    offset: Offset(0, _stagger.offsetOf(index)),
+                    offset: Offset(
+                      0,
+                      _stagger.offsetOf(index) + _reflowOffsetOf(index),
+                    ),
                     child: child,
                   ),
                 );

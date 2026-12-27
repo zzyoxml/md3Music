@@ -68,8 +68,18 @@ class Md3LyricBlurState extends State<Md3LyricBlur>
     _syncSnapshot();
   }
 
+  bool _held = false;
+
+  /// 行内仍有动画时保持实时绘制，结束后再生成快照。
+  void holdLive(bool value) {
+    if (_held == value) return;
+    _held = value;
+    _syncSnapshot();
+  }
+
   void _syncSnapshot() {
     _snapshot.allowSnapshotting =
+        !_held &&
         !widget.live && _animation.isCompleted && widget.sigma > 0;
   }
 
