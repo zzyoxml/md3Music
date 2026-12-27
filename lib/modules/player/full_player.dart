@@ -2035,7 +2035,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
     _lastSongId = songId;
     final generation = ++_lyricFetchGeneration;
 
-    unawaited(_updateLyricAccent(song.artworkUri as String?));
+    unawaited(_updateLyricAccent(colorArtworkUriFor(song as Song)));
 
     _lyricBatcher.schedule(() {
       setState(() {
@@ -2190,7 +2190,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
   void _onLyricColorPrefsChanged() {
     if (!mounted) return;
     final song = context.read<PlayerProvider>().currentSong;
-    if (song != null) unawaited(_updateLyricAccent(song.artworkUri));
+    if (song != null) unawaited(_updateLyricAccent(colorArtworkUriFor(song)));
   }
 
   /// 把原始歌词文本转换为 LyricsView 能识别的标准 LRC 行文本。
@@ -2488,7 +2488,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
               // 动态流光背景（与 AM 页共用同一组开关/样式）。写真已有图时
               // 会铺满全屏盖住流光，此时不渲染，省掉整屏 fragment pass。
               _buildFlowingBackgroundLayer(
-                artworkUrl: currentSong.artworkUri,
+                artworkUrl: colorArtworkUriFor(currentSong),
                 isPlaying: playerProvider.isPlaying,
                 coveredByPhoto:
                     usePhotoBg && currentSong.isOnline && _photoBgHasImages,
