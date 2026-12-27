@@ -21,12 +21,12 @@ import '../../providers/player_provider.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
-import '../../widgets/player_artwork_image.dart';
 import '../../widgets/playback_status_feedback.dart';
 import 'full_player_route.dart';
 import 'player_cover_theme.dart';
 import 'player_bar_progress_painter.dart';
 import 'player_bar_widgets.dart';
+import 'cover_morph_prewarm.dart';
 import 'player_cover_morph.dart';
 import 'player_panel_frame.dart';
 
@@ -343,63 +343,6 @@ class _MiniPlayerState extends State<MiniPlayer>
     _tickerModeEnabled = TickerMode.valuesOf(context).enabled;
   }
 
-  /// 已经预热过 GPU 纹理的那首歌封面（每首只付一次，切歌才重付）。
-  String? _coverTexturePrewarmedUri;
-
-  /// 把**当前这首歌**的飞行封面档纹理在转场之外先离屏画一次。
-  ///
-  /// **要治的是什么**：真机仪表 v3 定案，`worst` 的 GPU 位有 12~18ms 花在「大图第一次
-  /// 进 display list 时上传纹理」（切歌后第一次展开必付）。纹理按 `ui.Image` 对象上传，
-  /// 只解码不画不够，所以走 [prewarmPlayerArtworkTexture]。
-  ///
-  /// **为什么条件是「已经展开过一次」**：`settled` 档解码一张封面约 4MB 驻留，
-  /// 从不进播放页的用户不该背这个负担；而登记簿里的 `settledRect` 只有在播放页
-  /// 首次 build 之后才有值——它同时把「用户确实展开过」和「飞行层那一档的精确宽度」
-  /// 一起给出来了（宽度只能估的话就会解出另一档的图，等于白预热）。
-  ///
-  /// **不抢帧**：真正的离屏绘制排在 post-frame，并且只在该帧 `playerExpansion` 落在
-  /// 端点、且没有拖拽在跟手时才做；否则把标记清掉，留给下一次 build 重触发
-  /// （本组件的重建都是低频的：切歌 / 播放态变化）。
-  void _maybePrewarmCoverTexture(BuildContext context, String? artworkUri) {
-    final bus = PlayerCoverMorphBus.instance;
-    if (!shouldPrewarmCoverTexture(
-      artworkUri: artworkUri,
-      alreadyPrewarmedUri: _coverTexturePrewarmedUri,
-      settledRect: bus.settledRect,
-    )) {
-      return;
-    }
-    _coverTexturePrewarmedUri = artworkUri;
-    // 闸门已经保证转场终点矩形在场（没有它就谈不上「本会话展开过」）。
-    final layout = bus.settledRect!;
-    // 与飞行层 `_buildFlightFrame` 同一份终点矩形：布局矩形 × 暂停缩放 × 锚点。
-    final settled = coverSettledVisualRect(
-      layout: layout,
-      scale: bus.settledArtworkScale,
-      anchor: bus.settledArtworkAnchor,
-    );
-    // dpr 必须在 build 期读（post-frame 里再建立 InheritedWidget 依赖不可靠）。
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      final expansion = playerExpansion.value;
-      if (playerDragActive.value || (expansion > 0.0 && expansion < 1.0)) {
-        // 正在转场：这一帧不做，让下一首歌或下一次重建重新触发。
-        _coverTexturePrewarmedUri = null;
-        return;
-      }
-      final status = await prewarmPlayerArtworkTexture(
-        artworkUri: artworkUri,
-        settledLogicalWidth: settled.width,
-        devicePixelRatio: dpr,
-      );
-      if (coverMorphPerfLogEnabled) {
-        // ignore: avoid_print
-        print('[CoverMorphPerf] prewarm $status');
-      }
-    });
-  }
-
   void _onHorizontalDragStart(DragStartDetails details) {
     // 上滑展开已识别时屏蔽水平切歌，避免斜向滑动同时触发两种手势
     if (_dragActivated) return;
@@ -485,6 +428,9 @@ class _MiniPlayerState extends State<MiniPlayer>
   void _onRawDown(PointerDownEvent e) {
     if (_activePointer != null) return; // 已在跟踪其他手指
     _activePointer = e.pointer;
+    // 手指刚落到迷你条：立刻催一次封面纹理预热（不等防抖/首次延迟）。
+    // 已预热 / 内嵌封面 / 正在转场等情况由协调器自己判，重复调用零成本。
+    CoverMorphPrewarmController.instance.nudge();
     // 用户重新按住 = 接管上一次回弹（回弹动画若不停，会继续逐帧覆写
     // playerExpansion，与新手势的跟手值打架）。
     _dragRelease.stop();
@@ -657,9 +603,6 @@ class _MiniPlayerState extends State<MiniPlayer>
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _syncAnchorToViewport(),
     );
-
-    // 飞行封面纹理预热（笔 A）：只在「本会话已展开过播放页」之后预付，见方法注释。
-    _maybePrewarmCoverTexture(context, currentSong.artworkUri);
 
     final colorScheme = Theme.of(context).colorScheme;
     // 公开版偏好：启用自定义背景时，MiniPlayer 用半透明背景透出背景图
@@ -1137,26 +1080,4 @@ class _MiniPlayerState extends State<MiniPlayer>
       ],
     );
   }
-}
-
-/// 飞行封面纹理预热的**触发闸门**（[MiniPlayer] 每次 build 后判一次）。
-///
-/// 单独抽成纯函数是为了能在测试里直接钉住那条安全前提：
-/// **本会话没展开过播放页就不预付**（判据 = 登记簿里还没有 `settledRect`）。
-/// settled 档解码一张封面约 4MB 驻留，从不进播放页的用户不该为一次用不上的
-/// 转场付这个代价；而没有 `settledRect` 时也根本算不出飞行层那一档的精确宽度，
-/// 按屏幕估出来的档位与飞行层不同键，预热了也是白预热。
-///
-/// 「每首只付一次」由 [alreadyPrewarmedUri] 承担：同一首歌反复 build 不重复调度。
-@visibleForTesting
-bool shouldPrewarmCoverTexture({
-  required String? artworkUri,
-  required String? alreadyPrewarmedUri,
-  required Rect? settledRect,
-}) {
-  if (artworkUri == null || artworkUri.isEmpty) return false;
-  if (artworkUri == alreadyPrewarmedUri) return false;
-  final settled = settledRect;
-  if (settled == null || settled.width <= 0) return false;
-  return true;
 }

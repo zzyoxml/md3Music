@@ -184,7 +184,11 @@ double pearBlurSigmaForSnapshot(ui.Size snapshotSize, {double scale = 1.0}) {
 ///
 /// 推导：图片空间 (u,v) → NDC `p=(2u−1, 1−2v)`（y 向上）→ 实例仿射变换
 /// `p'=L·p+t` → 像素 `X=(p'.x+1)/2·W, Y=(1−p'.y)/2·H`。
-Float64List _imageToPixelAffine(PearInstanceTransform tr, ui.Size size) {
+void _writeImageToPixelAffine(
+  PearInstanceTransform tr,
+  ui.Size size,
+  Float64List out,
+) {
   final w = size.width;
   final h = size.height;
   final a = tr.l00 * w;
@@ -193,12 +197,22 @@ Float64List _imageToPixelAffine(PearInstanceTransform tr, ui.Size size) {
   final d = -tr.l10 * h;
   final e = tr.l11 * h;
   final f = (1.0 + tr.l10 - tr.l11 - tr.ty) * h / 2.0;
-  return Float64List.fromList(<double>[
-    a, d, 0, 0,
-    b, e, 0, 0,
-    0, 0, 1, 0,
-    c, f, 0, 1,
-  ]);
+  out[0] = a;
+  out[1] = d;
+  out[2] = 0;
+  out[3] = 0;
+  out[4] = b;
+  out[5] = e;
+  out[6] = 0;
+  out[7] = 0;
+  out[8] = 0;
+  out[9] = 0;
+  out[10] = 1;
+  out[11] = 0;
+  out[12] = c;
+  out[13] = f;
+  out[14] = 0;
+  out[15] = 1;
 }
 
 /// 把「全屏铺满封面（交叉淡化）+ 3 个旋转缩放实例」画进拼贴快照。
@@ -221,9 +235,16 @@ void paintPearCollage(
   final bool hasPrev = previous != null && !identical(previous, current);
   final bool blending = hasPrev && mix < 1.0;
 
-  Paint imagePaint(double alpha) => Paint()
+  // 复用的 Paint：避免每张快照在 3 个实例 × 2 张图循环里反复 new Paint()。
+  final Paint opaquePaint = Paint()
     ..filterQuality = FilterQuality.low
-    ..color = Color.fromRGBO(255, 255, 255, alpha);
+    ..color = const Color(0xFFFFFFFF);
+  final Paint? mixPaint = blending
+      ? (Paint()
+        ..filterQuality = FilterQuality.low
+        ..color = Color.fromRGBO(255, 255, 255, mix))
+      : null;
+  final Paint currentPaint = mixPaint ?? opaquePaint;
 
   final fullRect = ui.Rect.fromLTWH(0, 0, w, h);
 
@@ -237,20 +258,16 @@ void paintPearCollage(
       ui.Size(previous.width.toDouble(), previous.height.toDouble()),
       snapshotSize,
     );
-    canvas.drawImageRect(previous, prevSrc, fullRect, imagePaint(1.0));
+    canvas.drawImageRect(previous, prevSrc, fullRect, opaquePaint);
   }
-  canvas.drawImageRect(
-    current,
-    currentSrc,
-    fullRect,
-    imagePaint(blending ? mix : 1.0),
-  );
+  canvas.drawImageRect(current, currentSrc, fullRect, currentPaint);
 
   // 2) 3 个旋转/缩放实例（上游 rotation.vert 的 uInstance = 0/1/2）。
   final curW = current.width.toDouble();
   final curH = current.height.toDouble();
   final unitDst = const ui.Rect.fromLTWH(0, 0, 1, 1);
   final curSrcFull = ui.Rect.fromLTWH(0, 0, curW, curH);
+  final Float64List affine = Float64List(16);
   for (var instance = 0; instance < 3; instance++) {
     final transform = pearInstanceTransform(
       instance: instance,
@@ -258,7 +275,7 @@ void paintPearCollage(
       size: snapshotSize,
       pulseScale: pulseScale,
     );
-    final affine = _imageToPixelAffine(transform, snapshotSize);
+    _writeImageToPixelAffine(transform, snapshotSize, affine);
     canvas.save();
     canvas.transform(affine);
     if (hasPrev) {
@@ -268,14 +285,14 @@ void paintPearCollage(
         previous,
         ui.Rect.fromLTWH(0, 0, prevW, prevH),
         unitDst,
-        imagePaint(1.0),
+        opaquePaint,
       );
     }
     canvas.drawImageRect(
       current,
       curSrcFull,
       unitDst,
-      imagePaint(blending ? mix : 1.0),
+      currentPaint,
     );
     canvas.restore();
   }

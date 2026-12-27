@@ -3421,16 +3421,12 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                             // 封面正方形边长：宽、高两个方向取小的那个。chrome 取
                             // 「实际排在曲名下方那几件」的实测预留，避免封面被 Flexible
                             // 压成非方形；曲名盒宽度独立取 constraints.maxWidth。
-                            final chrome = (bandInLeftPane
-                                ? PlayerWidePane.bandChrome()
-                                : _detachedControls
-                                ? PlayerWidePane.titleChrome()
-                                : PlayerWidePane.clusterChrome()) *
-                                (1 - _zenAnimation.value);
-                            final size = PlayerWidePane.coverSize(
+                            final size = PlayerWidePane.wideCoverSide(
                               innerWidth: constraints.maxWidth,
                               innerHeight: constraints.maxHeight,
-                              chrome: chrome,
+                              bandInLeftPane: bandInLeftPane,
+                              detachedControls: _detachedControls,
+                              zenProgress: _zenAnimation.value,
                             );
                             return ListenableBuilder(
                               listenable: _photoController,
@@ -3811,16 +3807,12 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                             // 正方形边长 = min(栏内宽, 栏内高 − chrome 实测预留)。
                             // 不再封顶 380：封了顶封面就比横贯栏宽的进度尺窄一截，
                             // 左右边线又对不齐。
-                            final chrome = (bandInLeftPane
-                                ? PlayerWidePane.bandChrome()
-                                : _detachedControls
-                                ? PlayerWidePane.titleChrome()
-                                : PlayerWidePane.clusterChrome()) *
-                                (1 - _zenAnimation.value);
-                            final maxSize = PlayerWidePane.coverSize(
+                            final maxSize = PlayerWidePane.wideCoverSide(
                               innerWidth: constraints.maxWidth,
                               innerHeight: constraints.maxHeight,
-                              chrome: chrome,
+                              bandInLeftPane: bandInLeftPane,
+                              detachedControls: _detachedControls,
+                              zenProgress: _zenAnimation.value,
                             );
                             return ListenableBuilder(
                               listenable: _photoController,
@@ -4500,15 +4492,10 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final maxSize = (constraints.maxWidth - 32)
-                      .clamp(0.0, 380.0)
-                      .clamp(
-                        0.0,
-                        (constraints.maxHeight - 72).clamp(
-                          0.0,
-                          double.infinity,
-                        ),
-                      );
+                  final maxSize = PlayerWidePane.compactCoverSide(
+                    maxWidth: constraints.maxWidth,
+                    maxHeight: constraints.maxHeight,
+                  );
                   // 长按封面进入/退出 Zen 模式：精确 2000ms + 按压内缩与引导提示
                   return Center(
                     child: _wrapArtworkZenPress(
@@ -4806,11 +4793,11 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                 const PlaybackStatusFeedback(amStyle: true),
                 // 与上方 tab 内容拉开距离：进度条拖动时时间标签会向上浮出 16px
                 SizedBox(height: isExpanded ? 4 : 8),
-                // P0: 进度条监听 positionNotifier（高频 200ms）+ provider（duration/切歌等低频），
-                // 不再依赖 provider 全量通知更新 position
+                // 进度条只在低频变化（provider：duration/切歌/播放态等）+ 提示 notifier
+                // 时重建；高频 position 上报由进度条内部的 positionListenable 校准，
+                // 不再 5Hz 重建整棵 PlayerSeekBar。
                 ListenableBuilder(
                   listenable: Listenable.merge([
-                    playerProvider.positionNotifier,
                     playerProvider,
                     // 「音频过渡中」提示：交叉淡化起止只改这一个 notifier
                     //（见 playback_hint_pills.dart）
@@ -5074,6 +5061,10 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
       position: position,
       duration: duration,
       isPlaying: playerProvider.isPlaying,
+      // 高频位置上报（~5Hz）只校准内部展示基准，不触发整棵进度条重建
+      positionListenable: playerProvider.positionNotifier,
+      // Zen 模式下控制 chrome 隐藏：显式告知不可见，停掉进度驱动/波浪节拍
+      visible: !_zenMode,
       md3Style: false,
       speed: playerProvider.speed,
       activeColor: _fg,

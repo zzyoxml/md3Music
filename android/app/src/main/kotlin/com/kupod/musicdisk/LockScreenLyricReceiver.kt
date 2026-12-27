@@ -9,7 +9,10 @@ import android.content.Intent
 ///
 /// 注意：本 App 已申请 SYSTEM_ALERT_WINDOW 权限（悬浮窗），
 /// 在 Android 10+ 后台启动 Activity 限制下仍可正常拉起。
-class LockScreenLyricReceiver : BroadcastReceiver() {
+class LockScreenLyricReceiver(
+    /// 屏幕亮灭转发回调（全局屏态）：无论锁屏歌词开关 / 播放态如何都先通知 Dart。
+    private val onScreenState: ((Boolean) -> Unit)? = null,
+) : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         try {
             handle(context, intent)
@@ -30,6 +33,7 @@ class LockScreenLyricReceiver : BroadcastReceiver() {
         val action = intent?.action
         // 熄屏（准备锁屏）或亮屏（在锁屏上显示）都触发，双保险
         if (action != Intent.ACTION_SCREEN_OFF && action != Intent.ACTION_SCREEN_ON) return
+        onScreenState?.invoke(action == Intent.ACTION_SCREEN_ON)
         android.util.Log.i("LockScreenLyric",
             "$action received, isNowPlaying=${AudioPlaybackService.isNowPlaying}")
         if (!AudioPlaybackService.isNowPlaying) return

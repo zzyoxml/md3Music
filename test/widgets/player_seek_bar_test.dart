@@ -15,6 +15,8 @@ Widget _wrap({
   double speed = 1.0,
   double? climaxStart,
   double? climaxEnd,
+  ValueNotifier<Duration>? positionListenable,
+  int Function()? debugClockMs,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -28,6 +30,8 @@ Widget _wrap({
             waveEnabled: waveEnabled,
             isPlaying: isPlaying,
             speed: speed,
+            positionListenable: positionListenable,
+            debugClockMs: debugClockMs,
             climaxStart: climaxStart,
             climaxEnd: climaxEnd,
             activeColor: Colors.blue,
@@ -259,48 +263,62 @@ void main() {
       );
     });
 
-    testWidgets('自驱动：上报位置不变也会按 30fps 推进', (tester) async {
+    testWidgets('自驱动：上报位置不变也会按共享节拍 ≈10Hz 推进', (tester) async {
+      // widget 测试的假时钟不会推进 Stopwatch，注入可控单调时钟驱动 10Hz 推进；
+      // 共享 60fps 节拍（PlayerFrameDriver 的 16ms Timer）在 pump 期间照常触发。
+      int nowMs = 0;
       await tester.pumpWidget(
         _wrap(
           position: const Duration(seconds: 30),
           duration: const Duration(minutes: 2),
           isPlaying: true,
+          debugClockMs: () => nowMs,
         ),
       );
       expect(find.text('0:30'), findsOneWidget);
 
-      // 不更新 position，只让时间过去 2s：ticker 应自行把时间推到 0:32
+      // 不更新 position，只让真实时间过去 2s：驱动应自行把时间推到 0:32
+      nowMs = 1000;
       await tester.pump(const Duration(seconds: 1));
+      nowMs = 2000;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('0:32'), findsOneWidget);
       expect(find.text('-1:28'), findsOneWidget);
     });
 
     testWidgets('自驱动：倍速参与推算', (tester) async {
+      int nowMs = 0;
       await tester.pumpWidget(
         _wrap(
           position: Duration.zero,
           duration: const Duration(minutes: 2),
           isPlaying: true,
           speed: 2.0,
+          debugClockMs: () => nowMs,
         ),
       );
 
+      nowMs = 1000;
       await tester.pump(const Duration(seconds: 1));
+      nowMs = 2000;
       await tester.pump(const Duration(seconds: 1));
       // 2 秒墙上时间 × 2 倍速 ≈ 4 秒音频
       expect(find.text('0:04'), findsOneWidget);
     });
 
     testWidgets('上报位置回退不到 1s 时不回跳（单调保护）', (tester) async {
+      int nowMs = 0;
       await tester.pumpWidget(
         _wrap(
           position: const Duration(seconds: 30),
           duration: const Duration(minutes: 2),
           isPlaying: true,
+          debugClockMs: () => nowMs,
         ),
       );
+      nowMs = 1000;
       await tester.pump(const Duration(seconds: 1));
+      nowMs = 2000;
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('0:32'), findsOneWidget);
 
@@ -310,6 +328,7 @@ void main() {
           position: const Duration(milliseconds: 31500),
           duration: const Duration(minutes: 2),
           isPlaying: true,
+          debugClockMs: () => nowMs,
         ),
       );
       expect(find.text('0:32'), findsOneWidget);
@@ -320,9 +339,32 @@ void main() {
           position: const Duration(seconds: 10),
           duration: const Duration(minutes: 2),
           isPlaying: true,
+          debugClockMs: () => nowMs,
         ),
       );
       expect(find.text('0:10'), findsOneWidget);
+    });
+
+    testWidgets('positionListenable 上报位置直接校准展示（宿主无需重建 widget）', (
+      tester,
+    ) async {
+      final reported = ValueNotifier<Duration>(const Duration(seconds: 30));
+      addTearDown(reported.dispose);
+      await tester.pumpWidget(
+        _wrap(
+          position: const Duration(seconds: 30),
+          duration: const Duration(minutes: 2),
+          isPlaying: true,
+          positionListenable: reported,
+        ),
+      );
+      expect(find.text('0:30'), findsOneWidget);
+
+      // 模拟 seek 到 0:45：只经 ValueNotifier 通知（position prop 不重建），
+      // 进度条内部监听校准并重绘时间数字。
+      reported.value = const Duration(seconds: 45);
+      await tester.pump();
+      expect(find.text('0:45'), findsOneWidget);
     });
   });
 }

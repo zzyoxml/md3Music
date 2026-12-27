@@ -261,6 +261,8 @@ class FloatingLyricService : Service() {
             "FlutterSharedPreferences", MODE_PRIVATE,
         ).getBoolean("flutter.settings_dl_allow_horizontal_move", false)
         startForeground(NOTIFICATION_ID, createNotification())
+        // P0-1：静态屏态初值按真实电源状态初始化（避免熄屏中被恢复时误当亮屏）。
+        screenOn = ScreenStateBridge.isScreenOn(this)
         if (!createFloatingView()) {
             Log.w(TAG, "Floating view not created; service stopped")
             MainActivity.completeFloatingStart(false)
@@ -276,13 +278,20 @@ class FloatingLyricService : Service() {
             screenReceiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context?, intent: Intent?) {
                     screenOn = intent?.action != Intent.ACTION_SCREEN_OFF
-                    if (screenOn) statusLyricView?.invalidate()
+                    if (screenOn) {
+                        statusLyricView?.invalidate()
+                        // 亮屏只恢复逐字 32ms 调度，不拿陈旧的 lastPlaybackPosition
+                        // 调 onKaraokePositionSync（偏差 >150ms 会把基准拉回旧位置，
+                        // 画面逐字回跳）；基准交给下一次 Dart 进度同步校正。
+                        lyricText1?.resumeKaraokeTick()
+                    } else {
+                        // 熄屏真正停表：移除逐字重绘调度，避免 32ms 空转唤醒主线程；
+                        // 位置仍按 elapsedRealtime 估算，亮屏后恢复调度即可续上。
+                        lyricText1?.stopKaraokeTick()
+                    }
                     val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
                         .get("kupod_musicdisk_engine") ?: return
-                    io.flutter.plugin.common.MethodChannel(
-                        engine.dartExecutor.binaryMessenger,
-                        "com.kupod.musicdisk/floating_lyric"
-                    ).invokeMethod("screenStateChanged", mapOf("on" to screenOn))
+                    ScreenStateBridge.dispatchScreenState(engine, screenOn)
                 }
             }
             val screenFilter = IntentFilter().apply {
@@ -293,6 +302,10 @@ class FloatingLyricService : Service() {
         } catch (_: Exception) {}
         isRunning = true
         instance = this
+        // P0-1：原生窗口起停事件直接驱动 Dart 恢复链（巡检只做触发兜底）。
+        val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
+            .get("kupod_musicdisk_engine")
+        ScreenStateBridge.dispatchFloatingRunningChanged(engine, true)
     }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -363,15 +376,21 @@ class FloatingLyricService : Service() {
         return START_STICKY
     }
 
-    /// 同进程直达调用入口（MainActivity handler 直接调用，省去 Intent 中转）。
+    /// 同进程直达调用入口（MainActivity / headless 通道直接调用，省去 Intent 中转）。
     /// 与 onStartCommand 分支共用同一实现，保证两条路径行为一致。
     fun handleUpdateLyric(lyric: String, nextLyric: String?, placeholder: String,
                           wordsJson: String, basePosMs: Long) {
-        val parsed = parseWords(wordsJson)
+        handleUpdateLyric(lyric, nextLyric, placeholder, parseWords(wordsJson), basePosMs)
+    }
+
+    /// P0-3：MethodChannel 直调重载——直接接收已解析的逐字时间轴，省掉
+    /// JSONArray 序列化 + parseWords 解析的二次编解码（Intent 路径仍走字符串重载）。
+    fun handleUpdateLyric(lyric: String, nextLyric: String?, placeholder: String,
+                          words: List<WordTiming>, basePosMs: Long) {
         lastLyric = placeholder.ifEmpty { lyric }
-        lastWords = parsed
+        lastWords = words
         lastLyricPosition = basePosMs
-        updateLyric(lyric, nextLyric, placeholder, parsed, basePosMs)
+        updateLyric(lyric, nextLyric, placeholder, words, basePosMs)
     }
 
     fun handleUpdateProgress(pos: Long, dur: Long) {
@@ -1877,6 +1896,11 @@ class FloatingLyricService : Service() {
         isRunning = false
         viewAdded = false
         instance = null
+        // 服务销毁时先停掉逐字 32ms 调度（否则 screenOn 复位后视图可能继续自续）
+        lyricText1?.stopKaraokeTick()
+        val engine = io.flutter.embedding.engine.FlutterEngineCache.getInstance()
+            .get("kupod_musicdisk_engine")
+        ScreenStateBridge.dispatchFloatingRunningChanged(engine, false)
         screenReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Exception) {}
         }
@@ -1949,13 +1973,29 @@ class GradientTextView(context: Context) : TextView(context) {
     private val krcClipPath = Path()
 
     private val karaokeTickRunnable = Runnable {
-        if (!karaokeActive) return@Runnable
-        // 熄屏时悬浮窗必然不可见（锁屏歌词是独立的 LockScreenLyricActivity，
-        // 不用本视图），跳过这次重绘可省掉整条 View 遍历 + 合成。
-        // 时钟不冻结：位置仍按 elapsedRealtime 估算，亮屏后下一拍直接补上正确
-        // 进度，无需额外同步（Dart 侧熄屏停 tick 见 desktop_lyric_service
-        // 的 _tickNeeded / onScreenStateChanged）。
-        if (FloatingLyricService.screenOn) invalidate()
+        // 熄屏由 screenReceiver 调 stopKaraokeTick() 移除调度；这里再过一次
+        // 门控，兜住熄屏瞬间已经在队列里的那一拍，避免它继续自续 32ms。
+        if (!KaraokeTickGate.shouldSchedule(
+                karaokeActive, karaokePaused, FloatingLyricService.screenOn
+            )
+        ) return@Runnable
+        invalidate()
+        scheduleKaraokeTick()
+    }
+
+    /// 熄屏停表：只移除 32ms 重绘调度，保留基准位置与 active/paused 状态
+    /// （estimatedKaraokePos 仍按 elapsedRealtime 推进，亮屏恢复调度即可续上）。
+    fun stopKaraokeTick() {
+        removeCallbacks(karaokeTickRunnable)
+    }
+
+    /// 亮屏恢复调度：不重设基准、不调用 onKaraokePositionSync。
+    /// lastPlaybackPosition 是 Dart 熄屏前推来的旧值，拿它同步会因偏差
+    /// >150ms 把基准拉回旧位置导致逐字回跳；基准交给下一次 Dart 进度同步。
+    fun resumeKaraokeTick() {
+        if (!karaokeActive || karaokePaused) return
+        // 亮屏首帧立即按 elapsedRealtime 估算重绘，随后恢复 32ms 连续调度。
+        invalidate()
         scheduleKaraokeTick()
     }
 
@@ -2024,14 +2064,18 @@ class GradientTextView(context: Context) : TextView(context) {
     }
 
     private fun scheduleKaraokeTick() {
-        if (!karaokeActive || karaokePaused) return
+        // 熄屏 / 暂停 / 非逐字行都不排下一拍；熄屏后亮屏由 resumeKaraokeTick 恢复。
+        if (!KaraokeTickGate.shouldSchedule(
+                karaokeActive, karaokePaused, FloatingLyricService.screenOn
+            )
+        ) return
         removeCallbacks(karaokeTickRunnable)
         // 平滑逐字 sweep：旧实现只在**字边界** postDelayed 一次，两帧之间
         // 没有任何重绘，sungKaraokeWidth 的当前字线性插值根本没机会显示 ——
         // 视觉上就是一个字一个字硬跳（用户反馈"像蹦出来的"）。
         // 改为卡拉OK进行中固定 ~30fps 连续重绘；插值本身是精确的，
-        // 30fps 扫过单个字（200~500ms 宽）完全平滑。熄屏时 tick runnable
-        // 会跳过 invalidate，暂停时这里直接 return，均无空转。
+        // 30fps 扫过单个字（200~500ms 宽）完全平滑。熄屏时 scheduleKaraokeTick
+        // 门控直接 return，暂停时同样 return，均无空转。
         postDelayed(karaokeTickRunnable, 32)
     }
 

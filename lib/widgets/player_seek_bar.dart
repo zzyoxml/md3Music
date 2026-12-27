@@ -5,6 +5,7 @@ import 'dart:ui' show FontFeature, lerpDouble;
 
 import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/scheduler.dart';
 
 import '../core/build_flags.dart';
@@ -38,9 +39,11 @@ final ValueNotifier<bool> kSeekBarWaveEnabled = ValueNotifier<bool>(true);
 ///   [PlayerFrameDriver] 共享 60fps 节拍，AGENTS.md §10），暂停/拖动时
 ///   波幅 250ms 收敛成直线；AM 皮肤全程纯细线。
 ///   [waveEnabled] 为 false 时不起伏（回退开关，见 [kSeekBarWaveEnabled]）。
-/// - 位置**自驱动**：provider 的位置更新只有 ~200ms 一次（5fps），进度条内部
-///   用 [Ticker] 以 30fps 自行累加时间，画面因此连续；每次收到上报就对齐一次
-///   ([_rebase])，并做单调保护避免秒数回跳。倍速由 [speed] 参与推算。
+/// - 位置**自驱动**：provider 的位置更新只有 ~200ms 一次（5fps），经
+///   [positionListenable] 只用来校准内部基准，不重建整个进度条 widget；
+///   进度条内部挂 [PlayerFrameDriver] 共享 60fps 节拍，每 6 拍（≈10Hz）
+///   按真实流逝时间推进展示位置，并与波浪共用同一个订阅，不新增定时器相位。
+///   每次收到上报就对齐一次基准（沿用单调保护避免秒数回跳），倍速由 [speed] 参与推算。
 /// - 拖动过程只更新本地画面与时间数字，**不下发 seek**（连续 seek 会把
 ///   音频层打满导致跟手卡顿），松手时才 seek 一次。
 /// - [climaxStart]/[climaxEnd]（单位秒）非空时叠加高潮区间高亮：MD3 皮肤下
@@ -73,6 +76,8 @@ class PlayerSeekBar extends StatefulWidget {
     this.isPlaying = false,
     this.md3Style = false,
     this.waveEnabled = true,
+    this.positionListenable,
+    this.debugClockMs,
     this.speed = 1.0,
     this.climaxStart,
     this.climaxEnd,
@@ -116,6 +121,16 @@ class PlayerSeekBar extends StatefulWidget {
   /// 播放倍速，用于自驱动推算位置（0.5x / 2x 时进度条不会走错速度）
   final double speed;
 
+  /// 位置校准源（可选）：高频位置上报（provider 的 `positionNotifier`，~5Hz）
+  /// 只用于对齐内部展示基准；宿主**不需要**把它并入 `Listenable.merge` 触发
+  /// 整个进度条 widget 重建。传 null 时退回由宿主重建传入的 [position] 校准。
+  final ValueListenable<Duration>? positionListenable;
+
+  /// 测试专用：单调毫秒时钟。生产走内部 `Stopwatch`（真实流逝时间）；
+  /// widget 测试的假时钟不会推进 `Stopwatch`，由用例注入可控读数驱动 10Hz 推进断言。
+  @visibleForTesting
+  final int Function()? debugClockMs;
+
   /// 高潮区间起止（秒），任一为空则不画高亮
   final double? climaxStart;
   final double? climaxEnd;
@@ -133,7 +148,7 @@ class PlayerSeekBar extends StatefulWidget {
   ///
   /// `Opacity(0)` / `Offstage` 都不会让本控件的自驱动与波浪节拍自己停下来，
   /// 而不可见时持续产帧正是 AGENTS §10.4 第 3/6 条点名的漏电点。
-  /// false 时：不订阅 [PlayerFrameDriver] 共享节拍、2fps 自驱动 Timer 也停掉。
+  /// false 时：不订阅 [PlayerFrameDriver] 共享节拍、进度推进与波浪节拍一并停掉。
   final bool visible;
 
   /// 刻度尺：按下/拖动时在轨道上浮现时间刻线（每 15 秒一道短刻线、每 60 秒
@@ -200,9 +215,8 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   /// 时间行高度（[PlayerSeekBar.height] 减去它就是轨道区高度）
   static const double _labelHeight = PlayerSeekBar.labelRowHeight;
 
-  /// 自驱动帧间隔：2fps（超过这个间隔才重绘进度条与两侧时间，
-  /// 由 120Hz 屏幕节流到低频，只在校对/拖动时才高频）。
-  static const int _frameIntervalMs = 500;
+  /// 进度推进分频：共享节拍是 60fps（16ms），每 6 拍推进一次（≈10Hz）。
+  static const int _progressTickDivisor = 6;
 
   /// 上报位置与推算位置差值超过这个阈值就认为发生了 seek / 切歌，硬重置
   static const int _resyncThresholdMs = 1000;
@@ -221,19 +235,32 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   /// 经 ValueNotifier 只重绘画布，不 setState、不自建 Timer（AGENTS.md §10.3）。
   final ValueNotifier<double> _wavePhase = ValueNotifier(0);
 
-  /// 是否已订阅共享节拍。绑定条件与解绑条件必须双向齐全
-  /// （didUpdateWidget / 拖动 / 收敛 / dispose 四处收口）。
-  bool _waveBound = false;
+  /// 是否已订阅共享节拍（波浪 ∪ 进度 两个判据的并集）。绑定条件与解绑条件
+  /// 必须双向齐全（didUpdateWidget / 拖动 / 收敛 / dispose 四处收口）。
+  bool _driverBound = false;
 
-  /// 相位用单调秒表累加真实 dt：掉帧/后台回来时相位跟得上，不会走慢
+  /// 当前是否由共享节拍推进波浪相位（60fps，仅 MD3 皮肤播放中）
+  bool _waveTickActive = false;
+
+  /// 当前是否由共享节拍推进播放进度（每 [_progressTickDivisor] 拍一次，≈10Hz）
+  bool _progressTickActive = false;
+
+  /// 进度推进分频计数（0.._progressTickDivisor-1）
+  int _progressTickCount = 0;
+
+  /// 进度展示基准：`展示位置 = _progressBaseMs + 真实 elapsed × speed`。
+  /// 挂起/暂停/拖动/校准/seek 时重置基准；不按名义 16ms×6 累加，避免 Timer
+  /// 实测步长偏差造成系统性漂移。
+  int _progressBaseMs = 0;
+  int _progressBaseAtMs = 0;
+
+  /// 单调秒表：波浪相位与进度推进共用，按真实流逝时间推进（掉帧/后台回来
+  /// 不会走慢；基准重置后不会把挂起期间的空档算进去）。
   final Stopwatch _waveClock = Stopwatch()..start();
   int _lastWaveTickMs = 0;
 
   /// 波形相位周期（3s 一循环），与旧波浪版节奏一致
   static const int _wavePeriodMs = 3000;
-
-  /// 2fps 自驱动定时器（进度条与两侧时间按此低频推进）
-  Timer? _timerFrame;
 
   /// 自驱动帧计数：每帧 +1，驱动画布与时间数字重绘（不走 setState）
   final ValueNotifier<int> _frame = ValueNotifier(0);
@@ -273,8 +300,8 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
 
   /// 帧生产是否被挂起：`TickerMode` 关闭或 App 退到后台。
   ///
-  /// 共享节拍与 2fps 自驱动都靠它收口：两者都是 `Timer`，不受 `TickerMode`
-  /// 约束（§10.3），不显式挂起就是「画面看不见、帧照产」（§10.4.3）。
+  /// 共享节拍（波浪 60fps / 进度 10Hz）靠它收口：挂的是 `Timer`，不受
+  /// `TickerMode` 约束（§10.3），不显式挂起就是「画面看不见、帧照产」（§10.4.3）。
   bool get _framesSuspended => _tickerModeMuted || _appSuspended;
 
   /// tv: 遥控调节状态机（懒建，普通构建永不实例化）。
@@ -312,6 +339,8 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
       value: widget.isPlaying ? 1 : 0,
     );
     _displayMs = widget.position.inMilliseconds;
+    _progressBaseMs = _displayMs;
+    _progressBaseAtMs = _nowMs();
     _waveAmp = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 250),
@@ -319,10 +348,14 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
           ? 1.0
           : 0.0,
     );
-    // 波幅收敛到 0 之后再解绑共享节拍：先让波形平滑压平，再停掉帧来源
+    // 波幅收敛到 0 之后再释放波浪节拍（进度节拍如仍在跑则共享驱动保持绑定）
     _waveAmp.addStatusListener((status) {
-      if (status == AnimationStatus.dismissed) _unbindWaveDriver();
+      if (status == AnimationStatus.dismissed) {
+        _waveTickActive = false;
+        _syncDriver();
+      }
     });
+    widget.positionListenable?.addListener(_onPositionReported);
     _syncTicker();
     _syncWave();
   }
@@ -330,6 +363,14 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   @override
   void didUpdateWidget(covariant PlayerSeekBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.positionListenable != widget.positionListenable) {
+      oldWidget.positionListenable?.removeListener(_onPositionReported);
+      widget.positionListenable?.addListener(_onPositionReported);
+    }
+    if (oldWidget.speed != widget.speed) {
+      // 倍速切换：先把展示位置按旧倍速结算到现在，再以新倍速重设基准。
+      _settleProgress(_nowMs(), oldWidget.speed);
+    }
     if (oldWidget.position != widget.position ||
         oldWidget.isPlaying != widget.isPlaying ||
         oldWidget.duration != widget.duration) {
@@ -370,7 +411,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
     }
   }
 
-  /// 共享 `Timer`（2fps 自驱动 + 60fps 波浪节拍）不受 `TickerMode` 约束（§10.3），
+  /// 共享 `Timer`（共享 60fps 节拍上的波浪 / 进度推进）不受 `TickerMode` 约束（§10.3），
   /// 必须自行同步挂起。
   @override
   void didChangeDependencies() {
@@ -401,13 +442,13 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timerFrame?.cancel();
+    widget.positionListenable?.removeListener(_onPositionReported);
     _tapCommitTimer?.cancel();
     // tv: 状态机的 debounce Timer 同属「任何 Timer 都必须在 dispose 里 cancel」
     // （AGENTS §10.4 第 7 条）；控件都没了，不再补 seek，只取消定时。
     _tvStepper?.dispose();
     _tapClock.stop();
-    _unbindWaveDriver();
+    _unbindDriver();
     _expand.dispose();
     _tint.dispose();
     _waveAmp.dispose();
@@ -426,8 +467,12 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
     }
   }
 
+  /// 单调时钟（毫秒）：生产读 [_waveClock] 的真实流逝时间；测试可注入假时钟。
+  int _nowMs() => widget.debugClockMs?.call() ?? _waveClock.elapsedMilliseconds;
+
   /// 只在「MD3 皮肤 + 播放中 + 未拖动 + 可见 + 前台」时起伏；其余状态把波幅
-  /// 动画回 0（压平后再解绑，见 _waveAmp 的 statusListener）。
+  /// 动画回 0（可见时会等压平动画结束，见 _waveAmp 的 statusListener；不可见/
+  /// 挂起时直接钉 0，不占共享节拍也不留跑不完的 ticker）。
   void _syncWave() {
     final shouldWave =
         widget.md3Style &&
@@ -437,59 +482,101 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
         !_dragging &&
         !_framesSuspended;
     if (shouldWave) {
-      _bindWaveDriver();
+      if (!_waveTickActive) _lastWaveTickMs = _nowMs();
+      _waveTickActive = true;
       _waveAmp.forward();
+    } else if (!widget.visible || _framesSuspended) {
+      // 看不见/挂起时 250ms 压平动画既看不到也走不完（TickerMode 静音时
+      // 动画永远不会 dismissed → 共享节拍会一直挂着空转）：立即停掉波浪
+      // 节拍并停住压平动画；重新可见后 _syncWave 会按当时状态继续压平或起波。
+      _waveTickActive = false;
+      _waveAmp.stop();
     } else {
       _waveAmp.reverse();
+      // 本来已经压平：reverse() 的 dismissed 回调未必每个版本都同步触发，
+      // 这里显式收口一次；仍在压平动画中则保持节拍让相位继续推进到结束。
+      if (_waveAmp.value <= 0) _waveTickActive = false;
     }
+    _syncDriver();
   }
 
-  void _bindWaveDriver() {
-    if (_waveBound) return;
-    PlayerFrameDriver.instance.addListener(_onWaveTick);
-    _waveBound = true;
-    _lastWaveTickMs = _waveClock.elapsedMilliseconds;
-  }
-
-  void _unbindWaveDriver() {
-    if (!_waveBound) return;
-    PlayerFrameDriver.instance.removeListener(_onWaveTick);
-    _waveBound = false;
-  }
-
-  /// 共享节拍回调（60fps）：按真实流逝时间推进相位，只通知画布重绘。
-  void _onWaveTick() {
-    final now = _waveClock.elapsedMilliseconds;
-    final dt = now - _lastWaveTickMs;
-    _lastWaveTickMs = now;
-    _wavePhase.value = (_wavePhase.value + dt / _wavePeriodMs) % 1.0;
-  }
-
-  /// 只在「播放中 + 未拖动 + 可见 + 前台 + 时长已知」时跑 2fps Timer，
-  /// 其余状态停住省电
-  void _syncTicker() {
-    final shouldRun =
-        widget.isPlaying &&
-        !_dragging &&
-        widget.visible &&
-        widget.duration > Duration.zero &&
-        !_framesSuspended;
-    if (shouldRun) {
-      // 2fps 自驱动：Timer 周期性累加位置并重绘；暂停/拖动时取消以省电
-      _timerFrame ??= Timer.periodic(
-        Duration(milliseconds: _frameIntervalMs),
-        (_) => _advanceFrame(),
-      );
+  /// 共享节拍订阅的唯一收口：波浪（60fps）或进度（每 6 拍 ≈10Hz）任一需要
+  /// 就绑定一次；两者都不需要时立刻解绑（不留空转 Timer）。
+  void _syncDriver() {
+    final bool need = _waveTickActive || _progressTickActive;
+    if (need) {
+      if (_driverBound) return;
+      final int now = _nowMs();
+      _lastWaveTickMs = now;
+      _progressBaseMs = _displayMs;
+      _progressBaseAtMs = now;
+      _progressTickCount = 0;
+      PlayerFrameDriver.instance.addListener(_onSharedTick);
+      _driverBound = true;
     } else {
-      _timerFrame?.cancel();
-      _timerFrame = null;
+      if (!_driverBound) return;
+      PlayerFrameDriver.instance.removeListener(_onSharedTick);
+      _driverBound = false;
     }
   }
 
-  /// 2fps 自驱动推进：每帧间隔累加一次播放位置，触发画布与两侧时间重绘。
-  void _advanceFrame() {
-    final total = widget.duration.inMilliseconds;
-    var next = _displayMs + (_frameIntervalMs * widget.speed).round();
+  void _unbindDriver() {
+    if (!_driverBound) return;
+    PlayerFrameDriver.instance.removeListener(_onSharedTick);
+    _driverBound = false;
+  }
+
+  /// 共享节拍回调（60fps）：
+  /// - 波浪每拍按真实 dt 推进相位（只重绘画布）；
+  /// - 进度每 [_progressTickDivisor] 拍按真实流逝时间推进一次（≈10Hz）。
+  void _onSharedTick() {
+    final int now = _nowMs();
+    if (_waveTickActive) {
+      final int dt = now - _lastWaveTickMs;
+      _lastWaveTickMs = now;
+      if (dt > 0) {
+        _wavePhase.value = (_wavePhase.value + dt / _wavePeriodMs) % 1.0;
+      }
+    }
+    if (_progressTickActive) {
+      _progressTickCount++;
+      if (_progressTickCount >= _progressTickDivisor) {
+        _progressTickCount = 0;
+        _advanceProgress(now);
+      }
+    }
+  }
+
+  /// 进度自驱动启停判据：播放中 + 未拖动 + 可见 + 前台 + 时长已知。
+  bool get _shouldRunProgress =>
+      widget.isPlaying &&
+      !_dragging &&
+      widget.visible &&
+      widget.duration > Duration.zero &&
+      !_framesSuspended;
+
+  /// 只在「播放中 + 未拖动 + 可见 + 前台 + 时长已知」时推进进度，
+  /// 其余状态停住省电（不再自建 2fps Timer，统一挂共享节拍）。
+  void _syncTicker() {
+    final bool shouldRun = _shouldRunProgress;
+    if (shouldRun == _progressTickActive) return;
+    _progressTickActive = shouldRun;
+    if (shouldRun) _resetProgressBaseline();
+    _syncDriver();
+  }
+
+  void _resetProgressBaseline() {
+    _progressBaseMs = _displayMs;
+    _progressBaseAtMs = _nowMs();
+    _progressTickCount = 0;
+  }
+
+  /// 按真实 elapsed × speed 把展示位置算到 [now]；只在值变化时通知重绘。
+  void _advanceProgress(int now) {
+    final int total = widget.duration.inMilliseconds;
+    final int elapsed = now - _progressBaseAtMs;
+    if (elapsed <= 0) return;
+    int next = _progressBaseMs + (elapsed * widget.speed).round();
     if (next < 0) next = 0;
     if (total > 0 && next > total) next = total;
     if (next == _displayMs) return;
@@ -497,13 +584,37 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
     _frame.value++;
   }
 
+  /// 倍速切换等场景：按旧倍速结算展示位置到现在，再以新基准继续。
+  void _settleProgress(int now, double speed) {
+    final int total = widget.duration.inMilliseconds;
+    final int elapsed = now - _progressBaseAtMs;
+    if (elapsed > 0) {
+      int next = _progressBaseMs + (elapsed * speed).round();
+      if (next < 0) next = 0;
+      if (total > 0 && next > total) next = total;
+      _displayMs = next;
+    }
+    _resetProgressBaseline();
+  }
+
+  /// 位置校准源上报（~5Hz）：只对齐内部展示基准，不重建 widget。
+  void _onPositionReported() {
+    if (!widget.visible) return;
+    final next = widget.positionListenable?.value;
+    if (next == null) return;
+    final int before = _displayMs;
+    _rebaseTo(next.inMilliseconds);
+    if (_displayMs != before && !_framesSuspended) _frame.value++;
+  }
+
   /// 收到新的上报位置：与自驱动的展示位置对齐。
   ///
   /// 单调保护：上报值略小于展示值（音频层上报抖动）且差距在
   /// [_resyncThresholdMs] 以内时保留展示值，避免时间数字来回跳；
-  /// 差距过大（seek / 切歌）或已暂停则直接采用上报值。
-  void _rebase() {
-    final reported = widget.position.inMilliseconds;
+  /// 差距过大（seek / 切歌）或已暂停则直接采用上报值并重设推进基准。
+  void _rebase() => _rebaseTo(widget.position.inMilliseconds);
+
+  void _rebaseTo(int reported) {
     final drift = _displayMs - reported;
     if (widget.isPlaying &&
         !_dragging &&
@@ -512,6 +623,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
       return;
     }
     _displayMs = reported;
+    _resetProgressBaseline();
   }
 
   /// 当前绘制用的进度比例：拖动中用手指位置，否则用自驱动的展示位置
@@ -609,6 +721,7 @@ class _PlayerSeekBarState extends State<PlayerSeekBar>
   /// 落点生效：立即以落点为新的展示位置（seek 回调是异步的，等上报会先闪回旧位置）
   void _applySeek(Duration target) {
     _displayMs = target.inMilliseconds;
+    _resetProgressBaseline();
     _frame.value++;
     widget.onSeekEnd?.call(target);
   }

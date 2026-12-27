@@ -2,7 +2,6 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/services/artwork_quality_gate.dart';
-import 'package:kupod_musicdisk/modules/player/mini_player.dart';
 import 'package:kupod_musicdisk/widgets/player_artwork_image.dart';
 
 /// 飞行封面**纹理预热**（真机定案的笔 A）的回归测试。
@@ -65,21 +64,77 @@ void main() {
       );
     });
 
-    test('转场预热/就绪探测固定使用 400，不提前请求高清', () {
-      final provider = coverPrewarmProviderFor(
-        artworkUri: low,
-        settledLogicalWidth: 336,
-        devicePixelRatio: 3,
+    test('预热/就绪探测跟随音频 ready 门控：未 ready 用 400，ready 后升 1440', () {
+      ImageProvider<Object>? provider() => coverPrewarmProviderFor(
+            artworkUri: low,
+            settledLogicalWidth: 336,
+            devicePixelRatio: 3,
+          );
+      expect(
+        provider(),
+        ResizeImage.resizeIfNeeded(1024, null, CachedNetworkImageProvider(low)),
+      );
+      // 音频 ready 后播放页组件会升级 1440：预热必须同档，否则缓存键错档 = 白预热。
+      artworkHighResolutionAllowed.value = true;
+      expect(
+        provider(),
+        ResizeImage.resizeIfNeeded(1024, null, CachedNetworkImageProvider(high)),
+      );
+      // 用户开「仅 400」时组件回 400，预热跟着回 400。
+      artwork400OnlyEnabled.value = true;
+      expect(
+        provider(),
+        ResizeImage.resizeIfNeeded(1024, null, CachedNetworkImageProvider(low)),
+      );
+    });
+
+    test('占位预热只服务 Android 高清装载期：gate 关闭时不需要', () async {
+      String? placeholderKey() => coverPrewarmKeyFor(
+            artworkUri: low,
+            settledLogicalWidth: 336,
+            devicePixelRatio: 3,
+            lowResPlaceholder: true,
+          );
+      // gate=false：主请求就是 400，无独立占位键。
+      expect(placeholderKey(), isNull);
+      expect(
+        coverPrewarmProviderFor(
+          artworkUri: low,
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+          lowResPlaceholder: true,
+        ),
+        isNull,
       );
       expect(
-        provider,
-        ResizeImage.resizeIfNeeded(
-          1024,
-          null,
-          CachedNetworkImageProvider(low),
+        await prewarmPlayerArtworkTexture(
+          artworkUri: low,
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+          lowResPlaceholder: true,
         ),
+        'skip:placeholder-not-needed',
       );
-      expect(provider, isNot(CachedNetworkImageProvider(high)));
+      // gate=true：主请求 1440，占位图是 400 源 + 同档位。
+      artworkHighResolutionAllowed.value = true;
+      expect(placeholderKey(), '$low@1024');
+      expect(
+        coverPrewarmProviderFor(
+          artworkUri: low,
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+          lowResPlaceholder: true,
+        ),
+        ResizeImage.resizeIfNeeded(1024, null, CachedNetworkImageProvider(low)),
+      );
+      expect(
+        coverPrewarmKeyFor(
+          artworkUri: low,
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        '$high@1024',
+      );
     });
 
     testWidgets('组件先请求 400，音频 ready 后才升级 1440；小封面不升级', (
@@ -189,6 +244,101 @@ void main() {
         rendered,
         reason: '预热键与渲染键不同 = 白解一份大图，转场里那笔上传照付',
       );
+
+      // 切歌后音频 ready（gate=true）组件升 1440：预热键必须同步升到 1440 档。
+      const kugouLow =
+          'https://imge.kugou.com/stdmusic/400/20250619/20250619063312370660.jpg';
+      artworkHighResolutionAllowed.value = true;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 3.0),
+            child: Center(
+              child: SizedBox(
+                width: width,
+                height: width,
+                child: PlayerArtworkImage(
+                  key: const ValueKey('gate-true'),
+                  artworkUri: kugouLow,
+                  fallbackFilePath: null,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      const kugouHigh =
+          'https://imge.kugou.com/stdmusic/1440/20250619/20250619063312370660.jpg';
+      final hdImage = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      expect(hdImage.imageUrl, kugouHigh);
+      expect(hdImage.memCacheWidth, 1024);
+      final hdPrewarm =
+          coverPrewarmProviderFor(
+                artworkUri: kugouLow,
+                settledLogicalWidth: width,
+                devicePixelRatio: 3.0,
+              )
+              as ResizeImage;
+      expect(hdPrewarm.width, hdImage.memCacheWidth, reason: '预热与渲染必须同解码档');
+      expect(
+        (hdPrewarm.imageProvider as CachedNetworkImageProvider).url,
+        hdImage.imageUrl,
+        reason: '音频 ready 后组件请求 1440，预热若还停在 400 就是错档白预热',
+      );
+      // Android 高清装载期间的 400 占位图键（_originalNetworkCover）也同档可预热。
+      final placeholderPrewarm =
+          coverPrewarmProviderFor(
+                artworkUri: kugouLow,
+                settledLogicalWidth: width,
+                devicePixelRatio: 3.0,
+                lowResPlaceholder: true,
+              )
+              as ResizeImage;
+      expect(placeholderPrewarm.width, hdImage.memCacheWidth);
+      expect(
+        (placeholderPrewarm.imageProvider as CachedNetworkImageProvider).url,
+        kugouLow,
+      );
+      final placeholder = hdImage.placeholder!(
+        tester.element(find.byType(CachedNetworkImage)),
+        '',
+      );
+      expect(placeholder, isA<Image>(), reason: 'Android 高清装载期先画 400 占位图');
+    });
+
+    testWidgets('decodeLogicalWidth：暂停态 0.85× 视觉盒子仍按布局满尺寸解码', (
+      tester,
+    ) async {
+      // 布局 400 × dpr 2 = 800 → 1024 档；若按 0.85× 视觉盒子（340 × 2 = 680）
+      // 就掉到 768 档，落地换手时播放页真实封面（1024 档）无法命中。
+      const layoutWidth = 400.0;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(devicePixelRatio: 2.0),
+            child: Center(
+              child: SizedBox(
+                width: layoutWidth * 0.85,
+                height: layoutWidth * 0.85,
+                child: PlayerArtworkImage(
+                  artworkUri: url,
+                  fallbackFilePath: null,
+                  fit: BoxFit.cover,
+                  decodeLogicalWidth: layoutWidth,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      final rendered =
+          tester.widget<Image>(find.byType(Image)).image as ResizeImage;
+      expect(rendered.width, 1024);
     });
 
     test('不该预热的源一律返回 null，而不是解一份不同键的图', () {
@@ -239,62 +389,80 @@ void main() {
     });
   });
 
-  group('触发闸门：不展开过播放页就不预付', () {
-    const settled = Rect.fromLTWH(180, 400, 336, 336);
-
-    test('本会话还没展开过播放页（settledRect 为 null）→ 不预热', () {
+  group('预热键（供协调器去重 / 重试）', () {
+    test('无 uri / 内嵌源 / 不存在文件拿不到键', () {
       expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: url, alreadyPrewarmedUri: null, settledRect: null),
-        isFalse,
-        reason: 'settled 档解码一张封面约 4MB 驻留，从不进播放页的用户不该背；'
-            '而且没有 settledRect 就算不出飞行层那一档的精确宽度，白解一份不同键的图',
+        coverPrewarmKeyFor(
+          artworkUri: null,
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        isNull,
+      );
+      expect(
+        coverPrewarmKeyFor(
+          artworkUri: '',
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        isNull,
+      );
+      expect(
+        coverPrewarmKeyFor(
+          artworkUri: 'local:///sdcard/Music/a.mp3',
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        isNull,
+      );
+      expect(
+        coverPrewarmKeyFor(
+          artworkUri: 'content://media/external/audio/albumart/1',
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        isNull,
+      );
+      expect(
+        coverPrewarmKeyFor(
+          artworkUri: 'file:///does/not/exist.jpg',
+          settledLogicalWidth: 336,
+          devicePixelRatio: 3,
+        ),
+        isNull,
       );
     });
 
-    test('展开过、且是本会话里这首歌的第一次 → 预热', () {
-      expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: url, alreadyPrewarmedUri: null, settledRect: settled),
-        isTrue,
+    test('键 = URL@档位：同档不同宽同键，跨档换键，与 provider 同源', () {
+      final key = coverPrewarmKeyFor(
+        artworkUri: url,
+        settledLogicalWidth: 336,
+        devicePixelRatio: 3,
       );
-    });
-
-    test('同一首歌反复 build 不重复调度', () {
+      expect(key, '$url@1024');
       expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: url,
-            alreadyPrewarmedUri: url,
-            settledRect: settled),
-        isFalse,
-      );
-    });
-
-    test('没有封面 uri 时什么都不做（占位符不占缓存）', () {
-      expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: null,
-            alreadyPrewarmedUri: null,
-            settledRect: settled),
-        isFalse,
+        coverPrewarmKeyFor(
+          artworkUri: url,
+          settledLogicalWidth: 340,
+          devicePixelRatio: 3,
+        ),
+        key,
       );
       expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: '',
-            alreadyPrewarmedUri: null,
-            settledRect: settled),
-        isFalse,
+        coverPrewarmKeyFor(
+          artworkUri: url,
+          settledLogicalWidth: 250,
+          devicePixelRatio: 3,
+        ),
+        '$url@768',
       );
-    });
-
-    test('终点矩形宽度为 0（页面还没真正布局）也不预热', () {
-      expect(
-        shouldPrewarmCoverTexture(
-            artworkUri: url,
-            alreadyPrewarmedUri: null,
-            settledRect: Rect.zero),
-        isFalse,
-      );
+      final provider = coverPrewarmProviderFor(
+        artworkUri: url,
+        settledLogicalWidth: 336,
+        devicePixelRatio: 3,
+      ) as ResizeImage;
+      expect(provider.width, 1024);
+      expect(key, '$url@${provider.width}');
     });
   });
 }
