@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/glass/glass_mode.dart';
-import 'package:kupod_musicdisk/core/layout/bottom_chrome_dimens.dart';
 import 'package:kupod_musicdisk/core/layout/bottom_chrome_scope.dart';
 import 'package:kupod_musicdisk/core/layout/glass_dock_raise.dart';
 import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
@@ -24,7 +23,6 @@ void main() {
     required bool glass,
     required bool hasBottomChrome,
     required double collapse,
-    required bool includeCapsule,
   }) async {
     await usePortrait(tester);
     kLiquidGlassEnabled.value = glass;
@@ -35,10 +33,7 @@ void main() {
         bottomChromeCollapse: collapse,
         child: Builder(
           builder: (context) => Text(
-            floatingPlayerBottomAvoidance(
-              context,
-              includeCapsule: includeCapsule,
-            ).toString(),
+            floatingPlayerBottomAvoidance(context).toString(),
           ),
         ),
       ),
@@ -56,8 +51,7 @@ void main() {
       await pumpAvoidance(tester,
           glass: false,
           hasBottomChrome: true,
-          collapse: 0.0,
-          includeCapsule: false),
+          collapse: 0.0),
       '0.0',
     );
   });
@@ -69,20 +63,8 @@ void main() {
       await pumpAvoidance(tester,
           glass: true,
           hasBottomChrome: true,
-          collapse: 0.5,
-          includeCapsule: false),
+          collapse: 0.5),
       dock.toString(),
-    );
-  });
-
-  testWidgets('includeCapsule：叠加胶囊高度 76dp', (tester) async {
-    expect(
-      await pumpAvoidance(tester,
-          glass: true,
-          hasBottomChrome: true,
-          collapse: 0.0,
-          includeCapsule: true),
-      (dock + BottomChromeDimens.discReservedBottom).toString(),
     );
   });
 
@@ -91,39 +73,30 @@ void main() {
       await pumpAvoidance(tester,
           glass: true,
           hasBottomChrome: false,
-          collapse: 1.0,
-          includeCapsule: true),
-      BottomChromeDimens.discReservedBottom.toString(),
+          collapse: 1.0),
+      '0.0',
     );
   });
 
   /// 宽屏同排（玻璃 + 宽 > 高）：胶囊与 Dock 并排坐在同一段 Dock 槽位里，
-  /// 页面只需按 `MediaQuery.padding.bottom` 避让一次 —— 两种口径都恒返 0，
+  /// 页面只需按 `MediaQuery.padding.bottom` 避让一次 —— 恒返 0，
   /// 否则列表底部会露出一整条空带（见 `glass_wide_row.dart`）。
-  testWidgets('宽屏同排：避让恒零（含 includeCapsule）', (tester) async {
+  testWidgets('宽屏同排：避让恒零', (tester) async {
     tester.view.devicePixelRatio = 3.0;
     tester.view.physicalSize = const Size(1280 * 3, 800 * 3);
     addTearDown(tester.view.reset);
     kLiquidGlassEnabled.value = true;
     glassDockSlotHeight = dock;
-    for (final include in [false, true]) {
-      await tester.pumpWidget(MaterialApp(
-        home: BottomChromeScope(
-          hasBottomChrome: true,
-          bottomChromeCollapse: 0,
-          child: Builder(
-            builder: (context) => Text(
-              floatingPlayerBottomAvoidance(context, includeCapsule: include)
-                  .toString(),
-            ),
-          ),
+    await tester.pumpWidget(MaterialApp(
+      home: BottomChromeScope(
+        hasBottomChrome: true,
+        bottomChromeCollapse: 0,
+        child: Builder(
+          builder: (context) =>
+              Text(floatingPlayerBottomAvoidance(context).toString()),
         ),
-      ));
-      expect(
-        tester.widget<Text>(find.byType(Text)).data,
-        '0.0',
-        reason: 'includeCapsule=$include',
-      );
-    }
+      ),
+    ));
+    expect(tester.widget<Text>(find.byType(Text)).data, '0.0');
   });
 }

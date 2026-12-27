@@ -125,8 +125,8 @@ void main() {
     await confirmSwitch(tester);
     expect(find.text('账号管理'), findsOneWidget);
 
-    // 面板挂在嵌套 Navigator；模拟用户在请求等待期间主动关闭它。
-    nestedNavigatorKey.currentState!.pop();
+    // 面板挂在根 Navigator；模拟用户在请求等待期间主动关闭它。
+    Navigator.of(tester.element(find.text('账号管理'))).pop();
     await pumpRouteAnimations(tester);
     expect(find.text('账号管理'), findsNothing);
     pendingSwitch.complete(SwitchAccountResult.success);

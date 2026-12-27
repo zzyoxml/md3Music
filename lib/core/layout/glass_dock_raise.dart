@@ -22,8 +22,8 @@ library;
 import 'package:flutter/widgets.dart';
 
 import '../glass/glass_mode.dart';
-import 'bottom_chrome_dimens.dart';
 import 'bottom_chrome_scope.dart';
+import 'covered_navigation.dart' show RootNavigationScope;
 import 'glass_wide_row.dart';
 import 'responsive_layout.dart';
 
@@ -81,45 +81,31 @@ double resolveSmoothBottomInset({
   return ambient > ideal ? ambient : ideal;
 }
 
-/// 求当前悬浮播放器底部 UI 应避让的高度（dp）。
+/// 求页面底部元素应为玻璃 Dock 避让的高度（dp）。
 ///
-/// 供被悬浮胶囊（及其下方的玻璃 Dock）压住的页面底部元素 / 玻璃弹层使用：
 /// - 玻璃关、TV / 桌面 → 0，逐像素回落现状；
-/// - 玻璃开且有悬浮胶囊时，返回 [resolveGlassDockRaise] 的连续抬升量；
-///   [includeCapsule] 为 true 时再叠加胶囊自身高度
-///   [BottomChromeDimens.discReservedBottom]。
+/// - 玻璃开时返回 [resolveGlassDockRaise] 的连续抬升量；
+/// - 底栏放在一级页里时（手机直向）→ 0：页面的 `padding.bottom` 已含 Dock 高度。
 ///
-/// **[includeCapsule] 的前提是胶囊真的悬在消费方之上**：壳层宿主把胶囊悬在
-/// 内层导航器之上，页面列表类消费方与推在内层导航器的弹层天然满足；推在
-/// 根导航器上的弹层（播放页等根路由页）会盖住胶囊，胶囊项必须归零 ——
-/// 判定见 `glass_sheet.dart` 的 `capsuleOverSheet`（弹层导航器身份 +
-/// 胶囊可见条件），调用方先判再传，勿无条件传 true。
-///
-/// [context] 必须是**能看到 BottomChromeScope 的调用方页面 context**（壳层
-/// 内部）。弹层 route 的 context 不在该 scope 内、读到的 collapse 恒为 1
-/// （→ 抬升归零），务必在 `_showGlassSheet` 这类调用点取值后传进去。
-double floatingPlayerBottomAvoidance(
-  BuildContext context, {
-  bool includeCapsule = false,
-}) {
+/// [context] 必须能看到 BottomChromeScope（壳层内部的页面）。底部弹层开在根
+/// Navigator、盖住 Dock 与悬浮播放器，不需要避让（见 `sheetNavigatorOf`）。
+double floatingPlayerBottomAvoidance(BuildContext context) {
   if (!(kLiquidGlassSupported && kLiquidGlassEnabled.value)) return 0.0;
   // 宽屏同排（玻璃 + 宽 > 高）：胶囊与 Dock 并排坐在同一段槽位里，页面只需要
   // 按 `MediaQuery.padding.bottom`（= Dock 槽位高）避让**一次**。再叠一份抬升
   // 或胶囊高就是双份空白（列表底部露出一整条空带）。
   if (glassWideRowActive(MediaQuery.sizeOf(context))) return 0.0;
+  if (RootNavigationScope.paddingIncludesNavigation(context)) return 0.0;
   // 快照读数（getElementFor… 不建依赖）：本函数既会在 build 里调用，也会在
   // 弹层 onTap 这类事件回调里调用；后者用 dependOn… 会在 debug 下触发断言。
   final BottomChromeState chrome = BottomChromeScope.collapseStateOf(context);
   final double collapse = chrome.animation?.value ??
       (chrome.hasBottomChrome ? 0.0 : 1.0);
-  final double raise = resolveGlassDockRaise(
+  return resolveGlassDockRaise(
     glassShell: true,
     chromeCollapse: collapse,
     dockSlotHeight: glassDockSlotHeight,
   );
-  return includeCapsule
-      ? raise + BottomChromeDimens.discReservedBottom
-      : raise;
 }
 
 /// 求当前应施加给悬浮元素的**玻璃 Dock 抬升量**（dp）。

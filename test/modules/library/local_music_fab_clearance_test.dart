@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/core/glass/glass_mode.dart';
 import 'package:kupod_musicdisk/core/layout/bottom_chrome_scope.dart';
+import 'package:kupod_musicdisk/core/layout/covered_navigation.dart';
+import 'package:kupod_musicdisk/core/layout/glass_dock_raise.dart';
 import 'package:kupod_musicdisk/core/layout/responsive_layout.dart';
+import 'package:kupod_musicdisk/core/services/desktop_lyric_service.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/modules/library/library_page.dart';
 import 'package:kupod_musicdisk/modules/player/secondary_mini_player.dart';
@@ -36,6 +41,9 @@ class _Player extends PlayerProvider {
 /// 主页场景下的 FAB 与悬浮胶囊几何：加号必须完整露在胶囊之上，
 /// 不被遮挡（玻璃开启、Dock 槽位高 94 的机型等效口径）。
 void main() {
+  // 常驻计时器放到测试区之外，否则测试结束时会被当成泄漏。
+  Zone.root.run<void>(() => DesktopLyricService.instance);
+
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     installFakeSecureStorage();
@@ -138,6 +146,77 @@ void main() {
       viewportBottom - fab.bottom,
       greaterThanOrEqualTo(94 + 64 + 8),
       reason: '加号应完整露出在悬浮胶囊之上：fab=$fab',
+    );
+  });
+
+  // 手機直向的真實外殼：底欄放在一級頁裡，頁面的底部留白已含 Dock 高度，
+  // 加號與列表都不能再加一次。
+  testWidgets('玻璃开：底栏在一级页里时，加号贴着胶囊，不会浮高一截', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 869);
+    tester.view.padding = const FakeViewPadding(top: 30, bottom: 24);
+    tester.view.viewPadding = const FakeViewPadding(top: 30, bottom: 24);
+    addTearDown(tester.view.reset);
+    kHideNavBarOnSecondaryPages.value = true;
+    kSecondaryCoverProgress.value = 0;
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider(create: (_) => LibraryProvider()),
+          ChangeNotifierProvider<PlayerProvider>(create: (_) => _Player()),
+          ChangeNotifierProvider(create: (_) => LocalFavoritesProvider()),
+          ChangeNotifierProvider(create: (_) => TabConfigProvider()),
+          ChangeNotifierProvider(create: (_) => CarModeProvider()),
+          ChangeNotifierProvider(create: (_) => DeviceProvider()),
+          ChangeNotifierProvider(create: (_) => ThemeProvider()),
+        ],
+        child: MaterialApp(
+          home: ResponsiveScaffold(
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.home), label: '甲'),
+              NavigationDestination(icon: Icon(Icons.search), label: '乙'),
+            ],
+            railDestinations: const [
+              NavigationRailDestination(
+                icon: Icon(Icons.home),
+                label: Text('甲'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.search),
+                label: Text('乙'),
+              ),
+            ],
+            drawerDestinations: const [],
+            selectedIndex: 0,
+            onDestinationSelected: (_) {},
+            hideNavigation: false,
+            secondaryCover: kSecondaryCoverProgress,
+            body: const SecondaryMiniPlayerHost(
+              ownsBottomBar: true,
+              tabId: 'library',
+              child: ActiveTabScope(
+                tabId: 'library',
+                child: RootPageChrome(
+                  tabId: 'library',
+                  child: TickerMode(enabled: false, child: LibraryPage()),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle(const Duration(seconds: 5));
+
+    final fab = tester.getRect(find.byTooltip('扫描本地音乐'));
+    final capsule = tester.getRect(find.byType(SecondaryMiniPlayer));
+    expect(capsule.top - fab.bottom, inInclusiveRange(8, 32));
+
+    // 列表等用的共用避讓量也不得重複計入。
+    expect(
+      floatingPlayerBottomAvoidance(tester.element(find.byType(LibraryPage))),
+      0,
     );
   });
 }

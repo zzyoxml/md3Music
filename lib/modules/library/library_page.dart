@@ -13,6 +13,7 @@ import '../../core/platform_capabilities.dart';
 import '../../core/services/folder_picker_service.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/layout/bottom_chrome_scope.dart';
+import '../../core/layout/covered_navigation.dart' show RootNavigationScope;
 import '../../core/layout/floating_chrome_drop.dart';
 import '../../core/layout/glass_dock_raise.dart';
 import '../../core/layout/page_title_alignment.dart';
@@ -868,8 +869,12 @@ class _LibraryPageState extends State<LibraryPage>
         );
     // 液态玻璃：悬浮胶囊被抬高一整段 Dock 槽位高，按钮避让同量叠加，
     // 否则胶囊压住加号（与悬浮播放器同一份连续抬升口径，含收起过渡）。
+    // 底栏放在一级页里时（手机直向），playerInset 已含这段高度，不能再加。
     final glassRaise = resolveGlassDockRaise(
-      glassShell: kLiquidGlassSupported && kLiquidGlassEnabled.value,
+      glassShell:
+          kLiquidGlassSupported &&
+          kLiquidGlassEnabled.value &&
+          !RootNavigationScope.paddingIncludesNavigation(context),
       chromeCollapse: BottomChromeScope.chromeCollapseOf(context),
       dockSlotHeight: glassDockSlotHeight,
     );

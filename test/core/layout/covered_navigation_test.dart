@@ -77,6 +77,7 @@ void main() {
     Widget Function()? second,
     bool twoPane = false,
     bool list = false,
+    NavigationDestinationLabelBehavior? labels,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -100,6 +101,7 @@ void main() {
         ],
         child: MaterialApp(
           theme: ThemeData(
+            navigationBarTheme: NavigationBarThemeData(labelBehavior: labels),
             pageTransitionsTheme: const PageTransitionsTheme(
               builders: {
                 TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
@@ -383,6 +385,56 @@ void main() {
     expect(disc(), findsNothing);
   });
 
+  for (final hide in [true, false]) {
+    testWidgets('長按底欄項目：名稱浮在播放器上面，不被蓋住 hide=$hide', (tester) async {
+      kHideNavBarOnSecondaryPages.value = hide;
+      await pumpApp(
+        tester,
+        labels: NavigationDestinationLabelBehavior.onlyShowSelected,
+      );
+      // 目前頁的名稱已經在底欄上，長按不再重複提示。
+      await tester.longPress(
+        find.descendant(of: navBar, matching: find.byIcon(Icons.home)),
+      );
+      await tester.pump();
+      expect(find.text('甲'), findsOneWidget);
+
+      final item = find.descendant(
+        of: navBar,
+        matching: find.byIcon(Icons.search),
+      );
+      await tester.longPress(item);
+      await tester.pump();
+
+      final tip = find.text('乙');
+      expect(tip, findsOneWidget);
+      double opacity() => tester
+          .widget<FadeTransition>(
+            find.ancestor(of: tip, matching: find.byType(FadeTransition)).first,
+          )
+          .opacity
+          .value;
+      expect(opacity(), 0);
+      await tester.pump(const Duration(milliseconds: 75));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(opacity(), 1);
+      // 提示畫在根 Overlay：與播放器重疊也在它上面。
+      final theater = _theaterOf(tester.renderObject(tip));
+      expect(theater, isNotNull);
+      expect(theater, same(_theaterOf(tester.renderObject(disc()))));
+      expect(tester.getRect(tip).bottom, lessThan(navRect(tester).top + 8));
+
+      // 放開 1.5 秒後淡出，播完才移除。
+      await tester.pump(const Duration(milliseconds: 1500));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(opacity(), inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(tip, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('切換 tab 時底欄搬到新分頁，只有一份', (tester) async {
     await pumpApp(tester);
     await tester.tap(find.text('乙'));
@@ -631,6 +683,16 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+/// [object] 所在的 Overlay 的 render object。
+RenderObject? _theaterOf(RenderObject object) {
+  RenderObject? parent = object.parent;
+  while (parent != null &&
+      !parent.runtimeType.toString().contains('RenderTheater')) {
+    parent = parent.parent;
+  }
+  return parent;
 }
 
 class _Host extends StatefulWidget {
