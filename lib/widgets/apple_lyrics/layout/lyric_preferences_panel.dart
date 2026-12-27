@@ -281,7 +281,9 @@ class LyricPreferencesPanel extends StatelessWidget {
     BuildContext context,
     LyricPreferences prefs,
   ) async {
-    final path = await CustomFontLoader.pickFontFile();
+    final path = await CustomFontLoader.pickFontFile(
+      fileName: CustomFontLoader.lyricFontFileName,
+    );
     if (path == null) {
       // 用户取消
       if (!context.mounted) return;

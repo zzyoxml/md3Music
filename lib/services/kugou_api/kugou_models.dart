@@ -43,8 +43,10 @@ Future<void> warmLoudnessCache() async {
 Future<void> _persistLoudnessCache() async {
   try {
     final prefs = await SharedPreferences.getInstance();
+    // 新条目在尾部，截断须保留尾部，否则满额后永远只存最早的一批。
+    final overflow = kugouUrlLoudness.length - _kugouLoudnessMax;
     final entries = kugouUrlLoudness.entries
-        .take(_kugouLoudnessMax)
+        .skip(overflow > 0 ? overflow : 0)
         .map((e) => {'u': e.key, 'l': e.value.lufs, 'p': e.value.peak})
         .toList();
     await prefs.setString(_kugouLoudnessPrefsKey, jsonEncode(entries));
@@ -594,8 +596,12 @@ class KugouSongDetail {
     }) {
       if (raw is! List) return const [];
       final out = <SongArtistCredit>[];
-      for (final s in raw) {
-        if (s is! Map) continue;
+      for (final entry in raw) {
+        if (entry is! Map) continue;
+        // `/artist/audios/new` 与 `/krm/audio` 的 authors 把歌手本体放在 `base` 里；
+        // 不剥这层会丢掉整份署名，合唱曲就可能跳错歌手页。
+        final base = entry['base'];
+        final s = base is Map ? base : entry;
         // 键集保持各自源的历史口径：Singers/singerinfo 只认 name/id，
         // 不把 kmr 的 author_name 混进来（否则会改变既有「退回顶层 SingerName」行为）。
         final id = (authors ? (s['author_id'] ?? '') : (s['id'] ?? ''))
@@ -944,6 +950,20 @@ class KugouPlayUrl {
     final source = data is Map<String, dynamic>
         ? {...json, ...data}
         : json;
+    // `/song/url/new` 把响度放在 info 里；外层同名字段优先。
+    final info = source['info'];
+    final loudness = info is Map
+        ? {...Map<String, dynamic>.from(info), ...source}
+        : source;
+    double? inRange(double? value, double min, double max) =>
+        value != null && value >= min && value <= max ? value : null;
+    // 上游未分析时以 0 占位；合法响度必在 (-70, 0) LUFS，当真会误压约 14 dB。
+    final rawLufs = _optDouble(loudness['volume'] ?? loudness['volume_lufs']);
+    final lufs = rawLufs != null && rawLufs > -70 && rawLufs < 0
+        ? rawLufs
+        : null;
+    final peak = _optDouble(loudness['volume_peak'] ?? loudness['volumePeak']);
+    final gain = _optDouble(loudness['volume_gain'] ?? loudness['volumeGain']);
     dynamic rawUrl = json['url'] ?? json['play_url'] ?? '';
     String url;
     if (rawUrl is List && rawUrl.isNotEmpty) {
@@ -975,9 +995,9 @@ class KugouPlayUrl {
       ),
       quality: _str(json['quality'] ?? '128'),
       isTrial: isTrial,
-      volumeLufs: _optDouble(source['volume'] ?? source['volume_lufs']),
-      volumePeakDb: _optDouble(source['volume_peak'] ?? source['volumePeak']),
-      volumeGainDb: _optDouble(source['volume_gain'] ?? source['volumeGain']),
+      volumeLufs: lufs,
+      volumePeakDb: lufs == null ? null : inRange(peak, -120, 24),
+      volumeGainDb: lufs == null ? null : inRange(gain, -24, 24),
     ).. _rememberLoudness();
   }
 
@@ -4029,8 +4049,9 @@ int? _listenItemPlayCount(Map<String, dynamic> item) {
 }
 
 /// 播放时间候选字段 → 归一化为秒级时间戳（≤10 位视为秒，>10 位视为毫秒）。
+/// `ot` 是酷狗真正的播放時間，必須最先讀；其餘只在它缺失時兜底，以免排序被帶偏。
 int _listenItemTimestampSec(Map<String, dynamic> item) {
-  for (final key in const ['timestamp', 'time', 'ot', 'play_time', 'last_time']) {
+  for (final key in const ['ot', 'play_time', 'last_time', 'timestamp', 'time']) {
     final v = item[key];
     final n = v is num
         ? v.toInt()

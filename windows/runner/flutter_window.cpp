@@ -19,6 +19,8 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "audio_input_devices.h"
 #include "caption_snap.h"
+#include "loudness_analyzer.h"
+#include "utils.h"
 #include "resource.h"
 #include "window_corner.h"
 #include "window_placement.h"
@@ -952,6 +954,21 @@ bool FlutterWindow::OnCreate() {
         }
         result->NotImplemented();
       });
+  loudness_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.kupod.musicdisk/automix_analysis",
+          &flutter::StandardMethodCodec::GetInstance());
+  loudness_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "measureLoudness") {
+          StartLoudnessMeasurement(call.arguments(), std::move(result));
+          return;
+        }
+        result->NotImplemented();
+      });
   // 听歌识曲的系统声音内录：设备环回采默认渲染端点的系统混音。
   // **不能复用频谱的进程环回**——那只采本进程，用户在浏览器/其他播放器里
   // 放的声音会全漏掉（识曲最常见的场景恰恰是识别别处放的音乐）。
@@ -1137,6 +1154,9 @@ void FlutterWindow::OnDestroy() {
   // 已排队的 WM_APP 频谱消息会随窗口销毁被丢弃，帧数据是成员变量，无泄漏。
   spectrum_capture_.Stop();
   system_audio_capture_.Stop();
+  loudness_cancelled_ = true;
+  if (loudness_thread_.joinable()) loudness_thread_.join();
+  loudness_reply_.reset();
   {
     std::lock_guard<std::mutex> lock(spectrum_frame_mutex_);
     spectrum_frame_pending_ = false;
@@ -1144,6 +1164,7 @@ void FlutterWindow::OnDestroy() {
   }
   spectrum_channel_.reset();
   system_audio_channel_.reset();
+  loudness_channel_.reset();
   audio_input_channel_.reset();
   lyric_channel_.reset();
   tray_channel_.reset();
@@ -1173,6 +1194,63 @@ void FlutterWindow::HandleSpectrumFrame() {
       "onFft", std::make_unique<flutter::EncodableValue>(payload));
 }
 
+void FlutterWindow::StartLoudnessMeasurement(
+    const flutter::EncodableValue* arguments,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  std::wstring path;
+  if (const auto* args = std::get_if<flutter::EncodableMap>(arguments)) {
+    const auto it = args->find(flutter::EncodableValue("path"));
+    if (it != args->end()) {
+      if (const auto* value = std::get_if<std::string>(&it->second)) {
+        path = Wide(*value);
+      }
+    }
+  }
+  if (path.empty()) {
+    result->Error("BAD_ARGS", "path is required");
+    return;
+  }
+  if (loudness_reply_) {
+    result->Error("BUSY", "another file is being measured");
+    return;
+  }
+  // 上一首已回覆，執行緒必定跑完，這裡的 join 不會等待。
+  if (loudness_thread_.joinable()) loudness_thread_.join();
+  // Win32Window::Create 會先走一次 OnDestroy，旗標不能沿用。
+  loudness_cancelled_ = false;
+  loudness_reply_ = std::move(result);
+  loudness_thread_ = std::thread([this, path, hwnd = GetHandle()] {
+    // 只用空閒的 CPU 時間，不與播放和介面搶。
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    const auto measured = MeasureFileLoudness(path, loudness_cancelled_);
+    {
+      std::lock_guard<std::mutex> lock(loudness_mutex_);
+      loudness_result_ = measured;
+    }
+    ::PostMessageW(hwnd, kLoudnessDoneMessage, 0, 0);
+  });
+}
+
+void FlutterWindow::HandleLoudnessDone() {
+  if (!loudness_reply_) return;
+  std::optional<LoudnessMeter::Result> measured;
+  {
+    std::lock_guard<std::mutex> lock(loudness_mutex_);
+    measured.swap(loudness_result_);
+  }
+  const auto reply = std::move(loudness_reply_);
+  if (!measured) {
+    reply->Success();
+    return;
+  }
+  flutter::EncodableMap payload;
+  payload[flutter::EncodableValue("lufs")] =
+      flutter::EncodableValue(measured->lufs);
+  payload[flutter::EncodableValue("peakDb")] =
+      flutter::EncodableValue(measured->peak_db);
+  reply->Success(flutter::EncodableValue(payload));
+}
+
 void FlutterWindow::NotifyWindowVisibility() {
   if (!tray_channel_) return;
   const HWND hwnd = GetHandle();
@@ -1194,6 +1272,10 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               LPARAM const lparam) noexcept {
   if (message == kSpectrumFrameMessage) {
     HandleSpectrumFrame();
+    return 0;
+  }
+  if (message == kLoudnessDoneMessage) {
+    HandleLoudnessDone();
     return 0;
   }
   if (kTaskbarCreatedMessage != 0 && message == kTaskbarCreatedMessage) {

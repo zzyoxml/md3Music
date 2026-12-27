@@ -37,6 +37,11 @@ class UsbAudioDevice private constructor(private val context: Context) {
      *  否则内核驱动无法重新绑定 → 其他 App（及本 App 的 AudioTrack）都无法使用 DAC。 */
     private val claimedInterfaces: MutableList<UsbInterface> = mutableListOf()
 
+    /** AudioControl 接口号，即实体控制请求 wIndex 的低字节。HID 排在前面的 DAC
+     *  （如 iBasso DC03 Pro）为 1，不能写死 0。 */
+    @Volatile
+    private var audioControlInterfaceId: Int = 0
+
     /** AudioControl 描述符中 Feature Unit（音量控制）的 bUnitID；<=0 表示 DAC 无硬件音量。 */
     @Volatile
     private var featureUnitId: Int = -1
@@ -252,6 +257,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
                 .map { device.getInterface(it) }
                 .firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO && it.interfaceSubclass == 1 }
 
+        audioControlInterfaceId = controlInterface?.id ?: 0
         if (controlInterface != null) {
             val claimed = conn.claimInterface(controlInterface, true)
             if (claimed) claimedInterfaces.add(controlInterface)
@@ -261,7 +267,8 @@ class UsbAudioDevice private constructor(private val context: Context) {
         var queried: QueriedRates? = null
         var caps = capsFromAlts(asAlts)
         if (caps.rates.isEmpty()) {
-            queried = queryRateRange(conn, uacVersion, clockSourceId, chosen.outEp)
+            queried = queryRateRange(
+                    conn, uacVersion, clockSourceId, audioControlInterfaceId, chosen.outEp)
             if (queried != null) caps = capsFromAlts(asAlts, queried)
         }
         val allRates = caps.rates
@@ -481,7 +488,8 @@ class UsbAudioDevice private constructor(private val context: Context) {
      * @return 能力；任一环节失败返回 null
      */
     private fun queryRateRange(conn: UsbDeviceConnection, uacVersion: Int,
-                               clockSourceId: Int, outEndpoint: Int): QueriedRates? {
+                               clockSourceId: Int, acInterfaceId: Int,
+                               outEndpoint: Int): QueriedRates? {
         return try {
             if (uacVersion >= 2) {
                 val ids = buildList {
@@ -498,7 +506,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
                             0xA1,           // Device-to-Host, Class, Interface
                             0x02,           // GET_RANGE
                             0x0100,         // CS_SAM_FREQ_CONTROL
-                            csId shl 8,     // entityId << 8 | interface(0)
+                            uacEntityWIndex(csId, acInterfaceId),
                             buf, buf.size, 1000)
                     if (ret < 14) {
                         UsbLog.w(TAG, "GET_RANGE(0x${csId.toString(16)}): ret=$ret")
@@ -542,7 +550,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
                 // GET_RANGE 全灭：回退 GET_CUR 读取 DAC 当前采样率（至少给出一个真实可用值）
                 for (csId in ids) {
                     val cur = ByteArray(4)
-                    val ret = conn.controlTransfer(0xA1, 0x01, 0x0100, csId shl 8, cur, 4, 1000)
+                    val ret = conn.controlTransfer(0xA1, 0x01, 0x0100, uacEntityWIndex(csId, acInterfaceId), cur, 4, 1000)
                     val rate = if (ret >= 4) le32(cur, 0) else 0
                     if (rate in 8000..768000) {
                         UsbLog.i(TAG, "GET_CUR fallback(0x${csId.toString(16)}): current=$rate Hz")
@@ -862,7 +870,11 @@ class UsbAudioDevice private constructor(private val context: Context) {
             var caps = capsFromAlts(asAlts)
             if (caps.rates.isEmpty() && outs.isNotEmpty()) {
                 val csId = if (uacVersion == 2) parseClockSourceId(conn) else -1
-                val q = queryRateRange(conn, uacVersion, csId, outs.first().outEp)
+                val acInterfaceId = (0 until device.interfaceCount)
+                        .map { device.getInterface(it) }
+                        .firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_AUDIO && it.interfaceSubclass == 1 }
+                        ?.id ?: 0
+                val q = queryRateRange(conn, uacVersion, csId, acInterfaceId, outs.first().outEp)
                 if (q != null) caps = capsFromAlts(asAlts, q)
             }
             if (caps.rates.isEmpty() && caps.bits.isEmpty() && caps.channels.isEmpty()) {
@@ -1003,7 +1015,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
                         0xA2,  // bmRequestType: Device-to-Host, Class, Interface
                         0x01,  // bRequest: GET_CUR
                         (0x02 shl 8) or ch,  // FU_VOLUME_CONTROL | channel
-                        (fuId shl 8) or 0,   // entityId << 8 | AudioControl iface(0)
+                        uacEntityWIndex(fuId, audioControlInterfaceId),
                         probe,
                         probe.size,
                         500
@@ -1035,7 +1047,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
         data[1] = ((volume shr 8) and 0xFF).toByte()
 
         val wValue = (0x02 shl 8) or volumeChannel
-        val ret = conn.controlTransfer(0x22, 0x01, wValue, (fuId shl 8) or 0, data, data.size, 1000)
+        val ret = conn.controlTransfer(0x22, 0x01, wValue, uacEntityWIndex(fuId, audioControlInterfaceId), data, data.size, 1000)
         if (ret >= 0) {
             UsbLog.i(TAG, "setDacVolume($p%) ch=$volumeChannel vol=$volume (${volume / 256.0}dB) OK")
             return true
@@ -1054,6 +1066,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
         featureUnitId = -1
         featureUnitMasterControls = 0
         volumeChannel = -1
+        audioControlInterfaceId = 0
         lastRateSetOk = null
         lastRateReadback = -1
         val conn = connection
@@ -1166,7 +1179,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
         }
 
         for (csId in clockSourceIds) {
-            val wIndex = (csId shl 8) or 0  // entityId << 8 | audioControlInterface(0)
+            val wIndex = uacEntityWIndex(csId, audioControlInterfaceId)
             val ret = conn.controlTransfer(
                     0x21,    // bmRequestType: Host-to-Device, Class, Interface
                     0x01,    // bRequest: SET_CUR
@@ -1207,7 +1220,7 @@ class UsbAudioDevice private constructor(private val context: Context) {
         val clockSourceIds = if (detectedId > 0) intArrayOf(detectedId)
                 else intArrayOf(0x05, 0x09, 0x0A, 0x0B, 0x0C, 0x28, 0x29)
         for (csId in clockSourceIds) {
-            val wIndex = (csId shl 8) or 0
+            val wIndex = uacEntityWIndex(csId, audioControlInterfaceId)
             val ret = conn.controlTransfer(
                     0xA1,    // bmRequestType: Device-to-Host, Class, Interface
                     0x01,    // bRequest: GET_CUR
@@ -1325,3 +1338,6 @@ class UsbAudioDevice private constructor(private val context: Context) {
 
 }
 
+/** UAC 实体控制请求的 wIndex：高字节为实体 ID，低字节为 AudioControl 接口号。 */
+internal fun uacEntityWIndex(entityId: Int, acInterfaceId: Int): Int =
+        ((entityId and 0xFF) shl 8) or (acInterfaceId and 0xFF)

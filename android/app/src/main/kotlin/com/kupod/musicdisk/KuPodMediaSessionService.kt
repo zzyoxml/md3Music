@@ -120,14 +120,19 @@ class KuPodMediaSessionService : MediaSessionService(), AudioPlayer.ActiveMediaS
                     else -> {
                         // v41：当前播放树的 mediaId 是 `title|artist` 口径（与岛高亮
                         // 匹配一致），不带来源前缀——含 '|' 的也一并拦截；其余按前缀。
-                        val starts = mediaId.startsWith(VivoMixLibrary.SOURCE_CURRENT + ":") ||
+                        val queueRequest = VivoMixLibrary.queueRequestFor(mediaId)
+                        val starts = queueRequest != null ||
+                            mediaId.startsWith(VivoMixLibrary.SOURCE_CURRENT + ":") ||
                             mediaId.startsWith(VivoMixLibrary.SOURCE_FAVORITE + ":") ||
                             mediaId.startsWith(VivoMixLibrary.SOURCE_LOCAL + ":") ||
                             mediaId.contains('|')
                         if (starts) {
                             val intent = Intent(hookAppContext, AudioPlaybackService::class.java)
                                 .setAction(AudioPlaybackService.ACTION_VIVO_MIX_PLAY)
-                                .putExtra(AudioPlaybackService.EXTRA_VIVO_MIX_MEDIA_ID, mediaId)
+                                .putExtra(
+                                    AudioPlaybackService.EXTRA_VIVO_MIX_MEDIA_ID,
+                                    queueRequest ?: mediaId,
+                                )
                             try {
                                 hookAppContext.startService(intent)
                             } catch (t: Throwable) {

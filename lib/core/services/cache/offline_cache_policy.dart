@@ -15,6 +15,12 @@ const int kDefaultOfflineDataLimitBytes = 2 * kDecimalGB;
 /// Retention period for non-finalized song cache (audio, artwork, lyric).
 const Duration kTempSongCacheRetention = Duration(days: 7);
 
+/// 過期後再等這麼久仍沒遇到「充電且閒置」，就放寬為充電中即清除。
+const Duration kTempSongCacheOverdue = Duration(days: 7);
+
+/// 待算響度等這麼久仍沒遇到「充電且閒置」，就放寬為充電中即計算。
+const Duration kLoudnessOverdue = Duration(days: 1);
+
 /// Legacy constant kept for compatibility.
 /// Hard ceiling for the non-finalized temporary song cache: 4 GB (SI decimal).
 const int kMaxTempSongCacheBytes = 4 * kDecimalGB;

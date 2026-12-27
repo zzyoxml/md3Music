@@ -205,7 +205,7 @@ class _OfflineCacheSongsPageState extends State<OfflineCacheSongsPage> {
                       '${formatOfflineCacheLimit(stats.dataLimitBytes)} · '
                       '${_songs.length} 首'
                 : '${formatDecimalBytes(stats.tempCacheBytes)} · '
-                      '${_songs.length} 首（保留 7 天，过期后于充电时清除）',
+                      '${_songs.length} 首（保留 7 天，过期后于充电且闲置时清除）',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
             ),

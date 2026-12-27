@@ -15,7 +15,6 @@ import '../../core/theme/motion_constants.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../utils/landscape_immersive.dart';
-import '../../widgets/apple_lyrics/lyric_selection_back_hold.dart';
 import 'full_player.dart';
 import 'full_player_am.dart';
 import 'player_cover_morph.dart';
@@ -249,9 +248,6 @@ bool shouldExpandPlayer({
       velocity > kPlayerFlingVelocityThreshold ||
       acceleration.abs() > kPlayerAccelerationThreshold;
 }
-
-/// 播放頁內層（歌詞複製選取）正在佔用返回鍵：此時不預覽收起。
-bool get playerInnerBackActive => LyricSelectionBackHold.active;
 
 /// 当前栈顶的播放器路由（拖拽复用 / 防重复 push）。
 DraggablePlayerRoute? activePlayerRoute;
@@ -844,7 +840,6 @@ class DraggablePlayerRoute<T> extends PageRoute<T>
       isCurrent &&
       !_isDismissing &&
       !topBarDragging &&
-      !playerInnerBackActive &&
       !(backBlockedByPage?.call() ?? false) &&
       (_backGestureActive || controller.isCompleted);
 

@@ -1428,6 +1428,27 @@ class AudioPlayer {
     }
   }
 
+  /// MD3Music fork v70（冷启动恢复认领）：冷启动恢复上次播放（paused）后让原生把
+  /// 恢复出来的实例设为活跃播放器/会话宿主（对齐 play() 的激活序，但不置
+  /// playWhenReady）。仅 Android 有效；未初始化/非 Android 返回 false。
+  Future<bool> claimRestoredSession() async {
+    if (_disposed || !_isAndroid()) return false;
+    // ignore: avoid_print
+    print('[AudioFocusFork] claimRestoredSession id=$_id platform=$_platformValue');
+    if (_id == null ||
+        _platformValue == null ||
+        _platformValue is _IdleAudioPlayer) return false;
+    try {
+      final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
+      final claimed = await channel.invokeMethod<bool>('claimRestoredSession');
+      return claimed ?? false;
+    } catch (e) {
+      // ignore: avoid_print
+      print('[AudioFocusFork] claimRestoredSession failed: $e');
+      return false;
+    }
+  }
+
   /// MD3Music fork（伴唱·静默会话）：把本播放器标记为「背景伴唱」角色。
   ///
   /// true → native 的 `play()` 不把本实例设为系统媒体会话的活跃者（不抢
@@ -5094,11 +5115,11 @@ HttpClient _createHttpClient({String? userAgent}) {
 
 /// MD3Music fork: 平台接口的 `toMap()` 不含 `tag`，原生端因此收不到歌名与封面，
 /// 换上新音源时媒体通知会先失去封面。这里只补送原生会用到的显示字段；
-/// 刻意不送 `id`，媒体会话的 MEDIA_ID 须保持空串。
+/// 刻意不送 `id`，媒体会话的 MEDIA_ID 须保持空串；歌曲身份改由 `songKey` 携带。
 Map<dynamic, dynamic> _withDisplayTag(Map<dynamic, dynamic> map, dynamic tag) {
   if (tag is! Map) return map;
   final display = <String, String>{
-    for (final key in const ['title', 'artist', 'album', 'artUri'])
+    for (final key in const ['title', 'artist', 'album', 'artUri', 'songKey'])
       if (tag[key] is String) key: tag[key] as String,
   };
   return display.isEmpty ? map : {...map, 'tag': display};

@@ -163,4 +163,62 @@ void main() {
       );
     });
   });
+
+  group('crossfadeDeckVolumes', () {
+    test('响歌淡入（新歌衰减 0.5、旧歌 1.0）：新歌全程不超过目标且不回冲 1.0', () {
+      for (var i = 0; i <= 20; i++) {
+        final t = i / 20;
+        final v = crossfadeDeckVolumes(
+          t: t,
+          userVolume: 1.0,
+          outgoingAtten: 1.0,
+          incomingAtten: 0.5,
+        );
+        final gains = crossfadeGains(t);
+        expect(v.outVolume, closeTo(gains.outGain, 1e-9));
+        expect(v.inVolume, closeTo(gains.inGain * 0.5, 1e-9));
+        expect(v.inVolume, lessThanOrEqualTo(0.5 + 1e-9));
+      }
+      final end = crossfadeDeckVolumes(
+        t: 1.0,
+        userVolume: 1.0,
+        outgoingAtten: 1.0,
+        incomingAtten: 0.5,
+      );
+      expect(end.inVolume, closeTo(0.5, 1e-9),
+          reason: '过渡收尾必须与均衡后的目标音量完全一致');
+    });
+
+    test('两路各用各的衰减：旧歌 0.5、新歌 1.0 不串台', () {
+      final mid = crossfadeDeckVolumes(
+        t: 0.5,
+        userVolume: 0.8,
+        outgoingAtten: 0.5,
+        incomingAtten: 1.0,
+        duckFactor: 0.5,
+      );
+      const halfPower = 0.7071067811865476;
+      expect(mid.outVolume, closeTo(0.8 * 0.5 * 0.5 * halfPower, 1e-9));
+      expect(mid.inVolume, closeTo(0.8 * 1.0 * 0.5 * halfPower, 1e-9));
+    });
+
+    test('端点与等功率增益对齐：t=0 仅旧歌、t=1 仅新歌', () {
+      final start = crossfadeDeckVolumes(
+        t: 0,
+        userVolume: 1.0,
+        outgoingAtten: 0.5,
+        incomingAtten: 0.8,
+      );
+      final end = crossfadeDeckVolumes(
+        t: 1,
+        userVolume: 1.0,
+        outgoingAtten: 0.5,
+        incomingAtten: 0.8,
+      );
+      expect(start.outVolume, closeTo(0.5, 1e-9));
+      expect(start.inVolume, closeTo(0.0, 1e-9));
+      expect(end.outVolume, closeTo(0.0, 1e-9));
+      expect(end.inVolume, closeTo(0.8, 1e-9));
+    });
+  });
 }

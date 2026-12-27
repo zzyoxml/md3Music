@@ -12,6 +12,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart'
 import '../../../data/db/listen_stats_db.dart' show ensureDbFactory;
 import '../../../data/models/song.dart';
 import '../../../services/kugou_api/kugou_models.dart';
+import '../loudness_measurement.dart';
 import 'offline_cache_policy.dart';
 
 /// Legacy constant kept for API compatibility with existing callers/tests.
@@ -41,6 +42,8 @@ class OfflineAudioCacheEntry {
     required this.songJson,
     required this.upstreamUrl,
     required this.state,
+    this.measuredLufs,
+    this.measuredPeakDb,
   });
 
   final String songId;
@@ -53,6 +56,10 @@ class OfflineAudioCacheEntry {
   final int lastPlayedAt;
   final String? songJson;
   final String? upstreamUrl;
+
+  /// 完整快取後由整首歌重算的響度，與 [songJson] 內的伺服器值分開保存。
+  final double? measuredLufs;
+  final double? measuredPeakDb;
 
   /// One of: `'partial'`, `'ephemeral'`, `'complete'`.
   final String state;
@@ -150,6 +157,25 @@ class OfflineCacheStore {
       <String, RandomAccessFile>{};
   int _dataLimitBytes;
   Future<bool> Function()? isChargingChecker;
+
+  /// 沒有系統排程的平台（桌機）：啟動時清過期項目，快取完成就算響度。
+  bool runsWithoutSchedule = false;
+
+  /// 本地曲庫目前的歌曲：歌曲 ID → 檔案位置。
+  Future<Map<String, String>> Function()? localSongsLoader;
+
+  /// 讀取 `content://` 檔案的大小與修改時間，用來判斷檔案是否換過。
+  Future<String?> Function(String uri)? contentSignature;
+
+  Future<void>? _maintenance;
+  bool _maintenanceStopped = false;
+
+  /// 解碼整個檔案計算響度；未設定時不重算。
+  Future<MeasuredLoudness?> Function(String path)? loudnessMeasurer;
+
+  /// 已排隊或本次啟動內已失敗的項目，避免重複解碼。
+  final Set<String> _loudnessQueued = <String>{};
+  Future<void> _loudnessTail = Future<void>.value();
   Database? _database;
   Future<Database>? _openFuture;
   Future<void>? _initializeFuture;
@@ -175,7 +201,12 @@ class OfflineCacheStore {
     await _migrateLegacyCacheQuotaFiles();
     await reconcileTempCache();
     await enforceDataCacheLimit(maxBytes: _dataLimitBytes);
-    await purgeExpiredTempCache();
+    await purgeExpiredTempCache(
+      isCharging: runsWithoutSchedule ? true : null,
+      retention: runsWithoutSchedule
+          ? kTempSongCacheRetention
+          : kTempSongCacheRetention + kTempSongCacheOverdue,
+    );
   }
 
   /// Updates the finalized data limit (`0` = unlimited) and immediately enforces
@@ -230,7 +261,7 @@ class OfflineCacheStore {
       final db = await databaseFactory.openDatabase(
         path,
         options: OpenDatabaseOptions(
-          version: 3,
+          version: 5,
           onCreate: _createSchema,
           onUpgrade: _upgradeSchema,
         ),
@@ -257,6 +288,8 @@ class OfflineCacheStore {
         song_json TEXT,
         upstream_url TEXT,
         state TEXT NOT NULL,
+        measured_lufs REAL,
+        measured_peak_db REAL,
         PRIMARY KEY (song_id, quality)
       )
     ''');
@@ -276,7 +309,20 @@ class OfflineCacheStore {
         PRIMARY KEY (song_id, asset_type)
       )
     ''');
+    await _createLocalLoudness(db);
   }
+
+  /// lufs 為 null 表示待算，0 表示檔案無法解碼（換檔前不再重試）。
+  Future<void> _createLocalLoudness(Database db) => db.execute('''
+      CREATE TABLE local_loudness (
+        song_id TEXT NOT NULL PRIMARY KEY,
+        source_path TEXT NOT NULL,
+        signature TEXT,
+        lufs REAL,
+        peak_db REAL,
+        queued_at INTEGER NOT NULL
+      )
+    ''');
 
   Future<void> _upgradeSchema(
     Database db,
@@ -301,6 +347,15 @@ class OfflineCacheStore {
         ")",
       );
     }
+    if (oldVersion < 4) {
+      await db.execute(
+        'ALTER TABLE offline_audio_cache ADD COLUMN measured_lufs REAL',
+      );
+      await db.execute(
+        'ALTER TABLE offline_audio_cache ADD COLUMN measured_peak_db REAL',
+      );
+    }
+    if (oldVersion < 5) await _createLocalLoudness(db);
   }
 
   Future<void> _backfillAssetSizes() async {
@@ -410,12 +465,20 @@ class OfflineCacheStore {
         songJson: entry.songJson,
         upstreamUrl: entry.upstreamUrl,
         state: entry.state,
+        measuredLufs: entry.measuredLufs,
+        measuredPeakDb: entry.measuredPeakDb,
       );
     }
     return entry;
   }
 
-  Future<String?> findCompleteAudioPath(String songId, String quality) async {
+  Future<String?> findCompleteAudioPath(String songId, String quality) async =>
+      (await _findCompleteEntry(songId, quality))?.filePath;
+
+  Future<OfflineAudioCacheEntry?> _findCompleteEntry(
+    String songId,
+    String quality,
+  ) async {
     final entry = await getEntry(songId, quality);
     if (entry == null || !entry.isFullOnDisk) return null;
     final file = File(entry.filePath);
@@ -439,7 +502,7 @@ class OfflineCacheStore {
       );
       return null;
     }
-    return entry.filePath;
+    return entry;
   }
 
   Future<List<Song>> listCachedSongs() async {
@@ -639,14 +702,12 @@ class OfflineCacheStore {
     );
   }
 
-  Future<({String path, String quality})?> findCompleteAudioSource(
+  Future<LocalAudioSource?> findCompleteAudioSource(
     String songId,
     String preferredQuality,
   ) async {
-    final preferredPath = await findCompleteAudioPath(songId, preferredQuality);
-    if (preferredPath != null) {
-      return (path: preferredPath, quality: preferredQuality);
-    }
+    final preferred = await _findCompleteEntry(songId, preferredQuality);
+    if (preferred != null) return _localSource(preferred);
 
     final db = await _open();
     final rows = await db.query(
@@ -659,10 +720,265 @@ class OfflineCacheStore {
     for (final row in rows) {
       final quality = row['quality']! as String;
       if (quality == preferredQuality) continue;
-      final path = await findCompleteAudioPath(songId, quality);
-      if (path != null) return (path: path, quality: quality);
+      final entry = await _findCompleteEntry(songId, quality);
+      if (entry != null) return _localSource(entry);
     }
     return null;
+  }
+
+  /// 本機檔案播放時沒有伺服器回應，響度只能從資料庫取回：伺服器值優先，
+  /// 其次是整曲重算值；兩者皆無時由 [runMaintenance] 補算。
+  LocalAudioSource _localSource(OfflineAudioCacheEntry entry) {
+    final loudness = _storedLoudness(entry);
+    if (loudness == null) _queueLoudness(entry.songId, entry.quality);
+    return (
+      path: entry.filePath,
+      quality: entry.quality,
+      loudnessLufs: loudness?.lufs,
+      loudnessPeakDb: loudness?.peakDb,
+    );
+  }
+
+  /// 0 代表伺服器「未分析」，當真會把音量誤壓約 14 dB。
+  static bool _isUsableLufs(double? value) =>
+      value != null && value > -70 && value < 0;
+
+  MeasuredLoudness? _storedLoudness(OfflineAudioCacheEntry entry) {
+    try {
+      final json = jsonDecode(entry.songJson ?? 'null');
+      if (json is Map) {
+        final lufs = (json['loudnessLufs'] as num?)?.toDouble();
+        if (_isUsableLufs(lufs)) {
+          return (
+            lufs: lufs!,
+            peakDb: (json['loudnessPeakDb'] as num?)?.toDouble(),
+          );
+        }
+      }
+    } catch (_) {
+      // 響度只是輔助資料，損壞時照常播放。
+    }
+    final measured = entry.measuredLufs;
+    return _isUsableLufs(measured)
+        ? (lufs: measured!, peakDb: entry.measuredPeakDb)
+        : null;
+  }
+
+  /// 逐首排隊重算，不阻塞快取與播放；結果下次播放時生效，不會中途改變音量。
+  void _queueLoudness(String songId, String quality) {
+    if (!runsWithoutSchedule || loudnessMeasurer == null) return;
+    final key = _key(songId, quality);
+    if (!_loudnessQueued.add(key)) return;
+    _loudnessTail = _loudnessTail.then((_) async {
+      try {
+        if (await _measureLoudness(songId, quality)) {
+          _loudnessQueued.remove(key);
+        }
+      } catch (_) {
+        // 本次啟動內不再重試，播放時沿用現場估算。
+      }
+    });
+  }
+
+  @visibleForTesting
+  Future<void> get loudnessIdle => _loudnessTail;
+
+  Future<bool> _measureLoudness(String songId, String quality) async {
+    if (_database == null) return false;
+    final entry = await getEntry(songId, quality, touch: false);
+    if (entry == null || !entry.isFullOnDisk) return true;
+    if (_storedLoudness(entry) != null) return true;
+    final measured = await loudnessMeasurer?.call(entry.filePath);
+    if (measured == null || !_isUsableLufs(measured.lufs)) return false;
+    // 解碼期間檔案可能已被清除或換掉，以路徑確認仍是同一個檔案。
+    await _database?.update(
+      'offline_audio_cache',
+      <String, Object?>{
+        'measured_lufs': measured.lufs,
+        'measured_peak_db': measured.peakDb,
+      },
+      where: 'song_id = ? AND quality = ? AND file_path = ?',
+      whereArgs: <Object?>[songId, quality, entry.filePath],
+    );
+    return true;
+  }
+
+  /// 系統排程的工作：先清過期的非固化歌曲，再逐首計算待算的響度。
+  ///
+  /// [idle] 為 true 表示充電且閒置，處理全部；false 表示只在充電，只處理逾期的。
+  /// 非固化歌曲可能只下載了一部分，不計算響度。
+  Future<void> runMaintenance({required bool idle, DateTime? now}) {
+    return _maintenance ??= _runMaintenance(
+      idle: idle,
+      now: now ?? DateTime.now(),
+    ).whenComplete(() => _maintenance = null);
+  }
+
+  /// 條件不再成立（拔掉充電器、拿起手機）時停下，剩下的留待下次。
+  void stopMaintenance() => _maintenanceStopped = true;
+
+  Future<void> _runMaintenance({
+    required bool idle,
+    required DateTime now,
+  }) async {
+    _maintenanceStopped = false;
+    await purgeExpiredTempCache(
+      isCharging: true,
+      now: now,
+      retention: idle
+          ? kTempSongCacheRetention
+          : kTempSongCacheRetention + kTempSongCacheOverdue,
+    );
+    if (loudnessMeasurer == null) return;
+    final cutoff = idle ? now : now.subtract(kLoudnessOverdue);
+    await _measureFinalizedSongs(cutoff);
+    await _measureLocalSongs(cutoff, now);
+  }
+
+  Future<void> _measureFinalizedSongs(DateTime cutoff) async {
+    final db = await _open();
+    final rows = await db.query(
+      'offline_audio_cache',
+      where: "state = 'complete' AND measured_lufs IS NULL",
+    );
+    for (final row in rows) {
+      if (_maintenanceStopped) return;
+      final entry = _entryFromRow(row);
+      if (_storedLoudness(entry) != null) continue;
+      final stat = await File(entry.filePath).stat();
+      // 檔案寫完的時間就是開始等待的時間。
+      if (stat.type == FileSystemEntityType.notFound ||
+          stat.modified.isAfter(cutoff)) {
+        continue;
+      }
+      final measured = await _measureOrFail(entry.filePath);
+      if (measured == null) return;
+      await db.update(
+        'offline_audio_cache',
+        <String, Object?>{
+          'measured_lufs': measured.lufs,
+          'measured_peak_db': measured.peakDb,
+        },
+        where: 'song_id = ? AND quality = ? AND file_path = ?',
+        whereArgs: <Object?>[entry.songId, entry.quality, entry.filePath],
+      );
+    }
+  }
+
+  Future<void> _measureLocalSongs(DateTime cutoff, DateTime now) async {
+    final songs = await localSongsLoader?.call();
+    if (songs == null || songs.isEmpty) return;
+    await syncLocalSongs(songs, now: now);
+    final db = await _open();
+    final rows = await db.query('local_loudness');
+    for (final row in rows) {
+      if (_maintenanceStopped) return;
+      final id = row['song_id']! as String;
+      final path = row['source_path']! as String;
+      final signature = await _fileSignature(path);
+      if (signature == null) continue;
+      var queuedAt = row['queued_at']! as int;
+      final changed = signature != row['signature'];
+      if (!changed && row['lufs'] != null) continue;
+      // 還沒算過的歌從入庫起算；已算過但換了檔案的，從現在重新等待。
+      if (changed && row['lufs'] != null) {
+        queuedAt = now.millisecondsSinceEpoch;
+        await db.update(
+          'local_loudness',
+          <String, Object?>{'lufs': null, 'peak_db': null, 'queued_at': queuedAt},
+          where: 'song_id = ?',
+          whereArgs: <Object?>[id],
+        );
+      }
+      if (queuedAt > cutoff.millisecondsSinceEpoch) continue;
+      final measured = await _measureOrFail(path);
+      if (measured == null) return;
+      await db.update(
+        'local_loudness',
+        <String, Object?>{
+          'signature': signature,
+          'lufs': measured.lufs,
+          'peak_db': measured.peakDb,
+        },
+        where: 'song_id = ? AND source_path = ?',
+        whereArgs: <Object?>[id, path],
+      );
+    }
+  }
+
+  /// 無法解碼時回傳 0 作為標記；被中途叫停則回傳 null，不當成失敗。
+  Future<MeasuredLoudness?> _measureOrFail(String path) async {
+    MeasuredLoudness? measured;
+    try {
+      measured = await loudnessMeasurer?.call(path);
+    } catch (_) {
+      measured = null;
+    }
+    if (measured != null && _isUsableLufs(measured.lufs)) return measured;
+    return _maintenanceStopped ? null : (lufs: 0.0, peakDb: null);
+  }
+
+  /// 讓待算清單與本地曲庫一致：新歌開始等待，移除的歌連同結果一起清掉。
+  Future<void> syncLocalSongs(Map<String, String> songs, {DateTime? now}) async {
+    final db = await _open();
+    final known = <String>{
+      for (final row in await db.query(
+        'local_loudness',
+        columns: const <String>['song_id'],
+      ))
+        row['song_id']! as String,
+    };
+    final batch = db.batch();
+    for (final id in known) {
+      if (songs.containsKey(id)) continue;
+      batch.delete(
+        'local_loudness',
+        where: 'song_id = ?',
+        whereArgs: <Object?>[id],
+      );
+    }
+    final queuedAt = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    for (final MapEntry(:key, :value) in songs.entries) {
+      if (known.contains(key)) continue;
+      batch.insert('local_loudness', <String, Object?>{
+        'song_id': key,
+        'source_path': value,
+        'queued_at': queuedAt,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// 本地歌整曲重算過的響度；還沒算或檔案換過時回傳 null。
+  Future<MeasuredLoudness?> findLocalLoudness(String songId) async {
+    final db = await _open();
+    final rows = await db.query(
+      'local_loudness',
+      where: 'song_id = ?',
+      whereArgs: <Object?>[songId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+    final lufs = (row['lufs'] as num?)?.toDouble();
+    if (!_isUsableLufs(lufs)) return null;
+    final signature = await _fileSignature(row['source_path']! as String);
+    if (signature == null || signature != row['signature']) return null;
+    return (lufs: lufs!, peakDb: (row['peak_db'] as num?)?.toDouble());
+  }
+
+  Future<String?> _fileSignature(String path) async {
+    try {
+      if (path.startsWith('content://')) return await contentSignature?.call(path);
+      final file = path.startsWith('file://')
+          ? File.fromUri(Uri.parse(path))
+          : File(path);
+      final stat = await file.stat();
+      if (stat.type == FileSystemEntityType.notFound) return null;
+      return '${stat.size}:${stat.modified.millisecondsSinceEpoch}';
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<OfflineAudioCacheEntry> ensurePartial(
@@ -1000,6 +1316,7 @@ class OfflineCacheStore {
         maxBytes: _dataLimitBytes,
         excludeSongId: songId,
       );
+      _queueLoudness(songId, quality);
     }
     return promoted;
   }
@@ -1041,8 +1358,7 @@ class OfflineCacheStore {
   }
 
   /// Enforces finalized data limit (`L`, or unlimited when `0`).
-  /// Expired (> 7 days) non-finalized song data is purged on app startup
-  /// when the device is charging (see `_initialize()`).
+  /// Expired non-finalized song data is purged by [runMaintenance].
   Future<void> enforceCacheLimits() async {
     await enforceDataCacheLimit(maxBytes: _dataLimitBytes);
   }
@@ -1731,6 +2047,8 @@ class OfflineCacheStore {
       songJson: row['song_json'] as String?,
       upstreamUrl: row['upstream_url'] as String?,
       state: row['state']! as String,
+      measuredLufs: (row['measured_lufs'] as num?)?.toDouble(),
+      measuredPeakDb: (row['measured_peak_db'] as num?)?.toDouble(),
     );
   }
 

@@ -103,12 +103,12 @@ class AutomixAnalyzer {
       final frameRate = envFrameRate(sampleRate: window.sampleRate);
       final detected = detectBpm(env, frameRate: frameRate);
       if (detected.bpm <= 0) {
-        _failedKeys.add(key);
+        // 不當成失敗：bpm 為 0 時 usable 為 false，淡化照樣走回退，
+        // 但響度與峰值仍有效，音量均衡需要它們。
         // ignore: avoid_print
         print('[Automix] 没测出稳定节拍 $key '
             '样本=${window.pcm.length} sr=${window.sampleRate} '
             '包络帧=${env.length} 耗时=${stopwatch.elapsedMilliseconds}ms');
-        return null;
       }
       // onset 峰数 → 节奏密度
       var maxV = 0.0;

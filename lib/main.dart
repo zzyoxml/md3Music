@@ -18,6 +18,7 @@ import 'core/platform_capabilities.dart';
 import 'core/remote/tv_focus_debug.dart';
 import 'core/layout/responsive_layout.dart';
 import 'core/utils/app_haptics.dart';
+import 'core/services/cache/cache_maintenance.dart';
 import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
 import 'core/services/desktop_lyric_service.dart';
@@ -118,7 +119,9 @@ void _configureOfflineCache() {
   final store = OfflineCacheStore.instance;
   final proxy = AudioCacheProxyServer.instance;
   store.isChargingChecker = DeviceStorageInfo.isCharging;
+  configureCacheMaintenance(store);
   PlayerProvider.resolveLocalAudioPath = store.findCompleteAudioSource;
+  PlayerProvider.resolveLocalLoudness = store.findLocalLoudness;
   PlayerProvider.resolveLocalArtworkPath = (songId) async {
     final path = await store.findArtworkPath(songId);
     return path == null ? null : Uri.file(path).toString();

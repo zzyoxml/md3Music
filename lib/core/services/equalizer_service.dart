@@ -232,6 +232,8 @@ class EqualizerService extends ChangeNotifier {
       _minLevel = result['minLevel'] as int? ?? 0;
       _maxLevel = result['maxLevel'] as int? ?? 0;
       _centerFreqs = (result['centerFreqs'] as List?)?.cast<int>() ?? [];
+      // 本次執行期間調過的頻段優先於啟動時讀到的舊值。
+      if (_bandLevels.isNotEmpty) _savedBandLevels = _bandLevels;
       _bandLevels = List.filled(_bandCount, 0);
 
       // 获取系统预设
@@ -248,8 +250,9 @@ class EqualizerService extends ChangeNotifier {
       }
 
       // 应用预设或保存的频段
-      if (_currentPreset == '自定义' && _savedBandLevels.isNotEmpty) {
-        // 恢复用户自定义的频段增益
+      if (!customPresets.containsKey(_currentPreset) &&
+          _savedBandLevels.isNotEmpty) {
+        // 恢复用户自定义（或系统预设）的频段增益
         for (int i = 0; i < _bandCount && i < _savedBandLevels.length; i++) {
           final level = _savedBandLevels[i].clamp(_minLevel, _maxLevel);
           _bandLevels[i] = level;
@@ -283,6 +286,7 @@ class EqualizerService extends ChangeNotifier {
     _boundSessions.clear();
     _isBound = false;
     _bandCount = 0;
+    if (_bandLevels.isNotEmpty) _savedBandLevels = _bandLevels;
     _bandLevels = [];
     _centerFreqs = [];
     _systemPresets = [];
@@ -294,6 +298,15 @@ class EqualizerService extends ChangeNotifier {
     _enabled = value;
     if (_isBound) {
       try {
+        // 關閉期間選好的頻段只存在 Dart 端，打開前要先送出，否則聲音沒有變化。
+        if (value) {
+          for (var i = 0; i < _bandLevels.length; i++) {
+            await _channel.invokeMethod('setBandLevel', {
+              'band': i,
+              'level': _bandLevels[i],
+            });
+          }
+        }
         await _channel.invokeMethod('setEnabled', {'enabled': value});
       } catch (e) {
         debugPrint('Equalizer setEnabled error: $e');

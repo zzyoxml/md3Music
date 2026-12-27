@@ -84,6 +84,8 @@ class MainActivity : FlutterActivity() {
     private var pendingDesktopLyricAction: String? = null
     private var folderPickerResult: SafeReplyOnceResult? = null
     private var fontPickerResult: SafeReplyOnceResult? = null
+    // 界面与歌词字体各存一个文件，避免互相覆盖。
+    private var fontPickerFileName = "app_ui_font.ttf"
     private var backgroundPickerResult: SafeReplyOnceResult? = null
     // 悬浮窗识曲 channel：MediaProjection 授权结果等原生→Dart 回调
     private var recognitionChannel: MethodChannel? = null
@@ -251,7 +253,8 @@ class MainActivity : FlutterActivity() {
             ExternalEditorPlugin(context).register(engine)
             ApkInstallerPlugin(context.applicationContext).register(engine)
             DiagnosticLogPlugin(context.applicationContext).register(engine)
-            AutomixAnalysisPlugin().register(engine)
+            AutomixAnalysisPlugin(context.applicationContext).register(engine)
+            CacheMaintenanceService.attach(context.applicationContext, engine)
         }
 
         @Synchronized
@@ -1269,7 +1272,7 @@ class MainActivity : FlutterActivity() {
 
         // 注册字体文件选择器 MethodChannel
         // 用 ACTION_OPEN_DOCUMENT 打开系统文件选择器，过滤 TTF/OTF 文件
-        // 选中后原生端把 content URI 流拷贝到 filesDir/fonts/user_custom.ttf
+        // 选中后原生端把 content URI 流拷贝到 filesDir/fonts/ 下由 Dart 指定的文件
         // 返回真实路径给 Dart 端用 FontLoader 加载
         val fontPickerChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -1280,6 +1283,9 @@ class MainActivity : FlutterActivity() {
                 "pickFontFile" -> {
                     val safe = SafeReplyOnceResult(result, "font picker")
                     fontPickerResult = safe
+                    fontPickerFileName = call.argument<String>("fileName")
+                        ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]+\\.(ttf|otf)")) }
+                        ?: "app_ui_font.ttf"
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         // 主 MIME：font/ttf；EXTRA_MIME_TYPES 兼容 OTF 与未注册 MIME
@@ -1796,12 +1802,13 @@ class MainActivity : FlutterActivity() {
         } else if (requestCode == FONT_PICKER_REQUEST_CODE) {
             if (resultCode == RESULT_OK && data?.data != null) {
                 val uri = data.data!!
-                // 后台线程：把 content URI 流拷贝到 filesDir/fonts/user_custom.ttf
+                val fileName = fontPickerFileName
+                // 后台线程：把 content URI 流拷贝到 filesDir/fonts/
                 // 拷贝成功后在主线程返回真实路径给 Flutter
                 Thread {
                     try {
                         val targetDir = File(filesDir, "fonts").apply { mkdirs() }
-                        val targetFile = File(targetDir, "user_custom.ttf")
+                        val targetFile = File(targetDir, fileName)
                         contentResolver.openInputStream(uri).use { input ->
                             targetFile.outputStream().use { output ->
                                 input?.copyTo(output)

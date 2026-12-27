@@ -192,6 +192,25 @@ FocusAction classifyFocusAction({
   return (outGain: math.cos(angle), inGain: math.sin(angle));
 }
 
+/// 交叉淡化某一进度下两路的实际输出音量。
+///
+/// 每路必须使用**自己的**音量均衡衰减（[outgoingAtten] / [incomingAtten]），
+/// 再乘等功率增益、用户音量与 duck 因子。禁止在淡出/淡入之间互换衰减，
+/// 否则响度偏大的一路会淡到满音量，收尾时才被突然压低。
+({double outVolume, double inVolume}) crossfadeDeckVolumes({
+  required double t,
+  required double userVolume,
+  required double outgoingAtten,
+  required double incomingAtten,
+  double duckFactor = 1.0,
+}) {
+  final gains = crossfadeGains(t);
+  return (
+    outVolume: userVolume * outgoingAtten * duckFactor * gains.outGain,
+    inVolume: userVolume * incomingAtten * duckFactor * gains.inGain,
+  );
+}
+
 /// 当前 position tick 应进入的 crossfade 阶段。
 enum CrossfadePhase {
   /// 什么都不做。
@@ -456,14 +475,19 @@ class AudioService {
     await _applyNormalizationGainActive(immediate: true);
   }
 
+  /// 音量均衡開關真正改變時通知，由播放層為目前這首歌補取響度。
+  void Function()? volumeNormalizationToggled;
+
   /// 音量均衡开关/参考响度变化时，对当前曲目重新计算并应用增益。
   Future<void> setVolumeNormalization({
     bool? enabled,
     double? referenceLufs,
   }) async {
+    final toggled = enabled != null && enabled != _vnEnabled;
     if (enabled != null) _vnEnabled = enabled;
     if (referenceLufs != null) _vnReferenceLufs = referenceLufs;
     await _applyNormalizationGainActive();
+    if (toggled) volumeNormalizationToggled?.call();
   }
 
   /// 音量均衡（响度归一）当前是否开启。
@@ -517,15 +541,6 @@ class AudioService {
   ///
   /// 正增益不在这里：ExoPlayer / MediaPlayer 的音量上限是 1，放大只能走 PCM 增益。
   double get _vnAttenLinear => _vnActive.attenLinear;
-
-  /// **备用（淡入方）**播放器的衰减倍率。
-  ///
-  /// 与 [_vnAttenLinear] 天然分开：各自读自己播放器的状态，交叉淡化时两路是
-  /// 不同的歌、响度不同，不会再互相覆盖。
-  double get _vnAttenLinearStandby {
-    final standby = _standbyPlayerOrNull;
-    return standby == null ? 1.0 : _vnStateOf(standby).attenLinear;
-  }
 
   /// 计算 [p] 当前应生效的归一增益（dB）；未开启或无响度时为 0（旁路）。
   double _normalizationGainDbFor(AudioPlayer p) {
@@ -602,7 +617,7 @@ class AudioService {
     // 重载恢复淡入窗口（装载→起播→10×50ms 斜坡）内禁止任何路径把音量写回
     // 正常值：低音量由 _setUrlAndPlay 在 setUrl 之后、playCommand 之前落下，
     // 后续由 PlayerProvider 的斜坡统一升到目标。
-    if (_userResumeFadeVolumeGuard) return;
+    if (_resumeFadeVolumeGuardToken != 0) return;
     // 伴唱开启时由 _applyVolumes 统一下发两路（音量要按比例折减）。
     if (_accompanyMix != null) {
       await _applyVolumes();
@@ -844,12 +859,27 @@ class AudioService {
     _activePlayer.cancelVolumeRamp();
   }
 
-  /// 重载恢复淡入窗口音量保护：为 true 时 [_applyNormalizationGainActive]
-  /// 不再把活动播放器写回正常音量，避免覆盖 0.01 起点或斜坡中途的采样值。
-  bool _userResumeFadeVolumeGuard = false;
+  /// 恢复淡入窗口音量保护（普通恢复与重载恢复共用，按代次管理）。
+  ///
+  /// 非 0 时 [_applyNormalizationGainActive] 只更新增益状态与 PCM 增益，
+  /// 不把活动播放器写回正常音量，避免覆盖 0.01 起点或斜坡中途的采样值；
+  /// 旧淡入不得清掉新淡入建立的保护。
+  int _resumeFadeVolumeGuardToken = 0;
+  int _nextResumeFadeVolumeGuardToken = 0;
 
-  void setUserResumeFadeVolumeGuard(bool active) {
-    _userResumeFadeVolumeGuard = active;
+  /// 开启恢复淡入音量保护并返回代次，必须用同一代次调用
+  /// [endUserResumeFadeVolumeGuard] 才能解除。
+  int beginUserResumeFadeVolumeGuard() {
+    final token = ++_nextResumeFadeVolumeGuardToken;
+    _resumeFadeVolumeGuardToken = token;
+    return token;
+  }
+
+  /// 按代次解除恢复淡入音量保护；旧代次不会清掉新保护。
+  void endUserResumeFadeVolumeGuard(int token) {
+    if (_resumeFadeVolumeGuardToken == token) {
+      _resumeFadeVolumeGuardToken = 0;
+    }
   }
 
   /// 取消在途 duck 斜坡并清掉全部中断标记（不写音量）。
@@ -1758,7 +1788,18 @@ class AudioService {
     }
   }
 
-  /// 伴唱模式下活动播放器的目标音量（供上层淡入淡出收尾使用，含 duck 因子）。
+  /// 上层暂停淡出收尾、恢复淡入终点、重载淡入终点必须读取这个单一事实源，
+  /// 不能再自行用「用户音量 × 占比 × duck」重算，否则会漏掉音量均衡负增益。
+  double get activePlaybackVolumeTarget => _activePlayerVolumeTarget;
+
+  /// 非活动/待回收播放器（交叉淡化另一路）自己的有效音量。
+  ///
+  /// 不含伴唱混音（伴唱轨独立），只按该播放器自己的均衡衰减与全局 duck 计算；
+  /// 与 [activePlaybackVolumeTarget] 不同，绝不能拿活动播放器的目标去写它。
+  double _deckVolumeTarget(AudioPlayer p) =>
+      _userVolume * _vnStateOf(p).attenLinear * _duckFactor;
+
+  /// 伴唱模式下活动播放器的目标音量（含音量均衡衰减与 duck 因子）。
   double get _activePlayerVolumeTarget =>
       ((_accompanyMix == null
           ? _userVolume * _vnAttenLinear
@@ -1908,6 +1949,9 @@ class AudioService {
     await _activePlayer.setShuffleModeEnabled(enabled);
   }
 
+  /// 冷啟動恢復（暫停中）後讓原生認領媒體會話，見 AudioPlayer.claimRestoredSession。
+  Future<bool> claimRestoredSession() => _activePlayer.claimRestoredSession();
+
   // ===================== 交叉淡化（crossfade） =====================
 
   /// 竞态 token：每次新的淡化/中止自增，进行中的斜坡循环检测到过期即中止。
@@ -1995,6 +2039,13 @@ class AudioService {
       if (generation != _crossfadePrepareGeneration || _crossfading) {
         return false;
       }
+      // 与 setUrl 同口径：未带响度时回退查「url → 响度」缓存，
+      // 否则淡入段不会衰减，响歌要到收尾才被压低。
+      if (loudnessLufs == null) {
+        final cached = loudnessForUrl(url);
+        loudnessLufs = cached?.lufs;
+        loudnessPeakDb = cached?.peak;
+      }
       final standby = _standbyPlayer();
       // 淡入段响度即正确：预加载时把新歌的响度/峰值写进 **standby 自己的状态**，
       // 再把增益下发到 standby 的 PCM 出口。活动播放器的状态完全不受影响
@@ -2031,8 +2082,7 @@ class AudioService {
       // 用带 artUri 的 AudioSource 加载：MediaSession 仅在 onMediaItemTransition 时
       // 同步系统封面（SystemUI 从 artUri 下载显示）；setUrl 无 artUri 时通知栏缺失封面，
       // 而 applySessionMetadata 的 bitmap 经 replaceMediaItem 注入不触发 MediaSession 同步。
-      // 刻意不带 id（与 _setUrlAndPlay 口径一致）：framework MEDIA_ID 保持空串由
-      // vivo hook 补 title|artist 身份，与 lrc_change extras 的 meidia_id 匹配口径一致。
+      // 媒体 ID 由原生按机型从 songKey 决定（与 _setUrlAndPlay 口径一致）。
       final artUriParsed = artUri != null ? Uri.tryParse(artUri) : null;
       final loaded = await standby.setAudioSource(
         AudioSource.uri(
@@ -2042,6 +2092,7 @@ class AudioService {
             'artist': artist,
             'album': null,
             'artUri': artUriParsed?.toString(),
+            'songKey': id,
           },
         ),
       );
@@ -2079,7 +2130,7 @@ class AudioService {
       await player.seek(Duration.zero);
       // 用**这个播放器自己**的衰减还原，不能用活动播放器的（旧实现的错配：
       // 收回 standby 时套上的是正在播放那首歌的衰减值）。
-      await player.setVolume(_userVolume * _vnStateOf(player).attenLinear);
+      await player.setVolume(_deckVolumeTarget(player));
     } catch (_) {}
   }
 
@@ -2159,10 +2210,6 @@ class AudioService {
       final started = DateTime.now();
       final outLabel = outgoing == _mainPlayer ? 'main' : 'aux';
       final inLabel = incoming == _mainPlayer ? 'main' : 'aux';
-      // D5 分支B：进入循环前一次性捕获两路衰减局部快照；淡化中晚到的实测衰减
-      // 只写 standby 槽、不改写这里捕获的值。
-      final outAtten = _vnAttenLinear;
-      final inAtten = _vnAttenLinearStandby;
       int loggedQuartile = -1;
       while (true) {
         await Future<void>.delayed(Duration(milliseconds: stepMs));
@@ -2181,11 +2228,16 @@ class AudioService {
         // 用 wall clock 后事件循环卡顿只让步子变粗，淡化始终按时收尾。
         final elapsed = DateTime.now().difference(started).inMilliseconds;
         final t = totalMs <= 0 ? 1.0 : (elapsed / totalMs).clamp(0.0, 1.0);
-        final gains = crossfadeGains(t);
-        // 两路音量乘 duck 因子（duck 中开始淡化时斜坡不得把 duck 压掉）；
-        // 衰减用进入循环前捕获的局部快照。
-        final rampOut = targetVolume * gains.outGain * outAtten * _duckFactor;
-        final rampIn = targetVolume * gains.inGain * inAtten * _duckFactor;
+        // 按播放器取衰减：此時 incoming 已是活動播放器，用「活動/備用」取會兩首對調。
+        final gains = crossfadeDeckVolumes(
+          t: t,
+          userVolume: targetVolume,
+          outgoingAtten: _vnStateOf(outgoing).attenLinear,
+          incomingAtten: _vnStateOf(incoming).attenLinear,
+          duckFactor: _duckFactor,
+        );
+        final rampOut = gains.outVolume;
+        final rampIn = gains.inVolume;
         // 不 await：每步两次 MethodChannel 调用，串行 await 会把步长拉长
         // ignore: discarded_futures
         outgoing.setVolume(rampOut);
@@ -2375,9 +2427,9 @@ class AudioService {
       await p.pause();
       await p.seek(Duration.zero);
     } catch (_) {}
-    // 恢复音量，供它下次作为淡入方使用
+    // 恢复它**自己**的音量，供下次作为淡入方使用；不能套用新歌的衰减。
     try {
-      await p.setVolume(_activePlayerVolumeTarget);
+      await p.setVolume(_deckVolumeTarget(p));
     } catch (_) {}
   }
 
@@ -2433,6 +2485,7 @@ UriAudioSource createAudioSource({
       'artist': artist,
       'album': album,
       'artUri': artUri?.toString(),
+      'songKey': id,
     },
   );
 }

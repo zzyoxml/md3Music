@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:just_audio/just_audio.dart' as just_audio;
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/data/repositories/player_state_repository.dart';
+import 'package:kupod_musicdisk/providers/kugou_provider.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
+import 'package:kupod_musicdisk/services/kugou_api/kugou_models.dart';
 import 'package:kupod_musicdisk/providers/playback_recovery_budget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
@@ -1498,6 +1500,230 @@ void main() {
       AudioServiceLoader.setTestOverride(null);
     }
   });
+
+  group('心动模式队列还原竞态', () {
+    late ControlledAudioService audio;
+    late _FakeHeartbeatKugouProvider kugou;
+
+    const connectivityStream = services.EventChannel(
+      'dev.fluttercommunity.plus/connectivity_status',
+    );
+    const connectivityMethod = services.MethodChannel(
+      'dev.fluttercommunity.plus/connectivity',
+    );
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      installFakeSecureStorage();
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockStreamHandler(
+        connectivityStream,
+        MockStreamHandler.inline(
+          onListen: (_, events) => events.success(<String>['wifi']),
+        ),
+      );
+      messenger.setMockMethodCallHandler(
+        connectivityMethod,
+        (_) async => <String>['wifi'],
+      );
+      audio = ControlledAudioService();
+      AudioServiceLoader.setTestOverride(() async => audio);
+      kugou = _FakeHeartbeatKugouProvider();
+    });
+
+    tearDown(() async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockStreamHandler(connectivityStream, null);
+      messenger.setMockMethodCallHandler(connectivityMethod, null);
+      AudioServiceLoader.setTestOverride(null);
+      uninstallFakeSecureStorage();
+      await audio.dispose();
+    });
+
+    Future<PlayerProvider> newPlayer(List<Song> queue, int index) async {
+      final player = PlayerProvider();
+      await player.audioReady.timeout(const Duration(seconds: 30));
+      player.kugouProviderForTest = kugou;
+      player.debugSeedQueueForTest(queue, index);
+      return player;
+    }
+
+    Song songOf(String id) => Song(
+          id: id,
+          title: '歌$id',
+          artist: '歌手',
+          album: '专辑',
+          duration: const Duration(minutes: 3),
+          isOnline: true,
+        );
+
+    List<String> idsOf(PlayerProvider player) =>
+        player.playlist.map((s) => s.id).toList();
+
+    test('心动推荐慢返回期间切回其他模式，晚到推荐不冲掉原列表', () async {
+      final original = [
+        songOf('s1'),
+        songOf('s2'),
+        songOf('s3'),
+        songOf('s4'),
+      ];
+      kugou.fmSongs = const [
+        KugouSongDetail(hash: 'r1', songName: '推荐1', artistName: '甲'),
+        KugouSongDetail(hash: 'r2', songName: '推荐2', artistName: '乙'),
+      ];
+      final gate = Completer<void>();
+      kugou.fmGate = gate;
+
+      final player = await newPlayer(original, 1);
+      try {
+        final enter = player.setHeartbeat(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(player.heartbeatEnabled, isTrue);
+
+        // 推荐还没回来时用户又切回列表循环
+        final exit = player.cyclePlayMode();
+        await Future<void>.delayed(Duration.zero);
+        gate.complete();
+        await Future.wait([enter, exit]);
+
+        expect(player.heartbeatEnabled, isFalse);
+        expect(idsOf(player), ['s1', 's2', 's3', 's4'],
+            reason: '退出心动必须还原进入前的原列表，迟到推荐不得覆盖');
+        expect(player.playlist[player.currentIndex].id,
+            player.currentSong!.id);
+      } finally {
+        player.dispose();
+      }
+    });
+
+    test('心动推荐替换列表后切回其他模式，原列表与当前播放游标一致', () async {
+      final original = [songOf('s1'), songOf('s2'), songOf('s3')];
+      final player = await newPlayer(original, 1);
+      try {
+        kugou.fmSongs = const [
+          KugouSongDetail(hash: 'rec-hash-1', songName: '推荐A', artistName: '甲'),
+          KugouSongDetail(hash: 'rec-hash-2', songName: '推荐B', artistName: '乙'),
+        ];
+        await player.setHeartbeat(true);
+        expect(player.heartbeatEnabled, isTrue);
+        expect(player.playlist.length, greaterThan(1));
+
+        // 心动期间切到了推荐歌（当前播放歌不在原列表中）
+        player.debugSeedQueueForTest(player.playlist, 1);
+        final playingId = player.currentSong!.id;
+
+        await player.cyclePlayMode();
+        expect(player.heartbeatEnabled, isFalse);
+        expect(player.loopMode, AppLoopMode.all);
+        final restoredIds = idsOf(player);
+        for (final s in original) {
+          expect(restoredIds, contains(s.id), reason: '原列表歌曲必须全部还原');
+        }
+        expect(
+          player.playlist[player.currentIndex].id,
+          playingId,
+          reason: '还原后游标必须指向实际正在播放的歌，不能错位到旧下标',
+        );
+      } finally {
+        player.dispose();
+      }
+    });
+
+    test('進入心動模式後推薦清單到位要立即通知，介面不必手動重新整理', () async {
+      final player = await newPlayer([songOf('s1'), songOf('s2')], 0);
+      try {
+        kugou.fmSongs = const [
+          KugouSongDetail(hash: 'rec-a', songName: '推荐A', artistName: '甲'),
+        ];
+        var shown = idsOf(player);
+        player.addListener(() => shown = idsOf(player));
+        await player.setHeartbeat(true);
+        expect(shown, hasLength(2));
+        expect(shown, idsOf(player));
+        expect(shown, isNot(contains('s2')));
+      } finally {
+        player.dispose();
+      }
+    });
+
+    test('播放中打開音量均衡：立即用離線快取的整曲響度', () async {
+      final player = await newPlayer([songOf('s1')], 0);
+      PlayerProvider.resolveLocalAudioPath = (_, quality) async => (
+            path: 'C:/tmp/a.mp3',
+            quality: quality,
+            loudnessLufs: -20.0,
+            loudnessPeakDb: -6.0,
+          );
+      try {
+        await player.handleVolumeNormalizationToggled();
+        expect(audio.appliedLoudness, isEmpty, reason: '關閉時不處理');
+        audio.volumeNormalizationEnabled = true;
+        await player.handleVolumeNormalizationToggled();
+        expect(audio.appliedLoudness, [(lufs: -20.0, peakDb: -6.0)]);
+      } finally {
+        PlayerProvider.resolveLocalAudioPath = null;
+        player.dispose();
+      }
+    });
+
+    test('播放中打開音量均衡：本地歌用整曲重算過的響度', () async {
+      final local = Song(
+        id: 'local_a',
+        title: '本地',
+        artist: '歌手',
+        album: '专辑',
+        duration: const Duration(minutes: 3),
+        localPath: '/music/a.mp3',
+      );
+      final player = await newPlayer([local], 0);
+      PlayerProvider.resolveLocalLoudness = (id) async =>
+          id == 'local_a' ? (lufs: -18.0, peakDb: -3.0) : null;
+      try {
+        audio.volumeNormalizationEnabled = true;
+        await player.handleVolumeNormalizationToggled();
+        expect(audio.appliedLoudness, [(lufs: -18.0, peakDb: -3.0)]);
+      } finally {
+        PlayerProvider.resolveLocalLoudness = null;
+        player.dispose();
+      }
+    });
+
+    test('selectPlayMode 长按直选：目标模式一次到位，心动退出还原原列表', () async {
+      final original = [songOf('s1'), songOf('s2'), songOf('s3')];
+      kugou.fmSongs = const [
+        KugouSongDetail(hash: 'rec-hash-a', songName: '推荐A', artistName: '甲'),
+      ];
+      final player = await newPlayer(original, 0);
+      try {
+        await player.selectPlayMode(PlayerPlayMode.heartbeat);
+        expect(player.heartbeatEnabled, isTrue);
+        expect(player.currentPlayMode, PlayerPlayMode.heartbeat);
+        expect(player.shuffleEnabled, isFalse);
+
+        await player.selectPlayMode(PlayerPlayMode.one);
+        expect(player.heartbeatEnabled, isFalse);
+        expect(player.shuffleEnabled, isFalse);
+        expect(player.loopMode, AppLoopMode.one);
+        expect(idsOf(player), ['s1', 's2', 's3']);
+        expect(player.currentPlayMode, PlayerPlayMode.one);
+
+        await player.selectPlayMode(PlayerPlayMode.shuffle);
+        expect(player.shuffleEnabled, isTrue);
+        expect(player.loopMode, AppLoopMode.all);
+        expect(player.currentPlayMode, PlayerPlayMode.shuffle);
+
+        await player.selectPlayMode(PlayerPlayMode.all);
+        expect(player.shuffleEnabled, isFalse);
+        expect(player.loopMode, AppLoopMode.all);
+        expect(idsOf(player), ['s1', 's2', 's3'], reason: '关随机恢复原始列表顺序');
+        expect(player.currentPlayMode, PlayerPlayMode.all);
+      } finally {
+        player.dispose();
+      }
+    });
+  });
 }
 
 class _CountingFailureAdapter implements HttpClientAdapter {
@@ -1715,4 +1941,40 @@ class _HoldFirstRecoveryUrlAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _FakeHeartbeatKugouProvider extends KugouProvider {
+  _FakeHeartbeatKugouProvider() : super(registerDeviceOnStart: false);
+
+  List<KugouSongDetail> fmSongs = const [];
+  Completer<void>? fmGate;
+
+  @override
+  List<KugouSongDetail> get personalFmSongs => fmSongs;
+
+  @override
+  Future<void> getPersonalFm({
+    String? mode,
+    int? songPoolId,
+    String? hash,
+    String? songId,
+    String? action,
+    bool noCache = false,
+    bool forceRefresh = false,
+  }) async {
+    final gate = fmGate;
+    if (gate != null) await gate.future;
+  }
+
+  @override
+  Future<List<KugouSongDetail>?> fetchMorePersonalFm({
+    required String mode,
+    required int songPoolId,
+    String? hash,
+    String? songId,
+  }) async {
+    final gate = fmGate;
+    if (gate != null) await gate.future;
+    return fmSongs;
+  }
 }

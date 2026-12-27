@@ -255,7 +255,9 @@ class Md3LyricPreferencesPanel extends StatelessWidget {
     BuildContext context,
     Md3LyricPreferences prefs,
   ) async {
-    final path = await CustomFontLoader.pickFontFile();
+    final path = await CustomFontLoader.pickFontFile(
+      fileName: CustomFontLoader.md3LyricFontFileName,
+    );
     if (path == null) {
       if (!context.mounted) return;
       showToast('未选择字体文件', long: true);

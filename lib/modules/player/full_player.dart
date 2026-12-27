@@ -83,6 +83,7 @@ import '../../services/depth_cover_service.dart';
 import '../../services/kugou_api/comment_reply_target.dart';
 import 'comment_compose_sheet.dart';
 import 'comments_view.dart';
+import 'play_mode_menu.dart';
 import 'lyrics_view.dart';
 import 'lyric_source_sheet.dart';
 import 'player_cover_theme.dart';
@@ -2458,6 +2459,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop || _isDismissing) return;
+          if (PlayModeMenu.closeIfOpen()) return;
           // 车机面板常驻，返回键不得让它消失
           if (widget.dockMode) return;
           if (_zenMode) {
@@ -2676,7 +2678,8 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
                               accentColor: _lyricAccentColor,
-                              isPlaying: playerProvider.isPlaying &&
+                              isPlaying: (playerProvider.isPlaying ||
+                                      playerProvider.isPauseFadingOut) &&
                                   !playerProvider.isPlaybackNotReady,
                               songBpm: currentSong.bpm,
                               backgroundSamplerKey: _flowingBackgroundKey,
@@ -3087,7 +3090,8 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
                                           accentColor: _lyricAccentColor,
-                                          isPlaying: playerProvider.isPlaying &&
+                                          isPlaying: (playerProvider.isPlaying ||
+                                                  playerProvider.isPauseFadingOut) &&
                                               !playerProvider.isPlaybackNotReady,
                                           songBpm: currentSong.bpm,
                                           backgroundSamplerKey: _flowingBackgroundKey,
@@ -3472,7 +3476,8 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
                                           accentColor: _lyricAccentColor,
-                                          isPlaying: playerProvider.isPlaying &&
+                                          isPlaying: (playerProvider.isPlaying ||
+                                                  playerProvider.isPauseFadingOut) &&
                                               !playerProvider.isPlaybackNotReady,
                                           songBpm: currentSong.bpm,
                                           backgroundSamplerKey: _flowingBackgroundKey,
@@ -4668,20 +4673,24 @@ class _FullPlayerState extends State<_FullPlayerPage>
         Expanded(
           child: Align(
             alignment: Alignment.centerLeft,
-            child: _buildEdgeAction(
-              debugLabel: 'tv/play-mode',
-              icon: _playModeIcon(
-                playerProvider.shuffleEnabled,
-                playerProvider.loopMode,
-                playerProvider.heartbeatEnabled,
+            child: PlayModeMenu(
+              player: playerProvider,
+              builder: (context, openMenu) => _buildEdgeAction(
+                debugLabel: 'tv/play-mode',
+                icon: _playModeIcon(
+                  playerProvider.shuffleEnabled,
+                  playerProvider.loopMode,
+                  playerProvider.heartbeatEnabled,
+                ),
+                color: _isDefaultPlayMode(playerProvider)
+                    ? colorScheme.onSurfaceVariant
+                    : colorScheme.primary,
+                onTap: () {
+                  AppHaptics.tick(HapticCategory.transport);
+                  playerProvider.cyclePlayMode();
+                },
+                onLongPress: kTvBuild ? openMenu : null,
               ),
-              color: _isDefaultPlayMode(playerProvider)
-                  ? colorScheme.onSurfaceVariant
-                  : colorScheme.primary,
-              onTap: () {
-                AppHaptics.tick(HapticCategory.transport);
-                playerProvider.cyclePlayMode();
-              },
             ),
           ),
         ),

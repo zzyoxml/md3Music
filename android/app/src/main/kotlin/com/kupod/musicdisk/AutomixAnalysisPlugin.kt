@@ -1,11 +1,13 @@
 package com.kupod.musicdisk
 
+import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -19,9 +21,16 @@ import java.util.concurrent.Executors
  *
  * 只解曲首 [DEFAULT_WINDOW_MS]：BPM 是整曲属性，且能省掉整曲下载与解码。
  */
-class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
+class AutomixAnalysisPlugin(private val context: Context) : MethodChannel.MethodCallHandler {
 
     private val executor = Executors.newSingleThreadExecutor()
+    // 整曲解碼要數秒，與曲首分析分開排隊，並以背景優先級執行，不影響播放。
+    private val loudnessExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            task.run()
+        }, "loudness-measure")
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun register(engine: FlutterEngine) {
@@ -30,6 +39,10 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (call.method == METHOD_MEASURE_LOUDNESS) {
+            measureLoudness(call.argument<String>("path"), result)
+            return
+        }
         if (call.method != METHOD_DECODE_HEAD) {
             result.notImplemented()
             return
@@ -49,10 +62,24 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
         }
     }
 
+    private fun measureLoudness(path: String?, result: MethodChannel.Result) {
+        if (path.isNullOrEmpty()) {
+            result.error("BAD_ARGS", "path is required", null)
+            return
+        }
+        loudnessExecutor.execute {
+            val measured = LoudnessFileAnalyzer.measure(context, path)
+            mainHandler.post {
+                result.success(
+                    measured?.let { mapOf("lufs" to it.lufs, "peakDb" to it.peakDb) })
+            }
+        }
+    }
+
     private fun decodeHead(uri: String, windowMs: Int): Map<String, Any?>? {
         val extractor = MediaExtractor()
         try {
-            extractor.setDataSource(uri, HashMap<String, String>())
+            LoudnessFileAnalyzer.openSource(context, extractor, uri)
         } catch (t: Throwable) {
             extractor.release()
             return null
@@ -167,6 +194,7 @@ class AutomixAnalysisPlugin : MethodChannel.MethodCallHandler {
     companion object {
         const val CHANNEL = "com.kupod.musicdisk/automix_analysis"
         const val METHOD_DECODE_HEAD = "decodeHead"
+        const val METHOD_MEASURE_LOUDNESS = "measureLoudness"
         const val DEFAULT_WINDOW_MS = 25000
         private const val DECODE_TIMEOUT_MS = 10_000L
         private const val TIMEOUT_US = 15_000L

@@ -50,6 +50,8 @@ class AudioService {
   /// （「硬件解码播放」让路判定会读它，而 Web 端该功能整体不可用）。
   bool get volumeNormalizationEnabled => false;
 
+  void Function()? volumeNormalizationToggled;
+
   /// Web 端无 Android 音频会话 ID。
   int? get androidAudioSessionId => null;
 
@@ -83,7 +85,12 @@ class AudioService {
 
   /// 与 io 端对齐：用户恢复淡入前的状态清理（Web 端无 duck 状态，空操作）。
   void prepareUserResumeFade() {}
-  void setUserResumeFadeVolumeGuard(bool active) {}
+  int beginUserResumeFadeVolumeGuard() => 0;
+
+  void endUserResumeFadeVolumeGuard(int token) {}
+
+  /// 与 io 端对齐：Web 端没有系统媒体会话需要认领。
+  Future<bool> claimRestoredSession() async => false;
 
   /// Web 无原生斜坡能力，上层回退 Dart 逐步 setVolume。
   bool get supportsNativeResumeVolumeRamp => false;

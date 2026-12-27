@@ -15,6 +15,7 @@ import '../../providers/player_provider.dart';
 import '../../widgets/smart_artwork_image.dart';
 import 'full_player_route.dart';
 import 'player_cover_theme.dart';
+import 'play_mode_menu.dart';
 
 /// 全宽底部播放栏（桌面音乐软件式，见横屏平板重设计计划 4.6）。
 ///
@@ -358,20 +359,27 @@ class _NowPlayingExtras extends StatelessWidget {
               favorites.toggleFavorite(song);
             },
           ),
-        IconButton(
-          tooltip: '播放模式',
-          icon: Icon(
-            _loopIcon(),
-            color: player.heartbeatEnabled ||
-                player.shuffleEnabled ||
-                player.loopMode != AppLoopMode.off
-                ? cs.primary
-                : null,
+        PlayModeMenu(
+          player: player,
+          // 提示只在滑鼠懸停時出現，觸控長按留給模式清單。
+          builder: (context, _) => Tooltip(
+            message: '播放模式',
+            triggerMode: TooltipTriggerMode.manual,
+            child: IconButton(
+              icon: Icon(
+                _loopIcon(),
+                color: player.heartbeatEnabled ||
+                        player.shuffleEnabled ||
+                        player.loopMode != AppLoopMode.off
+                    ? cs.primary
+                    : null,
+              ),
+              onPressed: () {
+                AppHaptics.click(HapticCategory.transport);
+                player.cyclePlayMode();
+              },
+            ),
           ),
-          onPressed: () {
-            AppHaptics.click(HapticCategory.transport);
-            player.cyclePlayMode();
-          },
         ),
       ],
     );
