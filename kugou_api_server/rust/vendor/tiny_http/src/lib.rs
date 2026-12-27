@@ -422,12 +422,19 @@ impl Iterator for IncomingRequests<'_> {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.close.store(true, Relaxed);
-        // Connect briefly to ourselves to unblock the accept thread
+/// Local patch: every wait in `Drop` is bounded. An unresponsive loopback must not be able to
+/// block the caller forever.
+const WAKE_ATTEMPTS: u32 = 4;
+const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const ACCEPT_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
+
+impl Server {
+    /// Connect briefly to ourselves to unblock the accept thread.
+    fn wake_accept_thread(&self) {
         let maybe_stream = match &self.listening_addr {
-            ListenAddr::IP(addr) => TcpStream::connect(addr).map(Connection::from),
+            ListenAddr::IP(addr) => {
+                TcpStream::connect_timeout(addr, WAKE_CONNECT_TIMEOUT).map(Connection::from)
+            }
             #[cfg(unix)]
             ListenAddr::Unix(addr) => {
                 // TODO: use connect_addr when its stabilized.
@@ -438,9 +445,30 @@ impl Drop for Server {
         if let Ok(stream) = maybe_stream {
             let _ = stream.shutdown(Shutdown::Both);
         }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.close.store(true, Relaxed);
 
         if let Some(accept_thread) = self.accept_thread.take() {
-            let _ = accept_thread.join();
+            for _ in 0..WAKE_ATTEMPTS {
+                if accept_thread.is_finished() {
+                    break;
+                }
+                self.wake_accept_thread();
+                let deadline = std::time::Instant::now() + ACCEPT_EXIT_TIMEOUT;
+                while !accept_thread.is_finished() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if accept_thread.is_finished() {
+                let _ = accept_thread.join();
+            } else {
+                // Detach it: `close` is set, so it exits and releases the port on its next wake-up.
+                log::warn!("accept thread did not exit in time; detaching it");
+            }
         }
 
         #[cfg(unix)]
@@ -449,5 +477,56 @@ impl Drop for Server {
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use std::time::Instant;
+
+    /// 先完成一次請求，確保 accept 執行緒已在迴圈中，再等它回到阻塞的 accept()。
+    /// 少了這步，執行緒可能還沒開始就看到關閉旗標而直接退出，測不到卡死。
+    fn started_server() -> Server {
+        use std::io::Write;
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        server.recv().unwrap().respond(Response::empty(204)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        server
+    }
+
+    /// 自連叫不醒 accept 執行緒時，drop 仍必須在時限內返回（否則本地 API 重啟會永久卡死）。
+    #[test]
+    fn drop_returns_when_accept_thread_cannot_be_woken() {
+        let mut server = started_server();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = closed.local_addr().unwrap();
+        drop(closed);
+        server.listening_addr = ListenAddr::IP(unreachable);
+
+        let (done, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(server);
+            let _ = done.send(());
+        });
+        assert!(
+            dropped.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "Server::drop is stuck joining the accept thread"
+        );
+    }
+
+    #[test]
+    fn drop_releases_the_port_when_the_listener_responds() {
+        let server = started_server();
+        let addr = server.server_addr().to_ip().unwrap();
+        let started = Instant::now();
+        drop(server);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::net::TcpListener::bind(addr).expect("port is released after drop");
     }
 }

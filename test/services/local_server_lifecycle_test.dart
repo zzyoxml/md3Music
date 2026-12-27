@@ -15,14 +15,32 @@ void main() {
         entered.complete();
         await release.future;
         operations.add('start.end');
-      });
+      }, timeout: const Duration(seconds: 5));
       await entered.future;
-      final stop = queue.run(() async => operations.add('stop'));
+      final stop = queue.run(
+        () async => operations.add('stop'),
+        timeout: const Duration(seconds: 5),
+      );
 
       expect(operations, ['start.begin']);
       release.complete();
       await Future.wait([start, stop]);
       expect(operations, ['start.begin', 'start.end', 'stop']);
+    });
+
+    test('native操作永不結束時逾時失敗，後續操作仍會執行', () async {
+      final queue = AsyncSerialQueue();
+      final stuck = queue.run(
+        () => Completer<int>().future,
+        timeout: const Duration(milliseconds: 20),
+      );
+      final next = queue.run(
+        () async => 'started',
+        timeout: const Duration(seconds: 5),
+      );
+
+      await expectLater(stuck, throwsA(isA<TimeoutException>()));
+      expect(await next, 'started');
     });
 
     test('旧启动代次不能放行新代次的请求', () async {

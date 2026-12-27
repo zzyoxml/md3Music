@@ -1,0 +1,86 @@
+name: Rebuild Android Rust library
+
+# 功能分支改到 Rust 本地伺服器時，重編四個架構的 libkugou_server.so 並提交回同一分支。
+# 主分支不會自動提交，只由 Stability Checks 檢查 .so 是否過期。
+on:
+  push:
+    branches-ignore: [KuPod, rust-local-force]
+    paths:
+      - 'kugou_api_server/rust/**'
+      - '.github/workflows/rust-android-lib.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-android-lib-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: kugou_api_server/rust
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # 把失敗原因寫成註解，不必登入下載日誌也看得到。
+      - name: Run Rust tests
+        run: |
+          set -o pipefail
+          run() {
+            "$@" 2>&1 | tee "$RUNNER_TEMP/test.log" && return
+            grep -E -A6 '^error|FAILED|panicked at' "$RUNNER_TEMP/test.log" \
+              | head -60 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::error::/'
+            return 1
+          }
+          run cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml
+          run cargo test --locked
+
+  rebuild:
+    name: Rebuild libkugou_server.so
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether the library is stale
+        id: stale
+        run: |
+          if bash kugou_api_server/rust/source_hash.sh --check; then
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Android SDK
+        if: steps.stale.outputs.stale == 'true'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Build all ABIs
+        if: steps.stale.outputs.stale == 'true'
+        run: |
+          sdkmanager --install "ndk;28.2.13676358"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          bash kugou_api_server/rust/build_android.sh
+
+      - name: Commit the rebuilt library
+        if: steps.stale.outputs.stale == 'true'
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add android/app/src/main/jniLibs kugou_api_server/rust/android_lib_source.sha256
+          git commit -m 'build: 重編 libkugou_server.so'
+          git push origin "HEAD:refs/heads/$BRANCH"

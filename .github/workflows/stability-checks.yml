@@ -101,6 +101,7 @@ jobs:
         run: >-
           flutter test --reporter expanded --concurrency=1
           test/services/local_server_lifecycle_test.dart
+          test/core/services/diagnostic_logger_test.dart
           test/services/kugou_api_inflight_lifecycle_test.dart
           test/services/kugou_api/kugou_api_client_test.dart
           test/services/kugou_api/kugou_models_test.dart
@@ -195,6 +196,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify the committed Android library matches the source
+        run: bash ./source_hash.sh --check
+
+      - name: Run vendored HTTP server tests
+        run: cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml
 
       - name: Run server and API tests
         run: cargo test --locked

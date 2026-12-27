@@ -132,6 +132,10 @@ if [ "$DO_COPY" = "1" ]; then
     cp "$src" "$OUT_DIR/$abi/libkugou_server.so"
     echo "    $abi: $(stat -c%s "$src") bytes"
   done
+  # 只有 release 版寫入正式目錄才算「.so 已跟上原始碼」。
+  if [ "$OUT_DIR" = "$DEFAULT_JNI" ] && [ "$BUILD_TYPE" = "release" ]; then
+    bash ./source_hash.sh --write
+  fi
   echo
   echo "完成。jniLibs 已更新，可直接 flutter build apk --release --split-per-abi"
 else

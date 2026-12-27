@@ -86,6 +86,11 @@ class KugouApiServer {
     Duration(seconds: 30),
   ];
   static final AsyncSerialQueue _nativeTransitions = AsyncSerialQueue();
+
+  /// Rust 啟動最久約 14 秒（關停舊服務 4 秒 + 換埠重試 10 秒），關停約 4 秒；
+  /// 超過就視為卡死，放行後續啟停。
+  static const Duration _nativeStartTimeout = Duration(seconds: 20);
+  static const Duration _nativeStopTimeout = Duration(seconds: 8);
   static DynamicLibrary? _lib;
   static StopServer? _stopServerFn;
   static IsRunning? _isRunningFn;
@@ -133,11 +138,19 @@ class KugouApiServer {
     try {
       final stopping = _stopFuture;
       if (stopping != null) await stopping;
-      final port = await _nativeTransitions.run(_startNativeServer);
+      final clock = Stopwatch()..start();
+      final port = await _nativeTransitions.run(
+        _startNativeServer,
+        timeout: _nativeStartTimeout,
+      );
+      DiagnosticLogger.instance.i(
+        '[LocalAPI] native start returned port=$port '
+        'elapsed_ms=${clock.elapsedMilliseconds}',
+      );
       if (generation != KugouApiClient.localServerGeneration) return;
       if (!await _waitForReady(port)) {
         // 僅在 TCP 探測 30s 確認埠號本身無回應時關停舊 server，避免慢請求誤殺健康埠。
-        await _nativeTransitions.run(_stopNativeServer);
+        await _stopNativeWithin();
         throw TimeoutException('本地 API 服务端口 $port 未就绪');
       }
       if (generation != KugouApiClient.localServerGeneration) return;
@@ -182,6 +195,24 @@ class KugouApiServer {
       if (!_autoReconnectEnabled || _started || _stopFuture != null) return;
       unawaited(start());
     });
+  }
+
+  /// 在時限內關停 native 服務；逾時只記錄，不讓呼叫端跟著卡住。
+  static Future<void> _stopNativeWithin() async {
+    final clock = Stopwatch()..start();
+    try {
+      await _nativeTransitions.run(
+        _stopNativeServer,
+        timeout: _nativeStopTimeout,
+      );
+      DiagnosticLogger.instance.i(
+        '[LocalAPI] native stop finished elapsed_ms=${clock.elapsedMilliseconds}',
+      );
+    } on TimeoutException {
+      DiagnosticLogger.instance.e(
+        '[LocalAPI] native stop timed out elapsed_ms=${clock.elapsedMilliseconds}',
+      );
+    }
   }
 
   static Future<int> _startNativeServer() async {
@@ -368,7 +399,7 @@ class KugouApiServer {
     final generation = KugouApiClient.markServerStopping();
     _started = false;
     _startFuture = null;
-    final operation = _nativeTransitions.run(_stopNativeServer).then((_) {
+    final operation = _stopNativeWithin().then((_) {
       KugouApiClient.markServerStopped(generation);
     });
     late final Future<void> tracked;

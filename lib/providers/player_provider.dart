@@ -7007,7 +7007,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (kIsWeb || !Platform.isAndroid) return;
     final port = KugouApiServer.currentPort;
     if (port <= 0) {
-      await KugouApiServer.start();
+      await _startApiServerWithin();
       return;
     }
     // 快速探测端口是否可用
@@ -7022,8 +7022,18 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       // 端口不通，尝试重新启动
     }
+    await _startApiServerWithin();
+  }
+
+  /// 播放流程等待本地 API 啟動的時限。逾時照常往下走：網址請求自己會再等最多
+  /// 8 秒，仍未就緒就走既有的播放失敗流程，使用者可以重試。
+  static const Duration _apiServerStartWait = Duration(seconds: 3);
+
+  Future<void> _startApiServerWithin() async {
     try {
-      await KugouApiServer.start();
+      await KugouApiServer.start().timeout(_apiServerStartWait);
+    } on TimeoutException {
+      debugPrint('[LocalAPI] playback stopped waiting for server start');
     } catch (_) {}
   }
 
