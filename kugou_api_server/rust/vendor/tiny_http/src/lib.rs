@@ -451,3 +451,39 @@ impl Drop for Server {
         }
     }
 }
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// 自連叫不醒 accept 執行緒時，drop 仍必須在時限內返回（否則本地 API 重啟會永久卡死）。
+    #[test]
+    fn drop_returns_when_accept_thread_cannot_be_woken() {
+        let mut server = Server::http("127.0.0.1:0").unwrap();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = closed.local_addr().unwrap();
+        drop(closed);
+        server.listening_addr = ListenAddr::IP(unreachable);
+
+        let (done, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(server);
+            let _ = done.send(());
+        });
+        assert!(
+            dropped.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "Server::drop is stuck joining the accept thread"
+        );
+    }
+
+    #[test]
+    fn drop_releases_the_port_when_the_listener_responds() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let started = Instant::now();
+        drop(server);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::net::TcpListener::bind(addr).expect("port is released after drop");
+    }
+}
