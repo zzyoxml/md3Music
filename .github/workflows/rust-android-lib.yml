@@ -28,16 +28,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run vendored HTTP server tests
+      # 把失敗原因寫成註解，不必登入下載日誌也看得到。
+      - name: Run Rust tests
         run: |
           set -o pipefail
-          cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml 2>&1 | tee "$RUNNER_TEMP/test.log" || {
-            grep -E '^(error|test .*FAILED)|stuck' "$RUNNER_TEMP/test.log" | sed 's/^/::error::/'
-            exit 1
+          run() {
+            "$@" 2>&1 | tee "$RUNNER_TEMP/test.log" && return
+            grep -E -A6 '^error|FAILED|panicked at' "$RUNNER_TEMP/test.log" \
+              | head -60 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g;s/^/::error::/'
+            return 1
           }
-
-      - name: Run server and API tests
-        run: cargo test --locked
+          run cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml
+          run cargo test --locked
 
   rebuild:
     name: Rebuild libkugou_server.so
