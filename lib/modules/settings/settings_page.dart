@@ -119,7 +119,6 @@ import '../../providers/car_mode_provider.dart';
 import '../sound/sounds_page.dart';
 import 'equalizer_settings_page.dart';
 import 'desktop_lyric_settings_panel.dart';
-import 'line_distance_opacity_tiles.dart';
 import 'settings_group_heading.dart';
 import 'settings_section.dart';
 import 'settings_slider_row.dart';
@@ -5222,6 +5221,8 @@ class _SettingsPageState extends State<SettingsPage>
         // search-item: 动画预设 | 预设 动画预设 保存预设 切换预设 删除预设 导入 导出 json 剪贴板
         // search-item: 已播歌词透明度 | 已播 歌词 透明度 不透明度 亮态 alpha 亮度
         // search-item: 未播歌词透明度 | 未播 歌词 透明度 不透明度 暗态 alpha 暗度
+        // search-item: 距离衰减系数 | 行距 渐隐 距离 衰减 透明度 比例 远近
+        // search-item: 远端透明度下限 | 行距 渐隐 远端 透明度 下限 最低 远处
         _buildGroupLabel('歌词动效调节', colorScheme),
         // 歌词动画入口：动画参数、歌词模糊强度、辉光触发阈值统一在独立子页无极调节，
         // 排在歌词省电模式（特效兜底开关）之后、音乐频谱分组之前。
@@ -5863,7 +5864,17 @@ class _SettingsPageState extends State<SettingsPage>
             LyricPreferences.instance.setUseGaussianBlur(v);
           },
         ),
-        const LineDistanceOpacityTiles(),
+        // 两套播放页共用；衰减系数与下限在「歌词动画」页调节。
+        // search: 行距 渐隐 渐变 透明度 远近 距离 淡出
+        ListenableBuilder(
+          listenable: LyricPreferences.instance,
+          builder: (context, _) => AppSwitchTile(
+            title: const Text('按行距渐隐歌词'),
+            subtitle: const Text('离当前行越远越淡，滚动查看歌词时暂停；程度在「歌词动画」里调'),
+            value: LyricPreferences.instance.useLineDistanceOpacity,
+            onChanged: LyricPreferences.instance.setUseLineDistanceOpacity,
+          ),
+        ),
         // 副行范围三选一（翻译 / 罗马音共用）。AM 与经典播放页都读这一项，
         // 故不加 `_useAmStylePlayer` 门控。
         // M3E 字段式下拉（TV 走 TvDropdownMenu 包装，触屏直出 M3EDropdownMenu）：

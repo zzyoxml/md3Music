@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:kupod_musicdisk/core/a11y/semantic_slider.dart';
 import 'package:kupod_musicdisk/modules/settings/lyric_animation_settings_page.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_animation_preset_store.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
@@ -46,6 +47,10 @@ void main() {
         LyricPreferences.minPlayedOpacityForCurrentPlatform);
     await prefs.setUnplayedOpacity(
         LyricPreferences.maxUnplayedOpacityForCurrentPlatform);
+    await prefs.setLineDistanceOpacityStep(
+        LyricPreferences.minLineDistanceOpacityStep);
+    await prefs.setLineDistanceOpacityFloor(
+        LyricPreferences.maxLineDistanceOpacityFloor);
     await prefs.setInterludeDotsStartX(
         LyricPreferences.maxInterludeDotsStartXForCurrentPlatform);
     await prefs.setInterludeDotRadius(
@@ -83,6 +88,10 @@ void main() {
         equals(LyricPreferences.defaultPlayedOpacityForCurrentPlatform));
     expect(prefs.unplayedOpacity,
         equals(LyricPreferences.defaultUnplayedOpacityForCurrentPlatform));
+    expect(prefs.lineDistanceOpacityStep,
+        equals(LyricPreferences.defaultLineDistanceOpacityStep));
+    expect(prefs.lineDistanceOpacityFloor,
+        equals(LyricPreferences.defaultLineDistanceOpacityFloor));
     expect(prefs.interludeDotsStartX,
         equals(LyricPreferences.defaultInterludeDotsStartXForCurrentPlatform));
     expect(prefs.interludeDotRadius,
@@ -118,6 +127,10 @@ void main() {
         equals(LyricPreferences.minPlayedOpacityForCurrentPlatform));
     expect(prefs.unplayedOpacity,
         equals(LyricPreferences.maxUnplayedOpacityForCurrentPlatform));
+    expect(prefs.lineDistanceOpacityStep,
+        equals(LyricPreferences.minLineDistanceOpacityStep));
+    expect(prefs.lineDistanceOpacityFloor,
+        equals(LyricPreferences.maxLineDistanceOpacityFloor));
     expect(prefs.interludeDotsStartX,
         equals(LyricPreferences.maxInterludeDotsStartXForCurrentPlatform));
     expect(prefs.interludeDotRadius,
@@ -210,6 +223,62 @@ void main() {
       await tester.tap(find.text('错峰从当前行上方开始'));
       await tester.pumpAndSettle();
       expect(LyricPreferences.instance.staggerFromCurrentLine, isTrue);
+    });
+
+    testWidgets('按行距渐隐：滑块松手写入偏好，开关关闭时收起', (tester) async {
+      final prefs = LyricPreferences.instance;
+      await pumpPage(tester);
+      expect(prefs.useLineDistanceOpacity, isTrue);
+
+      Future<void> scrollToTitle(String title) async {
+        await tester.scrollUntilVisible(
+          find.text(title),
+          300,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.ensureVisible(find.text(title));
+        await tester.pumpAndSettle();
+      }
+
+      await scrollToTitle('距离衰减系数');
+      expect(find.text('按行距渐隐歌词'), findsNothing, reason: '开关在「歌词效果」');
+      expect(find.text('距离衰减系数'), findsOneWidget);
+      expect(find.text('远端透明度下限'), findsOneWidget);
+      expect(find.text('80%'), findsWidgets);
+      expect(find.text('25%'), findsWidgets);
+
+      SemanticSlider sliderByLabel(String label) =>
+          tester.widget<SemanticSlider>(
+            find.byWidgetPredicate(
+              (w) => w is SemanticSlider && w.label == label,
+            ),
+          );
+
+      final stepSlider = sliderByLabel('距离衰减系数');
+      expect(stepSlider.min, LyricPreferences.minLineDistanceOpacityStep);
+      expect(stepSlider.max, LyricPreferences.maxLineDistanceOpacityStep);
+      expect(stepSlider.value, closeTo(0.80, 1e-9));
+      stepSlider.onChanged!(0.6);
+      await tester.pump();
+      expect(prefs.lineDistanceOpacityStep, closeTo(0.80, 1e-9),
+          reason: '拖动中只改本地显示，不写偏好');
+      stepSlider.onChangeEnd!(0.6);
+      await tester.pumpAndSettle();
+      expect(prefs.lineDistanceOpacityStep, closeTo(0.6, 1e-9));
+
+      final floorSlider = sliderByLabel('远端透明度下限');
+      expect(floorSlider.min, LyricPreferences.minLineDistanceOpacityFloor);
+      expect(floorSlider.max, LyricPreferences.maxLineDistanceOpacityFloor);
+      floorSlider.onChanged!(0.1);
+      await tester.pump();
+      floorSlider.onChangeEnd!(0.1);
+      await tester.pumpAndSettle();
+      expect(prefs.lineDistanceOpacityFloor, closeTo(0.1, 1e-9));
+
+      await prefs.setUseLineDistanceOpacity(false);
+      await tester.pumpAndSettle();
+      expect(find.text('距离衰减系数'), findsNothing);
+      expect(find.text('远端透明度下限'), findsNothing);
     });
 
     testWidgets('字内渐变样式：切换即写入偏好，再切换回扫光', (tester) async {
@@ -519,6 +588,22 @@ void main() {
           equals(LyricPreferences.defaultStaggerFromCurrentLine));
       // 对照项仍非默认
       expect(prefs.fillMode, LyricFillMode.classic);
+    });
+
+    testWidgets('按行距渐隐：两个滑块可长按标题单项重置', (tester) async {
+      final prefs = LyricPreferences.instance;
+      await pumpPage(tester);
+      await setAllNonDefault();
+      await tester.pumpAndSettle();
+      await longPressTitle(tester, '距离衰减系数');
+      expect(prefs.lineDistanceOpacityStep,
+          equals(LyricPreferences.defaultLineDistanceOpacityStep));
+      await longPressTitle(tester, '远端透明度下限');
+      expect(prefs.lineDistanceOpacityFloor,
+          equals(LyricPreferences.defaultLineDistanceOpacityFloor));
+      // 对照项仍非默认
+      expect(prefs.inactiveScale,
+          equals(LyricPreferences.minInactiveScaleForCurrentPlatform));
     });
 
     testWidgets('二选一：长按标题只把该项恢复默认', (tester) async {

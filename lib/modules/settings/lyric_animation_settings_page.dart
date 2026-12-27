@@ -23,7 +23,8 @@ import '../../widgets/scroll_aware_app_bar.dart';
 ///
 /// 集中调节 AM 歌词的逐行动画参数与歌词效果强度，全部为**无极**滑块（无档位小圆点）：
 /// - 当前行细节：已播字上浮高度
-/// - 歌词透明度：已播 / 未播歌词透明度（满 factor 目标 alpha）
+/// - 歌词透明度：已播 / 未播歌词透明度（满 factor 目标 alpha）、
+///   按行距渐隐的距离衰减系数与远端透明度下限（开关在「歌词效果」）
 /// - 间奏点（节奏点）：水平位置 / 圆点大小 / 点间距（均为 × 字号系数）
 /// - 歌词非当前行缩放
 /// - 歌词当前行位置（滚动锚位）
@@ -44,7 +45,7 @@ import '../../widgets/scroll_aware_app_bar.dart';
 /// AppBar 的「动画预设」按钮弹出多档预设面板：保存当前设置为预设、
 /// 点击切换、长按重命名、行尾按钮删除，并支持把参数复制为 JSON 或从剪贴板
 /// 导入（导入前可逐个改名）。
-/// 预设只包含本页 20 项参数，不含模糊/辉光/动态颜色开关。
+/// 预设只包含本页 20 项参数，不含模糊/辉光/动态颜色开关；按行距渐隐的两个参数也不进预设。
 class LyricAnimationSettingsPage extends StatefulWidget {
   const LyricAnimationSettingsPage({super.key});
 
@@ -167,6 +168,37 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
                     LyricPreferences.defaultUnplayedOpacityForCurrentPlatform,
                 onChanged: (v) => prefs.setUnplayedOpacity(v),
               ),
+              // 开关在「歌词效果」；关闭时这两项不起作用，一并收起。
+              if (prefs.useLineDistanceOpacity) ...[
+                _buildSliderTile<double>(
+                  prefs: prefs,
+                  title: '距离衰减系数',
+                  subtitle: '每远一行乘一次该比例（100% = 不衰减）',
+                  value: prefs.lineDistanceOpacityStep,
+                  min: LyricPreferences.minLineDistanceOpacityStep,
+                  max: LyricPreferences.maxLineDistanceOpacityStep,
+                  label:
+                      '${(prefs.lineDistanceOpacityStep * 100).round()}%',
+                  formatLabel: (v) => '${(v * 100).round()}%',
+                  defaultValue:
+                      LyricPreferences.defaultLineDistanceOpacityStep,
+                  onChanged: (v) => prefs.setLineDistanceOpacityStep(v),
+                ),
+                _buildSliderTile<double>(
+                  prefs: prefs,
+                  title: '远端透明度下限',
+                  subtitle: '距离较远时最低保留的原亮度比例（0% = 远处趋近完全透明）',
+                  value: prefs.lineDistanceOpacityFloor,
+                  min: LyricPreferences.minLineDistanceOpacityFloor,
+                  max: LyricPreferences.maxLineDistanceOpacityFloor,
+                  label:
+                      '${(prefs.lineDistanceOpacityFloor * 100).round()}%',
+                  formatLabel: (v) => '${(v * 100).round()}%',
+                  defaultValue:
+                      LyricPreferences.defaultLineDistanceOpacityFloor,
+                  onChanged: (v) => prefs.setLineDistanceOpacityFloor(v),
+                ),
+              ],
               // ============== 副行（翻译 / 罗马音 / 注音）亮度 ==============
               // 默认「跟随主行」= 升级前行为（副行 = 主行 × 50%），
               // 关闭后才用下面两个滑块单独调。
@@ -600,7 +632,7 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
       title: '恢复本页默认值',
       content:
           '将把本页全部参数（非当前行缩放、当前行位置、已播字上浮高度、'
-          '已播歌词透明度、未播歌词透明度、'
+          '已播歌词透明度、未播歌词透明度、距离衰减系数、远端透明度下限、'
           '间奏点水平位置、间奏点圆点大小、间奏点间距、'
           '错峰上限/步长/衰减、错峰起点开关、歌词模糊强度、'
           '模糊等级渐变切换、模糊等级渐变时长、提前换行、模糊褪去时长、'
@@ -623,6 +655,10 @@ class _LyricAnimationSettingsPageState extends State<LyricAnimationSettingsPage>
         LyricPreferences.defaultPlayedOpacityForCurrentPlatform);
     await prefs.setUnplayedOpacity(
         LyricPreferences.defaultUnplayedOpacityForCurrentPlatform);
+    await prefs.setLineDistanceOpacityStep(
+        LyricPreferences.defaultLineDistanceOpacityStep);
+    await prefs.setLineDistanceOpacityFloor(
+        LyricPreferences.defaultLineDistanceOpacityFloor);
     await prefs.setInterludeDotsStartX(
         LyricPreferences.defaultInterludeDotsStartXForCurrentPlatform);
     await prefs.setInterludeDotRadius(
