@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/services/windows_default_font.dart';
 import '../../flowing_background_style.dart';
+import 'lyric_aux_animation.dart';
 import 'lyric_aux_scope.dart';
 
 /// 歌词字体来源枚举（与全局 [FontSource] 解耦，允许歌词使用与 UI 不同的字体）。
@@ -306,6 +307,21 @@ class LyricPreferences extends ChangeNotifier {
   /// 渐隐基线取本值的一半（默认 0.2），使默认值代入新公式后逐点退化为
   /// 原 `factor*0.8+0.2` / `factor*0.2+0.2`，升级后视觉不变。
   static const double defaultUnplayedOpacity = 0.4;
+
+  // ============== 按行距渐隐（透明度梯度） ==============
+
+  /// 按行距渐隐总开关（默认开启）。
+  static const bool defaultUseLineDistanceOpacity = true;
+
+  /// 距离衰减系数：每远一行乘一次该倍率（默认 0.80，100% = 不衰减）。
+  static const double minLineDistanceOpacityStep = 0.50;
+  static const double maxLineDistanceOpacityStep = 1.00;
+  static const double defaultLineDistanceOpacityStep = 0.80;
+
+  /// 远端透明度下限：距离较远时最低保留的倍率（范围正中 = 0.25）。
+  static const double minLineDistanceOpacityFloor = 0.0;
+  static const double maxLineDistanceOpacityFloor = 0.50;
+  static const double defaultLineDistanceOpacityFloor = 0.25;
 
   // ============== 副行（翻译/罗马音/注音）亮度 ==============
   //
@@ -788,7 +804,13 @@ class LyricPreferences extends ChangeNotifier {
   static const String _keyInterludeDotSpacing = 'lyric_interlude_dot_spacing';
   static const String _keyPlayedOpacity = 'lyric_played_opacity';
   static const String _keyUnplayedOpacity = 'lyric_unplayed_opacity';
+  static const String _keyLineDistanceOpacity = 'lyric_line_distance_opacity';
+  static const String _keyLineDistanceOpacityStep =
+      'lyric_line_distance_opacity_step';
+  static const String _keyLineDistanceOpacityFloor =
+      'lyric_line_distance_opacity_floor';
   static const String _keyAuxScope = 'lyric_aux_scope';
+  static const String _keyAuxAnim = 'lyric_aux_anim';
   // 副行亮度（P2-1/P2-2 后副行含翻译/罗马音/注音三类，统一走这两个键）
   static const String _keyAuxFollowsMain = 'lyric_aux_follows_main';
   static const String _keyAuxPlayedOpacity = 'lyric_aux_played_opacity';
@@ -899,12 +921,18 @@ class LyricPreferences extends ChangeNotifier {
   // 已播 / 未播歌词透明度（满 factor 时的目标 alpha，默认复刻历史观感）
   double _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
   double _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
+  // 按行距渐隐（非当前行的附加透明度梯度）
+  bool _useLineDistanceOpacity = defaultUseLineDistanceOpacity;
+  double _lineDistanceOpacityStep = defaultLineDistanceOpacityStep;
+  double _lineDistanceOpacityFloor = defaultLineDistanceOpacityFloor;
   // 副行亮度：默认跟随主行（= 历史行为：副行 = 主行 × 0.5）
   bool _auxFollowsMain = defaultAuxFollowsMain;
   double _auxPlayedOpacity = defaultAuxPlayedOpacity;
   double _auxUnplayedOpacity = defaultAuxUnplayedOpacity;
   // 副行（翻译 / 罗马音）显示范围（默认仅当前行 = 引入本设置前的观感）
   LyricAuxScope _auxScope = LyricAuxScope.currentLine;
+  // 副行动画（默认翻转 = 引入本设置前的观感）
+  LyricAuxAnim _auxAnim = LyricAuxAnim.flip;
   // 运行时加载成功后填充的 family（仅 custom 模式且加载成功时非 null）
   String? _loadedCustomFontFamily;
   bool _loaded = false;
@@ -1031,6 +1059,9 @@ class LyricPreferences extends ChangeNotifier {
 
   /// 副行（翻译 / 罗马音）显示范围，AM 与 MD3 两张播放页共用。
   LyricAuxScope get auxScope => _auxScope;
+
+  /// 翻译副行出入场动画模式（默认翻转，可切淡入）。
+  LyricAuxAnim get auxAnim => _auxAnim;
   LyricFontSource get fontSource => _fontSource;
   String? get customFontPath => _customFontPath;
   ui.Color? get customTextColor => _customTextColor;
@@ -1191,6 +1222,17 @@ class LyricPreferences extends ChangeNotifier {
   /// 作用于当前行未唱的字（GRADIENT 暗态）与非当前行整行（SOLID）。
   double get unplayedOpacity => _unplayedOpacity;
 
+  /// 是否启用按行距渐隐（默认开启）。
+  bool get useLineDistanceOpacity => _useLineDistanceOpacity;
+
+  /// 距离衰减系数（每远一行乘一次，范围
+  /// [minLineDistanceOpacityStep]~[maxLineDistanceOpacityStep]）。
+  double get lineDistanceOpacityStep => _lineDistanceOpacityStep;
+
+  /// 远端透明度下限（范围
+  /// [minLineDistanceOpacityFloor]~[maxLineDistanceOpacityFloor]）。
+  double get lineDistanceOpacityFloor => _lineDistanceOpacityFloor;
+
   /// 自定义字体（[LyricFontSource.custom]）是否加载成功。
   ///
   /// 面板提示「已应用自定义字体 / 字体加载失败」必须用它：
@@ -1299,6 +1341,7 @@ class LyricPreferences extends ChangeNotifier {
     _showRuby = prefs.getBool(_keyShowRuby) ?? defaultShowRuby;
     _displayMode = _displayModeFromName(prefs.getString(_keyDisplayMode));
     _auxScope = auxScopeFromName(prefs.getString(_keyAuxScope));
+    _auxAnim = auxAnimFromName(prefs.getString(_keyAuxAnim));
     _fontSource = _fontSourceFromName(prefs.getString(_keyFontSource));
     _customFontPath = prefs.getString(_keyCustomFontPath);
     final colorValue = prefs.getInt(_keyCustomTextColor);
@@ -1394,6 +1437,17 @@ class LyricPreferences extends ChangeNotifier {
                 defaultUnplayedOpacityForCurrentPlatform)
             .clamp(minUnplayedOpacityForCurrentPlatform,
                 maxUnplayedOpacityForCurrentPlatform);
+    _useLineDistanceOpacity =
+        prefs.getBool(_keyLineDistanceOpacity) ??
+            defaultUseLineDistanceOpacity;
+    _lineDistanceOpacityStep =
+        (prefs.getDouble(_keyLineDistanceOpacityStep) ??
+                defaultLineDistanceOpacityStep)
+            .clamp(minLineDistanceOpacityStep, maxLineDistanceOpacityStep);
+    _lineDistanceOpacityFloor =
+        (prefs.getDouble(_keyLineDistanceOpacityFloor) ??
+                defaultLineDistanceOpacityFloor)
+            .clamp(minLineDistanceOpacityFloor, maxLineDistanceOpacityFloor);
     // 副行亮度（默认跟随主行；关闭后才用绝对值）
     _auxFollowsMain = prefs.getBool(_keyAuxFollowsMain) ?? defaultAuxFollowsMain;
     _auxPlayedOpacity = (prefs.getDouble(_keyAuxPlayedOpacity) ??
@@ -1829,6 +1883,38 @@ class LyricPreferences extends ChangeNotifier {
     await prefs.setDouble(_keyUnplayedOpacity, _unplayedOpacity);
   }
 
+  /// 设置是否启用按行距渐隐并持久化。
+  Future<void> setUseLineDistanceOpacity(bool value) async {
+    if (_useLineDistanceOpacity == value) return;
+    _useLineDistanceOpacity = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_keyLineDistanceOpacity, value);
+  }
+
+  /// 设置距离衰减系数并持久化。
+  Future<void> setLineDistanceOpacityStep(double value) async {
+    final clamped =
+        value.clamp(minLineDistanceOpacityStep, maxLineDistanceOpacityStep);
+    if (clamped == _lineDistanceOpacityStep) return;
+    _lineDistanceOpacityStep = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_keyLineDistanceOpacityStep, _lineDistanceOpacityStep);
+  }
+
+  /// 设置远端透明度下限并持久化。
+  Future<void> setLineDistanceOpacityFloor(double value) async {
+    final clamped =
+        value.clamp(minLineDistanceOpacityFloor, maxLineDistanceOpacityFloor);
+    if (clamped == _lineDistanceOpacityFloor) return;
+    _lineDistanceOpacityFloor = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(
+        _keyLineDistanceOpacityFloor, _lineDistanceOpacityFloor);
+  }
+
   /// 设置副行是否跟随主行亮度并持久化。
   Future<void> setAuxFollowsMain(bool value) async {
     if (_auxFollowsMain == value) return;
@@ -1982,7 +2068,7 @@ class LyricPreferences extends ChangeNotifier {
     await setDisplayMode(target);
   }
 
-  /// 设置副行显示范围并持久化。
+  /// 设置副行范围并持久化。
   ///
   /// 两张播放页各自监听本类：AM 页把范围解析成逐行展开进度并平滑过渡，
   /// MD3 页按范围重算行高，因此这里只负责落值 + 通知，不做任何渲染逻辑。
@@ -1992,6 +2078,17 @@ class LyricPreferences extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyAuxScope, scope.name);
+  }
+
+  /// 设置副行动画模式并持久化。
+  ///
+  /// 只落值 + 通知；AM 视图监听后按模式重算副行过渡时长，并注入渲染器。
+  Future<void> setAuxAnim(LyricAuxAnim anim) async {
+    if (_auxAnim == anim) return;
+    _auxAnim = anim;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_keyAuxAnim, anim.name);
   }
 
   /// 设置「屏蔽歌词作者信息」开关并持久化。
@@ -2392,10 +2489,14 @@ class LyricPreferences extends ChangeNotifier {
     _interludeDotSpacing = defaultInterludeDotSpacingForCurrentPlatform;
     _playedOpacity = defaultPlayedOpacityForCurrentPlatform;
     _unplayedOpacity = defaultUnplayedOpacityForCurrentPlatform;
+    _useLineDistanceOpacity = defaultUseLineDistanceOpacity;
+    _lineDistanceOpacityStep = defaultLineDistanceOpacityStep;
+    _lineDistanceOpacityFloor = defaultLineDistanceOpacityFloor;
     _auxFollowsMain = defaultAuxFollowsMain;
     _auxPlayedOpacity = defaultAuxPlayedOpacity;
     _auxUnplayedOpacity = defaultAuxUnplayedOpacity;
     _auxScope = LyricAuxScope.currentLine;
+    _auxAnim = LyricAuxAnim.flip;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_keyFontSize, _fontSize);
@@ -2446,10 +2547,14 @@ class LyricPreferences extends ChangeNotifier {
     await prefs.remove(_keyInterludeDotSpacing);
     await prefs.remove(_keyPlayedOpacity);
     await prefs.remove(_keyUnplayedOpacity);
+    await prefs.remove(_keyLineDistanceOpacity);
+    await prefs.remove(_keyLineDistanceOpacityStep);
+    await prefs.remove(_keyLineDistanceOpacityFloor);
     await prefs.remove(_keyAuxFollowsMain);
     await prefs.remove(_keyAuxPlayedOpacity);
     await prefs.remove(_keyAuxUnplayedOpacity);
     await prefs.remove(_keyAuxScope);
+    await prefs.remove(_keyAuxAnim);
     await prefs.remove(_keyFontSource);
     await prefs.remove(_keyCustomFontPath);
     await prefs.remove(_keyCustomTextColor);

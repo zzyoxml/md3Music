@@ -13,7 +13,7 @@ Future<void> _resetMd3Preferences() async {
   await Md3LyricPreferences.instance.reset();
   await LyricPreferences.instance.reset();
   // 本文件各用例钉的是「副行内容 / 槽位归属」这类契约，需要所有行都显示副行
-  // 才能逐行断言。副行显示范围引入后默认是「仅当前行」，故显式声明为「所有行」；
+  // 才能逐行断言。副行范围引入后默认是「仅当前行」，故显式声明为「所有行」；
   // 「仅当前行 / 已播行除外」的行为由 lyric_aux_scope_md3_test.dart 单独覆盖。
   await LyricPreferences.instance.setAuxScope(LyricAuxScope.allLines);
 }

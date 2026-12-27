@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -5,7 +6,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/widgets/apple_lyrics/apple_lyrics_view.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_aux_animation.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_aux_scope.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/aux_text_image.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
@@ -146,6 +149,68 @@ void main() {
     );
   });
 
+  testWidgets('淡入模式：过渡期仍走预栅格图且不重复烘焙', (tester) async {
+    await LyricPreferences.instance.setAuxScope(LyricAuxScope.currentLine);
+    await LyricPreferences.instance.setAuxAnim(LyricAuxAnim.reveal);
+    final pos = ValueNotifier<Duration>(Duration.zero);
+    addTearDown(pos.dispose);
+    final state = await mount(tester, pos);
+
+    final requested = <int>[];
+    state.auxTextRendererForTest = (int lineIndex) async {
+      requested.add(lineIndex);
+      return AuxTextImage(image: makeImage(), width: 100, height: 20);
+    };
+    await pumpFrames(tester, 4);
+    final afterWarmup = requested.length;
+
+    LineRenderer.debugFlipImageDraws = 0;
+    WordRenderer.debugFlipImageDraws = 0;
+    pos.value = const Duration(milliseconds: 3500);
+    await pumpFrames(tester, 8);
+
+    expect(
+      LineRenderer.debugFlipImageDraws + WordRenderer.debugFlipImageDraws,
+      greaterThan(0),
+      reason: '渐显展开 / 收拢期间应走预栅格图无变换着色，避免逐帧 TextPainter layout',
+    );
+    expect(
+      requested.length,
+      afterWarmup,
+      reason: 'reveal 模式过渡期同样不得触发副行图重烘焙',
+    );
+  });
+
+  test('reveal + 预栅格图：过渡期无画布变换且走图像绘制', () {
+    final image = AuxTextImage(image: makeImage(), width: 100, height: 20);
+    addTearDown(() => image.dispose());
+    final renderer = LineRenderer()
+      ..setLineState(isActive: true, scale: LyricLayout.activeScale)
+      ..translationReveal = true
+      ..translationExiting = false
+      ..translationExpand = 0.5
+      ..translationFade = 0.5;
+    LineRenderer.debugFlipImageDraws = 0;
+    final canvas = _RecordingCanvas();
+    renderer.paintLine(
+      canvas,
+      ui.Offset.zero,
+      const LyricLine(
+        startTime: 0,
+        duration: 3000,
+        text: '第一句',
+        translation: '译一',
+      ),
+      20,
+      maxWidth: 200,
+      viewportWidth: 200,
+      auxImage: image,
+    );
+    expect(canvas.transforms, isEmpty, reason: 'reveal 不得施加透视 / 翻转变换');
+    expect(LineRenderer.debugFlipImageDraws, greaterThan(0),
+        reason: 'reveal 过渡期仍走预栅格图着色，不逐帧重排文字');
+  });
+
   testWidgets('dispose 释放已烘焙的副行清晰图', (tester) async {
     await LyricPreferences.instance.setAuxScope(LyricAuxScope.currentLine);
     final pos = ValueNotifier<Duration>(Duration.zero);
@@ -164,4 +229,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(image!.image.debugDisposed, isTrue, reason: '销毁时必须释放 native 图像');
   });
+}
+
+class _RecordingCanvas implements ui.Canvas {
+  final List<Float64List> transforms = <Float64List>[];
+
+  @override
+  void transform(Float64List matrix4) =>
+      transforms.add(Float64List.fromList(matrix4));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

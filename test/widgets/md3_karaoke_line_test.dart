@@ -577,4 +577,56 @@ void main() {
     expect(blur.sigma, inInclusiveRange(0.35, 1.0));
     expect(blur.live, isTrue);
   });
+
+  group('按行距渐隐', () {
+    double opacityOf(WidgetTester tester, String text) => tester
+        .widget<AnimatedOpacity>(
+          find.ancestor(
+            of: find.text(text),
+            matching: find.byType(AnimatedOpacity),
+          ).first,
+        )
+        .opacity;
+
+    testWidgets('离当前行越远越淡，切行后重新计算', (tester) async {
+      await shared.setLineDistanceOpacityStep(0.7);
+      await pumpView(tester);
+      expect(opacityOf(tester, 'abcd'), 1);
+      expect(opacityOf(tester, 'efgh'), closeTo(0.7, 1e-6));
+      expect(opacityOf(tester, 'ijkl'), closeTo(0.49, 1e-6));
+
+      position.value = const Duration(milliseconds: 5500);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(opacityOf(tester, 'efgh'), 1);
+      expect(opacityOf(tester, 'abcd'), closeTo(0.7, 1e-6));
+    });
+
+    testWidgets('画面上远处的行确实变暗，关闭后恢复', (tester) async {
+      await shared.setUseLineDistanceOpacity(false);
+      await pumpView(tester);
+      final Color plain = await charColor(tester, 'ijkl', 0);
+
+      await shared.setLineDistanceOpacityStep(0.5);
+      await shared.setUseLineDistanceOpacity(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final Color faded = await charColor(tester, 'ijkl', 0);
+      expect(faded.computeLuminance(), lessThan(plain.computeLuminance()));
+    });
+
+    testWidgets('用户滚动查看歌词时不渐隐', (tester) async {
+      // 视口压矮，让列表可滚动
+      tester.view.physicalSize = const Size(2400, 750);
+      addTearDown(tester.view.reset);
+      await pumpView(tester);
+      expect(opacityOf(tester, 'ijkl'), lessThan(1));
+      await tester.drag(find.byType(LyricsView), const Offset(0, 60));
+      await tester.pump();
+      expect(opacityOf(tester, 'ijkl'), 1);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(opacityOf(tester, 'ijkl'), lessThan(1));
+    });
+  });
 }
