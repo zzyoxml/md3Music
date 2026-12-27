@@ -16,7 +16,7 @@
 // 单例，两者都是惰性构造、建流时不碰 MethodChannel，默认可用。
 
 import 'package:dpad/dpad.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' as services;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/providers/player_provider.dart';
