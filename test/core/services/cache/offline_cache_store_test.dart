@@ -373,6 +373,22 @@ void main() {
       expect(added?.loudnessLufs, -9.5);
     });
 
+    test('裝回舊版後版本號變小、欄位仍在：重跑升級不報錯且保留快取', () async {
+      await cache(song('server', lufs: -8.2));
+      await store.close();
+      final path =
+          '${dataDirectory.path}${Platform.pathSeparator}offline_cache.db';
+      for (final oldVersion in <int>[1, 2, 3, 4]) {
+        final db = await databaseFactoryFfi.openDatabase(path);
+        await db.setVersion(oldVersion);
+        await db.close();
+
+        final source = await store.findCompleteAudioSource('server', '320');
+        expect(source?.loudnessLufs, -8.2, reason: '由第 $oldVersion 版升級');
+        await store.close();
+      }
+    });
+
     group('充電排程', () {
       setUp(() => store.runsWithoutSchedule = false);
 

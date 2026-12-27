@@ -120,7 +120,17 @@ void _configureOfflineCache() {
   final proxy = AudioCacheProxyServer.instance;
   store.isChargingChecker = DeviceStorageInfo.isCharging;
   configureCacheMaintenance(store);
-  PlayerProvider.resolveLocalAudioPath = store.findCompleteAudioSource;
+  // 離線快取只是加速手段：資料庫出錯時當作未命中，照常線上播放。
+  PlayerProvider.resolveLocalAudioPath = (songId, quality) async {
+    try {
+      return await store.findCompleteAudioSource(songId, quality);
+    } catch (error, stack) {
+      DiagnosticLogger.instance.e(
+        '[OfflineCache] lookup failed, playing online: $error\n$stack',
+      );
+      return null;
+    }
+  };
   PlayerProvider.resolveLocalLoudness = store.findLocalLoudness;
   PlayerProvider.resolveLocalArtworkPath = (songId) async {
     final path = await store.findArtworkPath(songId);
@@ -141,12 +151,21 @@ void _configureOfflineCache() {
       loudnessPeakDb: result.volumePeakDb,
       clearUrl: true,
     );
-    return proxy.registerSource(
-      songId: song.id,
-      quality: result.quality,
-      upstreamUrl: result.url,
-      songJson: jsonEncode(metadata.toJson()),
-    );
+    try {
+      return await proxy.registerSource(
+        songId: song.id,
+        quality: result.quality,
+        upstreamUrl: result.url,
+        songJson: jsonEncode(metadata.toJson()),
+      );
+    } catch (error, stack) {
+      // 回傳 null 讓播放器直接使用原網址，只是這次不寫入快取。
+      DiagnosticLogger.instance.e(
+        '[OfflineCache] proxy registration failed, playing directly: '
+        '$error\n$stack',
+      );
+      return null;
+    }
   };
   PlayerProvider.resolveOfflineAudioProxyUrl = (song, quality, url) => proxy
       .proxyUrlFor(songId: song.id, quality: quality, expectedUpstreamUrl: url);

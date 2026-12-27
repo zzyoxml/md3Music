@@ -314,7 +314,7 @@ class OfflineCacheStore {
 
   /// lufs 為 null 表示待算，0 表示檔案無法解碼（換檔前不再重試）。
   Future<void> _createLocalLoudness(Database db) => db.execute('''
-      CREATE TABLE local_loudness (
+      CREATE TABLE IF NOT EXISTS local_loudness (
         song_id TEXT NOT NULL PRIMARY KEY,
         source_path TEXT NOT NULL,
         signature TEXT,
@@ -324,21 +324,38 @@ class OfflineCacheStore {
       )
     ''');
 
+  /// 升級必須可重複執行：裝回舊版時 sqflite 只會把版本號改小，新欄位仍留著，
+  /// 再裝新版就會重跑同一段升級。重複新增會讓整個資料庫打不開。
+  Future<void> _addColumnIfMissing(
+    Database db,
+    String table,
+    String column,
+    String definition,
+  ) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
+    if (columns.any((row) => row['name'] == column)) return;
+    await db.execute('ALTER TABLE $table ADD COLUMN $column $definition');
+  }
+
   Future<void> _upgradeSchema(
     Database db,
     int oldVersion,
     int newVersion,
   ) async {
     if (oldVersion < 2) {
-      await db.execute(
-        'ALTER TABLE offline_cache_assets '
-        'ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0',
+      await _addColumnIfMissing(
+        db,
+        'offline_cache_assets',
+        'file_size',
+        'INTEGER NOT NULL DEFAULT 0',
       );
     }
     if (oldVersion < 3) {
-      await db.execute(
-        "ALTER TABLE offline_cache_assets "
-        "ADD COLUMN state TEXT NOT NULL DEFAULT 'ephemeral'",
+      await _addColumnIfMissing(
+        db,
+        'offline_cache_assets',
+        'state',
+        "TEXT NOT NULL DEFAULT 'ephemeral'",
       );
       await db.execute(
         "UPDATE offline_cache_assets SET state = 'complete' "
@@ -348,11 +365,17 @@ class OfflineCacheStore {
       );
     }
     if (oldVersion < 4) {
-      await db.execute(
-        'ALTER TABLE offline_audio_cache ADD COLUMN measured_lufs REAL',
+      await _addColumnIfMissing(
+        db,
+        'offline_audio_cache',
+        'measured_lufs',
+        'REAL',
       );
-      await db.execute(
-        'ALTER TABLE offline_audio_cache ADD COLUMN measured_peak_db REAL',
+      await _addColumnIfMissing(
+        db,
+        'offline_audio_cache',
+        'measured_peak_db',
+        'REAL',
       );
     }
     if (oldVersion < 5) await _createLocalLoudness(db);
