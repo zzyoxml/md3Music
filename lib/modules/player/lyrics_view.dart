@@ -20,12 +20,14 @@ import 'md3_aux_line.dart';
 import 'md3_line_stagger.dart';
 import 'md3_lyric_blur.dart';
 import '../../providers/theme_provider.dart';
+import '../../widgets/lyric_text_selection_sheet.dart';
 import '../../widgets/md3_lyric_preferences.dart';
 import '../../widgets/theme_transition_scope.dart';
 import '../../core/build_flags.dart';
 import '../../core/remote/tv_hint_bar.dart';
 import '../../core/remote/tv_lyrics_focus.dart';
 import '../../core/services/windows_default_font.dart';
+import '../../core/utils/app_haptics.dart';
 import '../../core/utils/lyric_autospace.dart';
 import '../../core/utils/lyric_line_balance.dart';
 import '../../core/utils/lyric_wrap_plan.dart';
@@ -1340,6 +1342,21 @@ class LyricsViewState extends State<LyricsView>
     return text == null || text.isEmpty ? null : text;
   }
 
+  /// 长按歌词：把整首文字交给共用的选取面板。
+  void _onLineLongPress(int index) {
+    if (index >= _parsedLyrics.length) return;
+    if (_parsedLyrics[index].text.trim().isEmpty) return;
+    AppHaptics.longPress(HapticCategory.gesture);
+    showLyricTextSelectionSheet(
+      context,
+      lines: <SelectableLyricLine>[
+        for (final line in _parsedLyrics)
+          (text: line.text, aux: _selectedAuxiliaryText(line)),
+      ],
+      index: index,
+    );
+  }
+
   void _onLineTap(int index) {
     if (index < _parsedLyrics.length) {
       widget.onSeek(_parsedLyrics[index].timestamp);
@@ -1637,6 +1654,7 @@ class LyricsViewState extends State<LyricsView>
                   onDoubleTap: widget.doubleTapToJump
                       ? () => _onLineTap(index)
                       : null,
+                  onLongPress: kTvBuild ? null : () => _onLineLongPress(index),
                   child: Container(
                     // 行高随换行自适应（1 行或 2 行），不再裁切长歌词
                     height: _lineHeights[index],

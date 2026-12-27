@@ -50,6 +50,7 @@ import 'renderers/word_renderer.dart';
 import 'utils/lyric_bg_bloom.dart';
 import 'utils/lyric_line_color.dart';
 import 'utils/lyric_semantics.dart';
+import 'package:kupod_musicdisk/widgets/lyric_text_selection_sheet.dart';
 import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
 
 /// 行形变 scale 的可读下限，保证 `fontSize × scale` 不跌破字重对应的字号下限。
@@ -5028,6 +5029,30 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
     widget.onSeek?.call(_cleanedLines[resolved].startTime);
   }
 
+  /// 长按歌词：把整首文字交给共用的选取面板。
+  void _onLongPressStart(LongPressStartDetails details) {
+    _tapDownPosition = null;
+    final int index = _hitTestLineAt(details.localPosition.dy);
+    if (index < 0 || _cleanedLines[index].text.trim().isEmpty) return;
+    final LyricPreferences prefs = LyricPreferences.instance;
+    AppHaptics.longPress(HapticCategory.gesture);
+    showLyricTextSelectionSheet(
+      context,
+      lines: <SelectableLyricLine>[
+        for (final LyricLine line in _cleanedLines)
+          (
+            text: line.text,
+            aux: !prefs.showTranslation
+                ? null
+                : prefs.displayMode == LyricDisplayMode.roma
+                ? line.roma
+                : line.translation,
+          ),
+      ],
+      index: index,
+    );
+  }
+
   /// 双击跳转：使用 onDoubleTapDown 已存储的 _tapDownPosition 触发跳转。
   void _triggerDoubleTapSeek() {
     final downPos = _tapDownPosition;
@@ -5481,8 +5506,7 @@ class _AppleLyricsViewState extends State<AppleLyricsView>
                 onDoubleTapDown: widget.doubleTapToJump ? _onTapDown : null,
                 onDoubleTap:
                     widget.doubleTapToJump ? _triggerDoubleTapSeek : null,
-                // 長按刻意不做任何事：不註冊的話，按久再放開會被當成點擊而跳句。
-                onLongPress: kTvBuild ? null : () {},
+                onLongPressStart: kTvBuild ? null : _onLongPressStart,
                 onVerticalDragUpdate: _onVerticalDragUpdate,
                 onVerticalDragEnd: _onVerticalDragEnd,
                 // 上下 24px 渐隐改为绘制期按行做离屏遮罩（见 _LyricsPainter 与
