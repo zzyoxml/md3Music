@@ -51,7 +51,11 @@ class SettingsTwoPaneBody extends StatelessWidget {
           width: AppLayout.twoPaneMasterWidth,
           child: master,
         ),
-        PadStatusBarPadding(
+        // 只让这里避开状态栏，页面内容仍延伸到其背后。
+        SafeArea(
+          left: false,
+          right: false,
+          bottom: false,
           child: VerticalDivider(thickness: 1, width: 1, color: dividerColor),
         ),
         Expanded(

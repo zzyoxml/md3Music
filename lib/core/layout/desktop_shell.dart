@@ -488,7 +488,11 @@ class _DesktopSidebar extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          PadStatusBarPadding(
+          // 只让这里避开状态栏，页面内容仍延伸到其背后。
+          SafeArea(
+            left: false,
+            right: false,
+            bottom: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
               child: Row(
