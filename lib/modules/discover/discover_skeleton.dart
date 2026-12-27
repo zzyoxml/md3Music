@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../widgets/app_animation.dart';
 import '../../widgets/discover_song_card.dart'
@@ -45,6 +46,9 @@ class DiscoverSectionPanel extends StatelessWidget {
         color: Theme.of(context).colorScheme.surfaceContainerLow,
         borderRadius:
             BorderRadius.circular(discoverTileRadius(DiscoverSectionSize.full)),
+        // 行的按压底色贴齐外框，末行会碰到底部圆角，裁掉多出来的角。
+        // TV 不裁：焦点框会画到行外，裁了会缺边。
+        clipBehavior: kTvBuild ? Clip.none : Clip.antiAlias,
         child: Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: child,
