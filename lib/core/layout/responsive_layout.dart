@@ -23,7 +23,7 @@ import '../theme/motion_constants.dart';
 import 'glass_dock_raise.dart';
 import 'glass_sink_row.dart';
 import 'glass_wide_row.dart';
-import 'page_layout.dart' show PadStatusBarPadding;
+import 'page_layout.dart' show StatusBarPadding;
 import 'tv_nav_focus_bridge.dart';
 
 import '../utils/app_haptics.dart';
@@ -1962,7 +1962,7 @@ class _ResponsiveScaffoldState extends State<ResponsiveScaffold>
                         alignment: Alignment.centerRight,
                         child: Opacity(
                           opacity: 1 - c,
-                          child: PadStatusBarPadding(
+                          child: StatusBarPadding(
                             child: VerticalDivider(
                               thickness: 1,
                               width: 1,

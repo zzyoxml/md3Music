@@ -161,21 +161,19 @@ bool usesLargeScreenContentLayout(BuildContext context) {
   };
 }
 
-/// 平板上让分隔线等纯 UI 从状态栏下方开始，避免竖线压住通知图标。
+/// 让分隔线等纯 UI 从状态栏下方开始，避免竖线压住通知图标。
 ///
-/// 只包线条本身：页面内容仍可延伸到状态栏背后，手机维持原样。
+/// 只包线条本身：页面内容仍可延伸到状态栏背后。手机横屏与平板同一口径。
 /// 读 `padding` 而非 `viewPadding`：已在顶栏下方的面板那里是 0，不会多让一截。
-class PadStatusBarPadding extends StatelessWidget {
-  const PadStatusBarPadding({super.key, required this.child});
+class StatusBarPadding extends StatelessWidget {
+  const StatusBarPadding({super.key, required this.child});
 
   final Widget child;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: EdgeInsets.only(
-      top: usesLargeScreenContentLayout(context)
-          ? MediaQuery.paddingOf(context).top
-          : 0,
+      top: MediaQuery.paddingOf(context).top,
     ),
     child: child,
   );

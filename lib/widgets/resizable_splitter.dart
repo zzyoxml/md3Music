@@ -43,7 +43,7 @@ class ResizableSplitter extends StatelessWidget {
           width: hitWidth,
           height: double.infinity,
           child: Center(
-            child: PadStatusBarPadding(
+            child: StatusBarPadding(
               child: Container(width: 1, color: lineColor),
             ),
           ),
