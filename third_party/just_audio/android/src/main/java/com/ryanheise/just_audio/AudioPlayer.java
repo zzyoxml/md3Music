@@ -1548,7 +1548,15 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     final CustomActionListener listener = sCustomActionListener;
                     Log.i("AudioFocusFork", "onPlayerCommandRequest command=" + playerCommand
                             + " playWhenReady=" + player.getPlayWhenReady()
-                            + " listener=" + (listener != null));
+                            + " listener=" + (listener != null)
+                            + " from=" + (controller != null ? controller.getPackageName() : "null"));
+                    if (playerCommand == Player.COMMAND_PLAY_PAUSE
+                            && !player.getPlayWhenReady()
+                            && android.os.SystemClock.elapsedRealtime() - sNotificationDismissedAt
+                                    < PLAY_AFTER_DISMISS_IGNORE_MS) {
+                        Log.i("AudioFocusFork", "PLAY right after the notification was dismissed -> ignored");
+                        return SessionResult.RESULT_INFO_SKIPPED;
+                    }
                     if (listener == null) {
                         // 默认实现即返回 RESULT_SUCCESS，此处直接返回等价
                         return SessionResult.RESULT_SUCCESS;
@@ -1918,9 +1926,20 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
 
     /// MD3Music fork: 立即移除媒体3通知并退出前台，直到再次播放。须在主线程调用。
     public static void dismissMediaNotification() {
+        sNotificationDismissedAt = android.os.SystemClock.elapsedRealtime();
         MediaSessionService host = sSessionHost;
         if (host != null) host.dismissMediaNotification();
     }
+
+    /// MD3Music fork: App 已开始播放；被划掉的通知可以重新出现。须在主线程调用。
+    public static void onPlaybackRequested() {
+        MediaSessionService host = sSessionHost;
+        if (host != null) host.onPlaybackRequested(getActiveMediaSession());
+    }
+
+    // 划动通知时可能同时碰到播放键，迟到的播放指令不是用户想继续播放。
+    private static final long PLAY_AFTER_DISMISS_IGNORE_MS = 500;
+    private static volatile long sNotificationDismissedAt = -PLAY_AFTER_DISMISS_IGNORE_MS;
 
     /// MD3Music fork: 进程内是否有任意播放器处于「播放意图且未结束 / 未 idle」。
     /// 判定不依赖 isNowPlaying 这类不可靠字段：遍历实例清单，任一实例

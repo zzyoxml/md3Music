@@ -2905,6 +2905,7 @@ class AudioPlaybackService : Service() {
             pausedAtMs = 0L
             acquireWakeLock(this)
             PlaybackRecovery.markPlaying(this)
+            AudioPlayer.onPlaybackRequested()
         } else {
             releaseWakeLock()
             PlaybackRecovery.clear(this)

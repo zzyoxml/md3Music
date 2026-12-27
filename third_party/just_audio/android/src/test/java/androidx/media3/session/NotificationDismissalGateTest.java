@@ -28,19 +28,28 @@ public class NotificationDismissalGateTest {
   }
 
   @Test
-  public void updatesAfterDismissalAreDroppedUntilPlaybackStarts() {
-    gate.onDismissed(false);
+  public void playerStateAloneDoesNotEndTheDismissal() {
+    // The swipe also hit the play button: the player starts and is paused again.
+    gate.onDismissed();
     assertTrue(gate.blocksUpdate(false));
+    assertTrue(gate.blocksUpdate(true));
     assertTrue(gate.blocksUpdate(false));
-    assertFalse(gate.blocksUpdate(true));
-    assertFalse(gate.blocksUpdate(false));
   }
 
   @Test
-  public void fadeOutAfterDismissalDoesNotCountAsNewPlayback() {
-    gate.onDismissed(true);
-    assertTrue(gate.blocksUpdate(true));
+  public void playbackRequestedByTheAppEndsTheDismissal() {
+    gate.onDismissed();
+    assertTrue(gate.onPlaybackRequested());
     assertTrue(gate.blocksUpdate(false));
     assertFalse(gate.blocksUpdate(true));
+    assertFalse(gate.blocksUpdate(false));
+    assertFalse(gate.onPlaybackRequested());
+  }
+
+  @Test
+  public void playbackRequestedBeforeTheDismissalDoesNotEndIt() {
+    gate.onPlaybackRequested();
+    gate.onDismissed();
+    assertTrue(gate.blocksUpdate(true));
   }
 }

@@ -10,7 +10,7 @@ package androidx.media3.session;
 /* package */ final class NotificationDismissalGate {
 
   private boolean dismissed;
-  private boolean waitingForPause;
+  private boolean playbackRequested;
   private boolean seenPosted;
 
   /**
@@ -30,30 +30,29 @@ package androidx.media3.session;
     seenPosted = false;
   }
 
-  /**
-   * The user dismissed the notification.
-   *
-   * @param playing Whether the player is still playing, e.g. while the pause fades out.
-   */
-  void onDismissed(boolean playing) {
+  /** The user dismissed the notification. */
+  void onDismissed() {
     dismissed = true;
-    waitingForPause = playing;
+    playbackRequested = false;
     seenPosted = false;
   }
 
-  /** Returns whether an update must be dropped. Playback that starts anew ends the dismissal. */
+  /**
+   * The app started playback after the dismissal. Returns whether the notification was dismissed.
+   *
+   * <p>The player state alone is no proof of that: it may lag behind, keep playing while a pause
+   * fades out, or start for a moment because the swipe also hit the play button.
+   */
+  boolean onPlaybackRequested() {
+    playbackRequested = true;
+    return dismissed;
+  }
+
+  /** Returns whether an update must be dropped. */
   boolean blocksUpdate(boolean playing) {
-    if (!dismissed) {
-      return false;
+    if (dismissed && playbackRequested && playing) {
+      dismissed = false;
     }
-    if (!playing) {
-      waitingForPause = false;
-      return true;
-    }
-    if (waitingForPause) {
-      return true;
-    }
-    dismissed = false;
-    return false;
+    return dismissed;
   }
 }

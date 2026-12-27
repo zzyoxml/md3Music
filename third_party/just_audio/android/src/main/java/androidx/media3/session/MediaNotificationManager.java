@@ -290,12 +290,17 @@ import java.util.concurrent.TimeoutException;
 
   /** Removes the notification and leaves the foreground now, until playback starts again. */
   /* package */ void dismiss() {
-    dismissalGate.onDismissed(/* playing= */ isAnySessionPlaying());
+    dismissalGate.onDismissed();
     stopForeground(/* removeNotifications= */ true);
     if (lastNotificationId != 0) {
       // An update posted right before the swipe may only have become visible after it.
       notificationManagerCompat.cancel(lastNotificationId);
     }
+  }
+
+  /** The app started playback. Returns whether the notification has to be shown again. */
+  /* package */ boolean onPlaybackRequested() {
+    return dismissalGate.onPlaybackRequested();
   }
 
   private boolean isPosted(int notificationId) {

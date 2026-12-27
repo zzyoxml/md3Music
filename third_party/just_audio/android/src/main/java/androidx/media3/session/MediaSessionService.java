@@ -694,6 +694,16 @@ public abstract class MediaSessionService extends Service {
   }
 
   /**
+   * MD3Music fork: tells that the app started playback, which brings a dismissed notification back.
+   * Must be called on the main thread.
+   */
+  public final void onPlaybackRequested(@Nullable MediaSession session) {
+    if (getMediaNotificationManager().onPlaybackRequested()) {
+      refreshNotification(session);
+    }
+  }
+
+  /**
    * Pauses the player of each session managed by the service and calls {@link #stopSelf()}.
    *
    * <p>This terminates the service lifecycle and triggers {@link #onDestroy()} that an app can
