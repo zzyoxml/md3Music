@@ -310,13 +310,11 @@ fn random_port() -> u16 {
 }
 
 pub fn stop() {
-    // 只在取出服務時持鎖：關停要等執行緒結束，期間不能擋住 start / is_running。
-    let active = {
-        let mut state = server_state();
-        state.generation = state.generation.wrapping_add(1);
-        state.active.take()
-    };
-    if let Some(active) = active {
+    // 關停期間持鎖，避免並行的 start 在舊 listener 釋放埠號前搶先綁定；
+    // shut_down 的每段等待都有時限，鎖不會被永久占住。
+    let mut state = server_state();
+    state.generation = state.generation.wrapping_add(1);
+    if let Some(active) = state.active.take() {
         shut_down(active);
     }
 }
