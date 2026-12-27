@@ -1349,19 +1349,23 @@ class DesktopLyricService {
 
   /// 异步提取封面主色并推送到原生锁屏界面（当前行「85% 白 + 15% 主色」混色）。
   ///
-  /// 动态取色关闭或无封面时推 0（原生侧用纯白）。提取结果带令牌校验，
+  /// 动态取色关闭时推 0（原生侧用纯白），取不到封面色时用主题色。提取结果带令牌校验，
   /// 切歌后回来的旧结果直接丢弃。
   void _pushLockScreenAccent(String? artUrl, bool useDynamic) {
     final token = ++_lockAccentToken;
-    if (!useDynamic || artUrl == null || artUrl.isEmpty) {
+    if (!useDynamic) {
       MediaNotificationService.updateLockScreenAccent(0);
       return;
     }
-    ArtworkColorExtractor.extract(artUrl)
+    ArtworkColorExtractor.extractOnDark(artUrl)
         .then((color) {
           if (token != _lockAccentToken || !_lockScreenLyricEnabled) return;
+          final seed = _theme?.effectiveSeedColor;
+          final accent =
+              color ??
+              (seed == null ? null : ArtworkColorExtractor.onDark(seed));
           MediaNotificationService.updateLockScreenAccent(
-            color?.toARGB32() ?? 0,
+            accent?.toARGB32() ?? 0,
           );
         })
         .catchError((_) {});

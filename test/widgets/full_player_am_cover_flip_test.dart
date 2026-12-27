@@ -142,8 +142,8 @@ void main() {
   setUp(() async {
     switchCount = 0;
     // 频谱动态取色默认 true（settings_repository.dart#getSpectrumDynamicColor
-    // 的 `?? true`），开启时 _loadSpectrumSetting 会触发 PaletteGenerator
-    // 15s 超时定时器；本用例只关心翻转过渡，显式关掉避开该定时器
+    // 的 `?? true`），开启时 _loadSpectrumSetting 会触发封面取色的
+    // 异步加载；本用例只关心翻转过渡，显式关掉避开该定时器
     // （ artworkUri 不能置 null——两张不同封面正是触发翻转的前提）。
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,

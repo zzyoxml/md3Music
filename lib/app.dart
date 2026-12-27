@@ -568,8 +568,13 @@ class _AppViewState extends State<_AppView> {
   /// 过过期校验照旧）。
   Future<void> _onPlayerChanged() async {
     final url = colorArtworkUriFor(context.read<PlayerProvider>().currentSong);
-    if (url == null || url == _lastCoverUrl) return;
+    if (url == _lastCoverUrl) return;
     _lastCoverUrl = url;
+    if (url == null) {
+      // 没有封面：清掉上一首的颜色，回落到主题色
+      context.read<ThemeProvider>().setCoverSeedColor(null);
+      return;
+    }
     if (!context.read<ThemeProvider>().useCoverSeedColor) return;
     final color = await ArtworkColorExtractor.extract(url);
     // 过期校验：提取期间已切歌则丢弃结果（参考 AM 歌词动态取色模式）
@@ -605,7 +610,7 @@ class _AppViewState extends State<_AppView> {
     }
     if (path == _lastBackgroundPath) return;
     _lastBackgroundPath = path;
-    // 视频壁纸不做莫奈取色：把整个 mp4 读成字节喂给 PaletteGenerator 既无意义
+    // 视频壁纸不做莫奈取色：把整个 mp4 读成字节拿去取色既无意义
     // 又会白白吃掉几十上百 MB 内存，直接清空取色结果回落到后续级别。
     if (WallpaperVideo.isVideoPath(path)) {
       themeProvider.setBackgroundSeedColor(null);

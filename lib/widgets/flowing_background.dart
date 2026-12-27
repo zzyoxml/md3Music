@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../core/services/player_frame_driver.dart';
 import '../core/services/rhythm_motion.dart';
@@ -12,6 +13,7 @@ import 'flowing_background_style.dart';
 import 'flowing_background_uniforms.dart';
 import 'flowing_gradient_painter.dart';
 import '../core/theme/app_theme_builder.dart' show kAppThemeAnimationDuration;
+import '../providers/theme_provider.dart';
 import 'flowing_palette_transition.dart';
 import 'theme_transition_scope.dart';
 import 'pear_mesh_background.dart';
@@ -173,7 +175,7 @@ class FlowingBackground extends StatefulWidget {
 
   /// 测试注入点：替换封面调色板缓存（默认 [FlowingPaletteCache.instance]）。
   ///
-  /// 真机路径下取色要走「下载封面 + 解码 + PaletteGenerator」，单测无法依赖；
+  /// 真机路径下取色要走「下载封面 + 解码 + 取色」，单测无法依赖；
   /// 用例注入 `FlowingPaletteCache(loader: ...)` 后即可按 url 返回确定的调色板，
   /// 从而验证「切歌 → 交叉淡化 → 暂停态的节拍临时挂起/解绑」这条完整链路。
   @visibleForTesting
@@ -277,6 +279,15 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// 封面派生的原始调色板（缓存实例，绝不被改写）。
   FlowingPalette _rawPalette = FlowingPalette.fallback;
 
+  /// 主题色派生的调色板，取不到封面色时使用。
+  Color? _themeSeed;
+  FlowingPalette _themePalette = FlowingPalette.fallback;
+
+  FlowingPalette get _sourcePalette =>
+      identical(_rawPalette, FlowingPalette.fallback)
+      ? _themePalette
+      : _rawPalette;
+
   /// 当前档位的派生结果（按 [_tonedSource] 实例身份 + [_tonedFor] 档位 memo，
   /// 避免重复派生）。
   FlowingPalette? _tonedPalette;
@@ -317,7 +328,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
 
   /// 提取结果缓存（url → 调色板），跨播放器往返复用。
   ///
-  /// 同一封面反复进出播放器时，避免每次重新解码 + PaletteGenerator 分析；
+  /// 同一封面反复进出播放器时，避免每次重新解码 + 取色；
   /// 仅缓存成功结果（失败不缓存，避免临时网络问题导致该封面永远用默认色）。
   /// 单测可通过 [FlowingBackground.debugPaletteCache] 注入替身。
   static FlowingPaletteCache get _paletteCache =>
@@ -571,7 +582,9 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     // 明暗档位：读 Theme 建立依赖，明暗切换时本方法重跑 → 走交叉淡化。
     // 判据只看 Theme.brightness（不读 OLED 开关：OLED 只是同一深色档，
     // 页面 surface 更黑而流光已压暗，再压一档没有视觉收益）。
+    final bool themeChanged = _syncThemeSeed();
     _syncTone();
+    if (themeChanged) _retargetPalette(rebuild: false);
     if (enabled == _tickerModeEnabled) return;
     _tickerModeEnabled = enabled;
     _syncDriver();
@@ -1017,7 +1030,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   Future<void> _extractColors() async {
     final url = widget.artworkUrl;
     if (url == null || url.isEmpty) {
-      // 切到「无封面」的歌：向 slate 兜底淡化，别把上一首的配色留在屏幕上。
+      // 切到「无封面」的歌：向主题色淡化，别把上一首的配色留在屏幕上。
       // 首次进入播放页时本来就停在兜底上 —— retarget 幂等去重，不会凭空空转
       // 一次 900ms 过渡。
       if (_lastArtworkUrl != null) {
@@ -1037,7 +1050,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     }
 
     try {
-      // 统一走 FlowingPaletteCache（内部经 ArtworkColorExtractor.loadPalette）：
+      // 统一走 FlowingPaletteCache（内部经 ArtworkColorExtractor.extractColors）：
       // 兼容 http(s) 网络封面与 local:// / content:// / file:// 本地封面，
       // 网络封面经 CachedNetworkImageProvider 与 UI 封面共用磁盘缓存。
       final palette = await _paletteCache.paletteFor(url);
@@ -1074,15 +1087,16 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// 派生结果按「原始实例身份 + 档位」memo：同一封面重复解析不会反复做
   /// 37 次 HSL 换算，也保证 retarget 的 `identical` 去重能命中。
   FlowingPalette _resolveTargetPalette(_FlowingTone tone) {
-    if (tone == _FlowingTone.original) return _rawPalette;
+    final FlowingPalette source = _sourcePalette;
+    if (tone == _FlowingTone.original) return source;
     if (_tonedPalette == null ||
         _tonedFor != tone ||
-        !identical(_tonedSource, _rawPalette)) {
-      _tonedSource = _rawPalette;
+        !identical(_tonedSource, source)) {
+      _tonedSource = source;
       _tonedFor = tone;
       _tonedPalette = tone == _FlowingTone.deep
-          ? buildDeepFlowingPalette(_rawPalette)
-          : buildLightFlowingPalette(_rawPalette);
+          ? buildDeepFlowingPalette(source)
+          : buildLightFlowingPalette(source);
     }
     return _tonedPalette!;
   }
@@ -1108,6 +1122,17 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     if (!animating) return;
     // 暂停态切歌也要把过渡跑完：临时挂上共享节拍（收敛后由 _onSharedTick 解绑）。
     _syncDriver();
+  }
+
+  /// 同步主题种子色，返回是否有变化。
+  bool _syncThemeSeed() {
+    final Color? seed = Provider.of<ThemeProvider?>(context)?.effectiveSeedColor;
+    if (seed == _themeSeed) return false;
+    _themeSeed = seed;
+    _themePalette = seed == null
+        ? FlowingPalette.fallback
+        : buildThemeFlowingPalette(seed);
+    return true;
   }
 
   /// 同步明暗档位（首帧只定位不淡化，之后变化走交叉淡化）。

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show Brightness, ColorScheme;
 import 'package:kupod_musicdisk/core/utils/artwork_color_extractor.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/data/repositories/song_match_repository.dart';
@@ -141,10 +142,50 @@ void main() {
     });
   });
 
-  testWidgets('有其他彩色时仍避开橘棕色；纯灰封面取不到颜色', (tester) async {
+  testWidgets('取到封面原色，不调整亮度与饱和度', (tester) async {
     await tester.runAsync(() async {
-      final color = (await extractFrom(orange, blue))!;
-      expect(color.b, greaterThan(color.r));
+      final color = (await extractFrom(orange, orange))!;
+      expect((color.r - orange.r).abs(), lessThan(0.02));
+      expect((color.g - orange.g).abs(), lessThan(0.02));
+      expect((color.b - orange.b).abs(), lessThan(0.02));
+    });
+  });
+
+  testWidgets('深色背景上的封面色与深色主题的主色一致', (tester) async {
+    await tester.runAsync(() async {
+      const url = 'file:///unused';
+      expect(await ArtworkColorExtractor.extractOnDark(url), isNull);
+      final dir = await Directory.systemTemp.createTemp('kupod_color_');
+      try {
+        final file = File('${dir.path}/a.mp3');
+        final recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawColor(
+          const ui.Color(0xFF141B22),
+          ui.BlendMode.src,
+        );
+        final image = await recorder.endRecording().toImage(64, 64);
+        final png = (await image.toByteData(
+          format: ui.ImageByteFormat.png,
+        ))!.buffer.asUint8List();
+        await file.writeAsBytes(_mp3With(png));
+        final uri = 'local://${file.path}';
+        final seed = (await ArtworkColorExtractor.extract(uri))!;
+        final onDark = (await ArtworkColorExtractor.extractOnDark(uri))!;
+        final primary = ColorScheme.fromSeed(
+          seedColor: seed,
+          brightness: Brightness.dark,
+        ).primary;
+        expect((onDark.r - primary.r).abs(), lessThan(0.02));
+        expect((onDark.g - primary.g).abs(), lessThan(0.02));
+        expect((onDark.b - primary.b).abs(), lessThan(0.02));
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+  });
+
+  testWidgets('黑白封面取不到颜色', (tester) async {
+    await tester.runAsync(() async {
       expect(await extractFrom(gray, const ui.Color(0xFF808080)), isNull);
     });
   });

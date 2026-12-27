@@ -323,6 +323,18 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
 
   // 动态字体颜色：从专辑封面提取的主色（歌词当前行按「混色比例」与白色混色用）
   Color? _lyricAccentColor;
+
+  /// 歌词与频谱实际使用的封面色；取不到时用主题色。
+  Color? get _lyricAccent {
+    if (!LyricPreferences.instance.useDynamicLyricColor &&
+        !_spectrumDynamicColor) {
+      return null;
+    }
+    final Color? seed = context.read<ThemeProvider?>()?.effectiveSeedColor;
+    return _lyricAccentColor ??
+        (seed == null ? null : ArtworkColorExtractor.onDark(seed));
+  }
+
   String? _lastAccentUrl;
 
   /// 「背景增透」采样源：背景层总层（模糊封面 / 流光 + 蒙版 / 写真 / 频谱）
@@ -561,7 +573,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
   /// 用 50% 白 + 50% 取色混合（与歌词动态取色相同的兜底：抬升明度避免深色）；
   /// 否则用 AM 风格白色（动态取色仅 AM 播放器生效）。
   Color get _spectrumColor {
-    final accent = _lyricAccentColor;
+    final accent = _lyricAccent;
     if (_spectrumDynamicColor && accent != null) {
       final mixed = Color.lerp(Colors.white, accent, 0.5)!;
       final hsl = HSLColor.fromColor(mixed);
@@ -1795,18 +1807,17 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
 
   /// 切歌时异步提取专辑封面主色，供歌词「动态字体颜色」与频谱动态取色混色使用。
   ///
-  /// 复用流光背景的提取思路（PaletteGenerator + 过滤 + 饱和度归一化）。
   /// 提取完成后若已切到别的歌（url 变化）则丢弃结果。
   Future<void> _updateLyricAccent(String? url) async {
     // 仅歌词动态取色或频谱动态取色任一开启时才需要提取（默认关闭，避免每次
-    // 进播放器都多一次封面下载 + 解码 + PaletteGenerator 分析的无谓开销）
+    // 进播放器都多一次封面下载 + 解码 + 取色的无谓开销）
     if (!LyricPreferences.instance.useDynamicLyricColor &&
         !_spectrumDynamicColor) {
       return;
     }
     if (url == _lastAccentUrl) return;
     _lastAccentUrl = url;
-    final color = await ArtworkColorExtractor.extract(url);
+    final color = await ArtworkColorExtractor.extractOnDark(url);
     _lyricBatcher.schedule(() {
       if (!mounted || _lastAccentUrl != url) return;
       setState(() => _lyricAccentColor = color);
@@ -3244,7 +3255,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                   // LRC 行级歌词：禁用间奏点（节奏点）
                                   enableInterludeDots: !_isLineLevelLrcLyric,
                                   doubleTapToJump: lyricDoubleTap,
-                                  accentColor: _lyricAccentColor,
+                                  accentColor: _lyricAccent,
                                   // 「背景增透」采样源：背景总层 boundary
                                   backgroundSamplerKey: _bgLayerKey,
                                   // 歌曲 BPM（本地标签/接口，可空）：用于快慢歌辉光阈值
@@ -3657,7 +3668,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   doubleTapToJump:
                                                       lyricDoubleTap,
                                                   accentColor:
-                                                      _lyricAccentColor,
+                                                      _lyricAccent,
                                                   // 「背景增透」采样源：背景总层 boundary
                                                   backgroundSamplerKey: _bgLayerKey,
                                                   onSeek: _seekToLyric,
@@ -4036,7 +4047,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                                                   doubleTapToJump:
                                                       lyricDoubleTap,
                                                   accentColor:
-                                                      _lyricAccentColor,
+                                                      _lyricAccent,
                                                   // 「背景增透」采样源：背景总层 boundary
                                                   backgroundSamplerKey: _bgLayerKey,
                                                   onSeek: _seekToLyric,

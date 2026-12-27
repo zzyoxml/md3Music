@@ -3,8 +3,11 @@ import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kupod_musicdisk/core/services/player_frame_driver.dart';
+import 'package:kupod_musicdisk/providers/theme_provider.dart';
 import 'package:kupod_musicdisk/widgets/flowing_background.dart';
 import 'package:kupod_musicdisk/widgets/flowing_background_palette.dart';
 import 'package:kupod_musicdisk/widgets/flowing_gradient_painter.dart';
@@ -107,6 +110,39 @@ void main() {
       expect(veil(), findsNothing);
       await tester.pumpWidget(const SizedBox());
     });
+  });
+
+  testWidgets('没有封面时使用主题色，主题色变化后跟着变', (tester) async {
+    FlowingBackground.debugResetShaderState();
+    FlowingBackground.debugMarkShaderUnavailable();
+    addTearDown(FlowingBackground.debugResetShaderState);
+    SharedPreferences.setMockInitialValues({});
+    final theme = ThemeProvider();
+    await tester.pumpWidget(ChangeNotifierProvider<ThemeProvider>.value(
+      value: theme,
+      child: MaterialApp(
+        theme: ThemeData(brightness: Brightness.light),
+        home: const FlowingBackground(isPlaying: false),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    List<Color> colors() => (tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .firstWhere((p) => p.painter is FlowingGradientPainter)
+            .painter! as FlowingGradientPainter)
+        .colors;
+    expect(colors(),
+        buildThemeFlowingPalette(theme.effectiveSeedColor).pigments);
+
+    const green = Color(0xFF386A20);
+    await theme.setManualSeedColor(green);
+    await tester.pump();
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(theme.effectiveSeedColor, green);
+    expect(colors(), buildThemeFlowingPalette(green).pigments);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('暂停时不挂共享节拍（完全静止）', (tester) async {

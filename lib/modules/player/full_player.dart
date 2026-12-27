@@ -2170,6 +2170,15 @@ class _FullPlayerState extends State<_FullPlayerPage>
 
   /// 封面主色（「歌词动态颜色」用）与其来源封面。
   Color? _lyricAccentColor;
+
+  /// 歌词实际使用的封面色；取不到时用主题色。
+  Color? get _lyricAccent {
+    if (!LyricPreferences.instance.useDynamicLyricColor) return null;
+    final Color? seed = context.read<ThemeProvider?>()?.effectiveSeedColor;
+    return _lyricAccentColor ??
+        (seed == null ? null : ArtworkColorExtractor.onDark(seed));
+  }
+
   String? _lastAccentUrl;
 
   /// 提取封面主色。与 AM 页同一套提取与缓存；只在动态颜色开启时执行，
@@ -2179,7 +2188,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
     if (!prefs.useDynamicLyricColor) return;
     if (url == _lastAccentUrl) return;
     _lastAccentUrl = url;
-    final color = await ArtworkColorExtractor.extract(url);
+    final color = await ArtworkColorExtractor.extractOnDark(url);
     _lyricBatcher.schedule(() {
       // 期间已切到别的歌：丢弃过期结果
       if (!mounted || _lastAccentUrl != url) return;
@@ -2677,7 +2686,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                               adaptPosition: (position) =>
                                   _adjustedLyricPosition(position, currentSong),
                               doubleTapToJump: lyricDoubleTap,
-                              accentColor: _lyricAccentColor,
+                              accentColor: _lyricAccent,
                               isPlaying: (playerProvider.isPlaying ||
                                       playerProvider.isPauseFadingOut) &&
                                   !playerProvider.isPlaybackNotReady,
@@ -3089,7 +3098,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
-                                          accentColor: _lyricAccentColor,
+                                          accentColor: _lyricAccent,
                                           isPlaying: (playerProvider.isPlaying ||
                                                   playerProvider.isPauseFadingOut) &&
                                               !playerProvider.isPlaybackNotReady,
@@ -3475,7 +3484,7 @@ class _FullPlayerState extends State<_FullPlayerPage>
                                                 currentSong,
                                               ),
                                           doubleTapToJump: lyricDoubleTap,
-                                          accentColor: _lyricAccentColor,
+                                          accentColor: _lyricAccent,
                                           isPlaying: (playerProvider.isPlaying ||
                                                   playerProvider.isPauseFadingOut) &&
                                               !playerProvider.isPlaybackNotReady,
