@@ -21,11 +21,14 @@ import static java.util.concurrent.TimeUnit.MILLISECONDS;
 
 import android.annotation.SuppressLint;
 import android.app.Notification;
+import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.service.notification.StatusBarNotification;
 import androidx.annotation.DoNotInline;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -65,10 +68,12 @@ import java.util.concurrent.TimeoutException;
   private final Intent startSelfIntent;
   private final Map<MediaSession, ListenableFuture<MediaController>> controllerMap;
 
+  private final NotificationDismissalGate dismissalGate = new NotificationDismissalGate();
+
   private int totalNotificationCount;
   @Nullable private MediaNotification mediaNotification;
   private boolean startedInForeground;
-  private boolean dismissedUntilPlaying;
+  private int lastNotificationId;
 
   public MediaNotificationManager(
       MediaSessionService mediaSessionService,
@@ -150,7 +155,7 @@ import java.util.concurrent.TimeoutException;
       maybeStopForegroundService(/* removeNotifications= */ true);
       return;
     }
-    if (dismissedUntilPlaying && !startInForegroundRequired) {
+    if (dismissalGate.blocksUpdate(startInForegroundRequired)) {
       return;
     }
 
@@ -214,6 +219,17 @@ import java.util.concurrent.TimeoutException;
       MediaSession session,
       MediaNotification mediaNotification,
       boolean startInForegroundRequired) {
+    // Also covers artwork that finishes loading after the dismissal.
+    if (dismissalGate.blocksUpdate(startInForegroundRequired)) {
+      return;
+    }
+    if (dismissalGate.isSwipedAway(isPosted(mediaNotification.notificationId))
+        && !startInForegroundRequired
+        && !isPlaybackExpectedToContinue()) {
+      Log.i(TAG, "Media notification was swiped away; not posting it again");
+      dismiss();
+      return;
+    }
     if (Util.SDK_INT >= 21) {
       // Call Notification.MediaStyle#setMediaSession() indirectly.
       android.media.session.MediaSession.Token fwkToken =
@@ -223,6 +239,7 @@ import java.util.concurrent.TimeoutException;
           Notification.EXTRA_MEDIA_SESSION, fwkToken);
     }
     this.mediaNotification = mediaNotification;
+    lastNotificationId = mediaNotification.notificationId;
     if (startInForegroundRequired) {
       startForeground(mediaNotification);
     } else {
@@ -273,8 +290,24 @@ import java.util.concurrent.TimeoutException;
 
   /** Removes the notification and leaves the foreground now, until playback starts again. */
   /* package */ void dismiss() {
-    dismissedUntilPlaying = true;
+    dismissalGate.onDismissed(/* playing= */ isAnySessionPlaying());
     stopForeground(/* removeNotifications= */ true);
+    if (lastNotificationId != 0) {
+      // An update posted right before the swipe may only have become visible after it.
+      notificationManagerCompat.cancel(lastNotificationId);
+    }
+  }
+
+  private boolean isPosted(int notificationId) {
+    if (Util.SDK_INT < 23) {
+      return true;
+    }
+    try {
+      return Api23.isPosted(mediaSessionService, notificationId);
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Could not read the active notifications", e);
+      return true;
+    }
   }
 
   private boolean isAnySessionPlaying() {
@@ -396,7 +429,6 @@ import java.util.concurrent.TimeoutException;
 
   @SuppressLint("InlinedApi") // Using compile time constant FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
   private void startForeground(MediaNotification mediaNotification) {
-    dismissedUntilPlaying = false;
     if (startedInForeground) {
       // Updating by id keeps the foreground state and is not subject to background start limits.
       notificationManagerCompat.notify(
@@ -438,10 +470,27 @@ import java.util.concurrent.TimeoutException;
       // bitmap is loaded), we don't show the notification.
       totalNotificationCount++;
       mediaNotification = null;
+      dismissalGate.onRemoved();
     }
     if (startedInForeground) {
       startedInForeground = false;
       mediaSessionService.onForegroundStateChanged(/* inForeground= */ false);
+    }
+  }
+
+  @RequiresApi(23)
+  private static class Api23 {
+
+    @DoNotInline
+    public static boolean isPosted(Context context, int notificationId) {
+      NotificationManager manager =
+          (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+      for (StatusBarNotification notification : manager.getActiveNotifications()) {
+        if (notification.getId() == notificationId) {
+          return true;
+        }
+      }
+      return false;
     }
   }
 

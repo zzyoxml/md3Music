@@ -302,4 +302,5 @@ jobs:
         run: >-
           bash ./android/gradlew -p android :just_audio:testDebugUnitTest
           --tests 'androidx.media3.session.DefaultActionFactoryTest'
+          --tests 'androidx.media3.session.NotificationDismissalGateTest'
           --no-daemon --quiet
