@@ -24,7 +24,10 @@ import 'package:kupod_musicdisk/widgets/apple_lyrics/apple_lyrics_view.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:kupod_musicdisk/widgets/flowing_background.dart';
+import 'package:kupod_musicdisk/widgets/player_seek_bar.dart';
+import 'package:kupod_musicdisk/widgets/player_volume_bar.dart';
 import 'package:kupod_musicdisk/widgets/theme_transition_scope.dart';
+import 'package:kupod_musicdisk/utils/landscape_immersive.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -288,6 +291,50 @@ void main() {
         Navigator.of(page(tester), rootNavigator: true).pop();
         await settle(tester);
       }, size: size);
+    });
+  }
+
+  for (final bool amStyle in const [false, true]) {
+    testWidgets('横屏控制页音量条与进度条同步跟随主题 AM=$amStyle', (tester) async {
+      kLandscapeDetachedControlsEnabled.value = true;
+      addTearDown(() => kLandscapeDetachedControlsEnabled.value = false);
+      await run(tester, (theme) async {
+        tester
+            .widget<PlayerTabStrip>(find.byType(PlayerTabStrip).first)
+            .controller
+            .animateTo(1);
+        await settle(tester);
+        void check(String reason) {
+          final seek = tester.widget<PlayerSeekBar>(find.byType(PlayerSeekBar));
+          final volume = tester.widget<PlayerVolumeTrackBar>(
+            find.byType(PlayerVolumeTrackBar),
+          );
+          expect(volume.activeColor, seek.activeColor, reason: reason);
+          if (!amStyle) {
+            final cs = Theme.of(page(tester)).colorScheme;
+            expect(volume.activeColor, cs.primary, reason: reason);
+            expect(
+              volume.inactiveColor,
+              Color.lerp(cs.surfaceContainerHighest, cs.outlineVariant, 0.75),
+              reason: reason,
+            );
+          }
+        }
+
+        check('浅色');
+        await LyricPreferences.instance.setUseFlowingBackground(true);
+        await settle(tester);
+        await settle(tester);
+        check('流光背景浅色');
+        await theme.setThemeMode(ThemeMode.dark);
+        await settle(tester);
+        await settle(tester);
+        check('流光背景深色');
+        await LyricPreferences.instance.setUseFlowingBackground(false);
+        await settle(tester);
+        await settle(tester);
+        check('深色');
+      }, size: const Size(1280, 800), amStyle: amStyle);
     });
   }
 

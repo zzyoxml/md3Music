@@ -567,13 +567,15 @@ class _AppViewState extends State<_AppView> {
   /// 时阻塞 UI」的时间点精确重合。开关开启的用户行为与此前完全一致（异步、
   /// 过过期校验照旧）。
   Future<void> _onPlayerChanged() async {
-    final url = context.read<PlayerProvider>().currentSong?.artworkUri;
+    final url = colorArtworkUriFor(context.read<PlayerProvider>().currentSong);
     if (url == null || url == _lastCoverUrl) return;
     _lastCoverUrl = url;
     if (!context.read<ThemeProvider>().useCoverSeedColor) return;
     final color = await ArtworkColorExtractor.extract(url);
     // 过期校验：提取期间已切歌则丢弃结果（参考 AM 歌词动态取色模式）
-    if (context.read<PlayerProvider>().currentSong?.artworkUri != url) return;
+    if (colorArtworkUriFor(context.read<PlayerProvider>().currentSong) != url) {
+      return;
+    }
     context.read<ThemeProvider>().setCoverSeedColor(color);
   }
 

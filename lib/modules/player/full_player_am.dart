@@ -821,7 +821,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
     // 频谱动态取色开启时补提取当前歌曲封面主色（歌词开关可能未开）
     if (dynamicColor && _lyricAccentColor == null && mounted) {
       final song = context.read<PlayerProvider>().currentSong;
-      if (song != null) _updateLyricAccent(song.artworkUri);
+      if (song != null) _updateLyricAccent(colorArtworkUriFor(song));
     }
   }
 
@@ -1839,7 +1839,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
         _lyricAccentColor == null &&
         mounted) {
       final song = context.read<PlayerProvider>().currentSong;
-      if (song != null) _updateLyricAccent(song.artworkUri);
+      if (song != null) _updateLyricAccent(colorArtworkUriFor(song));
     }
   }
 
@@ -1894,7 +1894,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
     final generation = ++_lyricFetchGeneration;
 
     // 切歌时同步提取封面主色（动态字体颜色用，fire-and-forget）
-    _updateLyricAccent(song.artworkUri);
+    _updateLyricAccent(colorArtworkUriFor(song));
 
     _lyricBatcher.schedule(() {
       setState(() {
@@ -2946,7 +2946,7 @@ class _AmStyleFullPlayerState extends State<_AmStyleFullPlayerPage>
                   //    一刻的播放态（真机 [FlowingBG] 日志实证 t 恒 0.00、驱动从未 bind）。
                   if (LyricPreferences.instance.useFlowingBackground)
                     FlowingBackground(
-                      artworkUrl: currentSong.artworkUri,
+                      artworkUrl: colorArtworkUriFor(currentSong),
                       isPlaying: playerProvider.isPlaying,
                       playingStream: AudioService().playingStream,
                       style: LyricPreferences.instance.flowingBackgroundStyle,

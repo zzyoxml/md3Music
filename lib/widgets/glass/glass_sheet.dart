@@ -3,18 +3,10 @@ import 'dart:math' as math;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:prism_ui/prism_ui.dart' as prism;
-import 'package:provider/provider.dart';
 
 import '../../core/glass/glass_mode.dart';
 import '../../core/glass/glass_style.dart';
-import '../../core/layout/glass_dock_raise.dart';
-import '../../core/layout/ime_collapse.dart';
 import '../../core/navigation/predictive_back_sheet.dart';
-import '../../main.dart' show appNavigatorKey;
-import '../../modules/coverflow/coverflow_page.dart'
-    show kCoverFlowImmersiveActive;
-import '../../providers/car_mode_provider.dart';
-import '../../providers/player_provider.dart';
 
 /// 底部弹层的液态玻璃适配层：玻璃开走 prism 玻璃面板，玻璃关逐参数
 /// 回落原 `showModalBottomSheet` / `showM3EModalBottomSheet`。
@@ -213,35 +205,15 @@ Future<T?> _showGlassSheet<T>({
   required bool useSafeArea,
   RouteSettings? routeSettings,
 }) {
-  final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final navigator = sheetNavigatorOf(
+    context,
+    useRootNavigator: useRootNavigator,
+  );
   final colorScheme = prismColorSchemeFrom(context);
   final textTheme = Theme.of(context).textTheme;
-  // 底部避让只在「悬浮胶囊确实悬在弹层之上」时才让出胶囊高度。
-  //
-  // 胶囊由壳层宿主（app.dart `_MainLayout` 的 SecondaryMiniPlayerHost Stack）
-  // 悬在**内层导航器**之上：推在内层导航器的弹层盖不住它，必须避让。而推在
-  // **根导航器**上的弹层（播放页、'/playlist' 等根路由页、useRootNavigator:
-  // true）会连壳层一起盖住，胶囊根本不在场 —— 胶囊项必须归零
-  // （2026-11-29 报障「播放页等无胶囊页面弹层底部仍多让出一段空带」的根因，
-  // 旧实现无条件叠加胶囊高度 76dp）。
-  //
-  // 胶囊本体只在「有歌 / 非车机 / 非沉浸」时渲染（条件与宿主渲染同源，见
-  // secondary_mini_player.dart `_buildHost`），不可见时同样归零。避让在推
-  // 路由那一刻算一次，快照读取（listen: false）不建依赖。
-  //
-  // Dock 抬升项仍由 floatingPlayerBottomAvoidance 按收起进度自算：根导航器
-  // 弹层读不到 BottomChromeScope、collapse 恒 1 → 抬升本就是 0。
-  final bool capsuleOverSheet =
-      !identical(navigator.context, appNavigatorKey.currentContext) &&
-      !kCoverFlowImmersiveActive.value &&
-      Provider.of<PlayerProvider>(context, listen: false).currentSong != null &&
-      !Provider.of<CarModeProvider>(context, listen: false).enabled;
-  final double bottomAvoidance =
-      floatingPlayerBottomAvoidance(context, includeCapsule: capsuleOverSheet);
   return navigator.push<T>(
     _GlassSheetRoute<T>(
       settings: routeSettings,
-      bottomAvoidance: bottomAvoidance,
       // 主题/字体/遮罩色必须在调用方 context 取：route 的 context 不在
       // prism.Theme 内，直接取会回落库的浅色默认（同 glass_dialog.dart）。
       colorScheme: colorScheme,
@@ -276,7 +248,6 @@ class _GlassSheetRoute<T> extends PopupRoute<T>
     required this.backgroundColor,
     required this.showDragHandle,
     required this.useSafeArea,
-    required this.bottomAvoidance,
     required this.builder,
   });
 
@@ -296,9 +267,6 @@ class _GlassSheetRoute<T> extends PopupRoute<T>
   final Color? backgroundColor;
   final bool showDragHandle;
   final bool useSafeArea;
-
-  /// 调用方 context 就绪的悬浮播放器底部避让量（dp），由 pane 加到底部 padding。
-  final double bottomAvoidance;
 
   final WidgetBuilder builder;
 
@@ -393,7 +361,6 @@ class _GlassSheetRoute<T> extends PopupRoute<T>
                 backgroundColor: backgroundColor,
                 showDragHandle: showDragHandle,
                 useSafeArea: useSafeArea,
-                bottomAvoidance: bottomAvoidance,
                 builder: builder,
                 onHeightMeasured: (h) => contentHeight.value = h,
                 onDragStart: _dragStart,
@@ -420,7 +387,6 @@ class _GlassSheetPane extends StatelessWidget {
     required this.backgroundColor,
     required this.showDragHandle,
     required this.useSafeArea,
-    required this.bottomAvoidance,
     required this.builder,
     required this.onHeightMeasured,
     required this.onDragStart,
@@ -434,9 +400,6 @@ class _GlassSheetPane extends StatelessWidget {
   final Color? backgroundColor;
   final bool showDragHandle;
   final bool useSafeArea;
-
-  /// 悬浮播放器底部避让量（dp），由调用方 context 取好后传入。
-  final double bottomAvoidance;
 
   final WidgetBuilder builder;
 
@@ -509,20 +472,11 @@ class _GlassSheetPane extends StatelessWidget {
                 borderRadius: const BorderRadius.vertical(
                   top: Radius.circular(28),
                 ),
-                // 底部让位两段，都显式计算：系统手势条净空（systemInset，
-                // useSafeArea 时计入）+ 悬浮胶囊/Dock 避让（bottomAvoidance，
-                // 仅胶囊悬在弹层之上时含胶囊项，见 _showGlassSheet 的
-                // capsuleOverSheet）。键盘弹出时胶囊已被 ImeCollapse 收没、
-                // systemInset 被 viewInsets 吃掉归零，避免双重上推。
-                child: ValueListenableBuilder<bool>(
-                  valueListenable: kTextInputFocused,
-                  builder: (context, imeVisible, child) => Padding(
-                    padding: EdgeInsets.only(
-                      bottom: 8 +
-                          (useSafeArea ? systemInset : 0.0) +
-                          (imeVisible ? 0.0 : bottomAvoidance),
-                    ),
-                    child: child,
+                // 系统手势条净空显式计入（不走 SafeArea，见 systemInset）。
+                // 弹层盖在悬浮播放器与底栏之上，不需要再为它们让位。
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    bottom: 8 + (useSafeArea ? systemInset : 0.0),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -559,10 +513,8 @@ class _GlassSheetPane extends StatelessWidget {
                       // maxHeight 提供（这与把 padded 直接当孩子时一致）。
                       Flexible(
                         child: useSafeArea
-                            // 底距已由上面的 systemInset + avoidance 显式承担：
-                            // 剥掉路由继承的 padding.bottom，SafeArea 不再吃
-                            // 宿主注入的胶囊预留（76dp）与 Dock 槽位，否则与
-                            // 避让项双份计入；左右挖孔职责保留。
+                            // 底距已由上面的 systemInset 显式承担：剥掉路由
+                            // 继承的 padding.bottom；左右挖孔职责保留。
                             ? MediaQuery.removePadding(
                                 removeBottom: true,
                                 context: context,

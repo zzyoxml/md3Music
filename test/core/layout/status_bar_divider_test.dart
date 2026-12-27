@@ -78,11 +78,12 @@ void main() {
     });
   }
 
-  testWidgets('手机横屏侧栏线维持原样', (tester) async {
+  testWidgets('手机横屏：侧栏线避开状态栏，内容仍铺到顶', (tester) async {
     useView(tester, const Size(900, 400));
     await tester.pumpWidget(shell());
     await tester.pump();
-    expect(tester.getRect(find.byType(VerticalDivider)).top, 0);
+    expect(tester.getRect(find.byType(VerticalDivider)).top, statusBar);
+    expect(tester.getRect(find.byKey(bodyKey)).top, 0);
   });
 
   testWidgets('平板双栏分隔条与设置页分隔线避开状态栏', (tester) async {

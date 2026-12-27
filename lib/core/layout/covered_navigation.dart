@@ -309,6 +309,13 @@ class RootNavigationScope extends InheritedWidget {
       .dependOnInheritedWidgetOfExactType<RootNavigationScope>()
       ?.navigation;
 
+  /// 頁面的 `padding.bottom` 是否已含底欄高度。只讀目前的值，不建立依賴。
+  static bool paddingIncludesNavigation(BuildContext context) =>
+      context
+          .getInheritedWidgetOfExactType<RootNavigationScope>()
+          ?.navigation !=
+      null;
+
   @override
   bool updateShouldNotify(RootNavigationScope oldWidget) =>
       !identical(navigation, oldWidget.navigation);

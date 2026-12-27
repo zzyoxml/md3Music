@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../build_flags.dart';
+import '../layout/responsive_layout.dart' show isDesktopLayout;
 import 'back_intent.dart';
 
 /// 底部彈窗的預測返回：跟手時以底部中央為軸縮小，提交後才照常往下收起。
@@ -119,7 +121,20 @@ class _PredictiveModalBottomSheetRoute<T> extends ModalBottomSheetRoute<T>
   });
 }
 
-/// 與 [showModalBottomSheet] 相同，另支援預測返回。
+/// 底部彈窗要放進哪個 Navigator。
+///
+/// 手機／平板的迷你播放器與底欄疊在分頁的內層 Navigator 之上，彈窗放在內層會被
+/// 它們蓋住，所以一律放到根 Navigator。桌面與 TV 沒有懸浮播放器，維持在最近的
+/// Navigator（桌面彈窗留在面板內，TV 的焦點校正也只認得分頁內的節點）。
+NavigatorState sheetNavigatorOf(
+  BuildContext context, {
+  bool useRootNavigator = false,
+}) => Navigator.of(
+  context,
+  rootNavigator: useRootNavigator || !(kTvBuild || isDesktopLayout(context)),
+);
+
+/// 與 [showModalBottomSheet] 相同，另支援預測返回；Navigator 見 [sheetNavigatorOf]。
 Future<T?> showPredictiveModalBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -142,7 +157,10 @@ Future<T?> showPredictiveModalBottomSheet<T>({
   Offset? anchorPoint,
   AnimationStyle? sheetAnimationStyle,
 }) {
-  final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final navigator = sheetNavigatorOf(
+    context,
+    useRootNavigator: useRootNavigator,
+  );
   final localizations = MaterialLocalizations.of(context);
   final theme = Theme.of(context);
   return navigator.push(

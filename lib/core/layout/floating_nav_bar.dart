@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:m3e_core/m3e_core.dart'
@@ -280,7 +281,11 @@ class _NavItemState extends State<_NavItem>
         // 長按顯示名稱；有文字時不必再提示。
         child: widget.vertical
             ? body
-            : Tooltip(message: widget.destination.label, child: body),
+            : _NavLabelTip(
+                label: widget.destination.label,
+                enabled: !(widget.selected && widget.showLabel),
+                child: body,
+              ),
       ),
     );
   }
@@ -450,4 +455,174 @@ class _Pill extends StatelessWidget {
       child: child,
     ),
   );
+}
+
+/// 長按底欄項目時浮出的名稱。
+///
+/// 底欄在分頁的內層 Navigator 裡，迷你播放器疊在整個內層之上；[Tooltip] 只能畫在
+/// 最近的 Overlay，會被播放器蓋住，所以自己畫到根 Overlay。
+class _NavLabelTip extends StatefulWidget {
+  const _NavLabelTip({
+    required this.label,
+    required this.enabled,
+    required this.child,
+  });
+
+  final String label;
+
+  /// 名稱已經顯示在底欄上時不必再提示。
+  final bool enabled;
+  final Widget child;
+
+  @override
+  State<_NavLabelTip> createState() => _NavLabelTipState();
+}
+
+class _NavLabelTipState extends State<_NavLabelTip>
+    with SingleTickerProviderStateMixin {
+  final OverlayPortalController _portal = OverlayPortalController();
+  late final AnimationController _fade;
+  late final CurvedAnimation _opacity;
+  Timer? _hideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _fade = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 150),
+      reverseDuration: const Duration(milliseconds: 100),
+    )..addStatusListener(_onFadeStatus);
+    _opacity = CurvedAnimation(
+      parent: _fade,
+      curve: Curves.easeOut,
+      reverseCurve: Curves.easeIn,
+    );
+  }
+
+  void _show() {
+    _hideTimer?.cancel();
+    _portal.show();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _fade.value = 1;
+    } else {
+      _fade.forward();
+    }
+  }
+
+  void _hide() {
+    _hideTimer?.cancel();
+    if (!_portal.isShowing) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _fade.value = 0;
+    } else {
+      _fade.reverse();
+    }
+  }
+
+  /// 淡出播完才真正移除。
+  void _onFadeStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && _portal.isShowing) {
+      _portal.hide();
+    }
+  }
+
+  void _hideLater() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(milliseconds: 1500), _hide);
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _opacity.dispose();
+    _fade.dispose();
+    super.dispose();
+  }
+
+  void _onLongPress() {
+    Feedback.forLongPress(context);
+    _show();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = widget.enabled;
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: _portal,
+      overlayLocation: OverlayChildLocation.rootOverlay,
+      overlayChildBuilder: _buildTip,
+      child: MouseRegion(
+        onEnter: enabled ? (_) => _show() : null,
+        onExit: (_) => _hide(),
+        child: GestureDetector(
+          onLongPress: enabled ? _onLongPress : null,
+          onLongPressUp: enabled ? _hideLater : null,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTip(BuildContext context, OverlayChildLayoutInfo info) {
+    if (!widget.enabled) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final Rect target = MatrixUtils.transformRect(
+      info.childPaintTransform,
+      Offset.zero & info.childSize,
+    );
+    return IgnorePointer(
+      child: CustomSingleChildLayout(
+        delegate: _NavLabelTipLayout(target.topCenter),
+        child: FadeTransition(
+          opacity: _opacity,
+          child: Material(
+            color: cs.surfaceContainerHighest,
+            surfaceTintColor: Colors.transparent,
+            elevation: M3EFloatingToolbarDefaults.expandedElevation,
+            shape: const StadiumBorder(),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(
+                widget.label,
+                maxLines: 1,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: cs.onSurface,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 置中放在 [anchor] 上方，左右至少離螢幕邊緣 8dp。
+class _NavLabelTipLayout extends SingleChildLayoutDelegate {
+  const _NavLabelTipLayout(this.anchor);
+
+  final Offset anchor;
+
+  static const double _margin = 8;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen().deflate(
+        const EdgeInsets.symmetric(horizontal: _margin),
+      );
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => Offset(
+    (anchor.dx - childSize.width / 2).clamp(
+      _margin,
+      math.max(_margin, size.width - childSize.width - _margin),
+    ),
+    anchor.dy - childSize.height - _margin,
+  );
+
+  @override
+  bool shouldRelayout(_NavLabelTipLayout oldDelegate) =>
+      oldDelegate.anchor != anchor;
 }
