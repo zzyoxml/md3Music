@@ -29,7 +29,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run vendored HTTP server tests
-        run: cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml
+        run: |
+          set -o pipefail
+          cargo test --lib --manifest-path vendor/tiny_http/Cargo.toml 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            grep -E '^(error|test .*FAILED)|stuck' "$RUNNER_TEMP/test.log" | sed 's/^/::error::/'
+            exit 1
+          }
 
       - name: Run server and API tests
         run: cargo test --locked

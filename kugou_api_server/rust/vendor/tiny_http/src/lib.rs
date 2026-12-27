@@ -455,12 +455,27 @@ impl Drop for Server {
 #[cfg(test)]
 mod drop_tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
+
+    /// 先完成一次請求，確保 accept 執行緒已在迴圈中，再等它回到阻塞的 accept()。
+    /// 少了這步，執行緒可能還沒開始就看到關閉旗標而直接退出，測不到卡死。
+    fn started_server() -> Server {
+        use std::io::Write;
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        server.recv().unwrap().respond(Response::empty(204)).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        server
+    }
 
     /// 自連叫不醒 accept 執行緒時，drop 仍必須在時限內返回（否則本地 API 重啟會永久卡死）。
     #[test]
     fn drop_returns_when_accept_thread_cannot_be_woken() {
-        let mut server = Server::http("127.0.0.1:0").unwrap();
+        let mut server = started_server();
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let unreachable = closed.local_addr().unwrap();
         drop(closed);
@@ -479,7 +494,7 @@ mod drop_tests {
 
     #[test]
     fn drop_releases_the_port_when_the_listener_responds() {
-        let server = Server::http("127.0.0.1:0").unwrap();
+        let server = started_server();
         let addr = server.server_addr().to_ip().unwrap();
         let started = Instant::now();
         drop(server);
