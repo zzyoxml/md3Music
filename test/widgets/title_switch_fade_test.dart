@@ -93,4 +93,48 @@ void main() {
     expect(find.text('Song A'), findsNothing);
     expect(find.byType(Stack), findsNothing);
   });
+
+  testWidgets('旧标题比新标题高时交叉淡入不溢出，且顶边不跳', (tester) async {
+    // 中文走后备字体时行高会比纯西文高一两像素；这里直接用不同高度的块模拟。
+    Widget host(String version, double height) => MaterialApp(
+      home: Material(
+        // 纵向无界，与真实页面里标题块身处 Column 的约束一致。
+        child: SingleChildScrollView(
+          child: Center(
+            child: SizedBox(
+              width: 300,
+              child: TitleSwitchFade(
+                version: version,
+                align: Alignment.center,
+                child: Column(
+                  children: [
+                    SizedBox(
+                      key: ValueKey(version),
+                      width: 100,
+                      height: height,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(host('a', 42));
+    await tester.pumpWidget(host('b', 40));
+    await tester.pump(const Duration(milliseconds: 320));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    final old = tester.getRect(find.byKey(const ValueKey('a')));
+    expect(old.height, 42);
+    expect(old.top, 0);
+    expect(old.center.dx, 400);
+    expect(tester.getSize(find.byType(TitleSwitchFade)).height, 40);
+
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }

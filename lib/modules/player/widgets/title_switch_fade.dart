@@ -151,8 +151,13 @@ class _TitleSwitchFadeState extends State<TitleSwitchFade>
               child: Opacity(opacity: t, child: widget.child),
             ),
             Positioned.fill(
-              child: Align(
-                alignment: widget.align,
+              // 高度不能被新标题钳住：中英文走不同字体，行高会差一两像素，
+              // 旧块较高时 Column 会溢出。放开高度并按顶边对齐，旧标题也不会跳。
+              child: OverflowBox(
+                alignment: Alignment(widget.align.x, -1),
+                minWidth: 0,
+                minHeight: 0,
+                maxHeight: double.infinity,
                 child: Transform.translate(
                   offset: Offset(0, -6 * t),
                   child: Opacity(opacity: 1 - t, child: old),
