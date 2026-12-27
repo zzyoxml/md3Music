@@ -281,10 +281,14 @@ class CoverPlayerWidgetProvider : AppWidgetProvider() {
             if (art != null) {
                 try {
                     val opts = manager.getAppWidgetOptions(appWidgetId)
-                    val viewW = (opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
-                        .takeIf { it > 0 } ?: 147) * density
-                    val viewH = (opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-                        .takeIf { it > 0 } ?: 132) * density
+                    val (boxW, boxH) = coverWidgetBoxDp(
+                        minWidthDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH),
+                        maxWidthDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH),
+                        minHeightDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT),
+                        maxHeightDp = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT),
+                    )
+                    val viewW = boxW * density
+                    val viewH = boxH * density
                     // 引用指纹判定缓存：切歌后新封面尺寸相同，只比尺寸会误命中旧封面
                     val fingerprint = System.identityHashCode(art) + art.width * 31 + art.height
                     val target = viewW.toInt() * 1000003 + viewH.toInt()
@@ -490,4 +494,33 @@ class CoverPlayerWidgetProvider : AppWidgetProvider() {
         return out
     }
 
+}
+
+/**
+ * 封面小组件预裁盒子的估算宽高（dp，返回 Pair<宽, 高>）。
+ *
+ * 不能「MIN_WIDTH + MAX_HEIGHT」跨轴组合：MIN_WIDTH 是横屏态最小宽（偏小），
+ * MAX_HEIGHT 是竖屏态最大高（偏大），拼出竖长比例后再经 ImageView centerCrop
+ * 会切掉底部圆角与渐变遮罩。同轴取 min/max 均值最接近各桌面（含非正方形格子）
+ * 实际渲染比例；单边缺值时取同轴另一值，均无效再回落元数据标称值（147×132dp）。
+ */
+internal fun coverWidgetBoxDp(
+    minWidthDp: Int,
+    maxWidthDp: Int,
+    minHeightDp: Int,
+    maxHeightDp: Int,
+): Pair<Float, Float> {
+    val widthDp = when {
+        minWidthDp > 0 && maxWidthDp > 0 -> (minWidthDp + maxWidthDp) / 2f
+        minWidthDp > 0 -> minWidthDp.toFloat()
+        maxWidthDp > 0 -> maxWidthDp.toFloat()
+        else -> 147f
+    }
+    val heightDp = when {
+        minHeightDp > 0 && maxHeightDp > 0 -> (minHeightDp + maxHeightDp) / 2f
+        minHeightDp > 0 -> minHeightDp.toFloat()
+        maxHeightDp > 0 -> maxHeightDp.toFloat()
+        else -> 132f
+    }
+    return widthDp to heightDp
 }

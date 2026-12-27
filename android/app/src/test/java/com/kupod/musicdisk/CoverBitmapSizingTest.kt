@@ -16,4 +16,18 @@ class CoverBitmapSizingTest {
         assertEquals(1, coverBitmapSampleSize(0, 500, 512))
         assertEquals(1, coverBitmapSampleSize(500, 500, 0))
     }
+
+    @Test
+    fun coverWidgetBoxUsesSameAxisMeanInsteadOfMixingOrientations() {
+        // 竖屏 minW=132, maxW=160（minW 不该与竖屏 maxH=200 跨轴拼比）
+        assertEquals(146f to 175f, coverWidgetBoxDp(132, 160, 150, 200))
+        // 单边 0（部分桌面未上报该方向）时取同轴有效值，不回落到另一轴
+        assertEquals(132f to 132f, coverWidgetBoxDp(132, 0, 132, 0))
+        assertEquals(160f to 150f, coverWidgetBoxDp(0, 160, 150, 0))
+    }
+
+    @Test
+    fun coverWidgetBoxFallsBackToMetadataSizeWhenAllZero() {
+        assertEquals(147f to 132f, coverWidgetBoxDp(0, 0, 0, 0))
+    }
 }
