@@ -1548,7 +1548,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     final CustomActionListener listener = sCustomActionListener;
                     Log.i("AudioFocusFork", "onPlayerCommandRequest command=" + playerCommand
                             + " playWhenReady=" + player.getPlayWhenReady()
-                            + " listener=" + (listener != null));
+                            + " listener=" + (listener != null)
+                            + " from=" + (controller != null ? controller.getPackageName() : "null"));
                     if (listener == null) {
                         // 默认实现即返回 RESULT_SUCCESS，此处直接返回等价
                         return SessionResult.RESULT_SUCCESS;
@@ -1920,6 +1921,12 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     public static void dismissMediaNotification() {
         MediaSessionService host = sSessionHost;
         if (host != null) host.dismissMediaNotification();
+    }
+
+    /// MD3Music fork: App 已开始播放；被划掉的通知可以重新出现。须在主线程调用。
+    public static void onPlaybackRequested() {
+        MediaSessionService host = sSessionHost;
+        if (host != null) host.onPlaybackRequested(getActiveMediaSession());
     }
 
     /// MD3Music fork: 进程内是否有任意播放器处于「播放意图且未结束 / 未 idle」。
