@@ -11,6 +11,7 @@
 library;
 
 import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui';
 import 'dart:ui' as ui;
 
@@ -29,6 +30,54 @@ import 'package:kupod_musicdisk/widgets/apple_lyrics/models/aux_text_image.dart'
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
 import 'emphasize_effect.dart';
 import 'lyric_sweep_fill.dart';
+
+/// P1-3：扫光（sweep）模式下延后到「行级 saveLayer」统一着色的文字任务。
+///
+/// 同一视觉行内所有带内词 / 带内强调字符共享一次 `canvas.saveLayer` 与一条
+/// 按行内绝对 x 坐标合成的多停渐变；每个任务仍保留自己的羽化宽与过曝取色口径
+/// （与逐词 `sweepRampFor` 的 4 停逐像素等价）。
+class _SweepRowJob {
+  const _SweepRowJob({
+    required this.rowIndex,
+    required this.emphasized,
+    required this.wordIndex,
+    required this.wordX,
+    required this.wordY,
+    required this.width,
+    required this.rowHeight,
+    required this.fontSize,
+    required this.rowLeft,
+    required this.front,
+    required this.feather,
+    required this.bright,
+    required this.dark,
+  });
+
+  /// 视觉行序号（主循环 `visualLineIndex`；同值归入同一次行级 layer）。
+  final int rowIndex;
+
+  /// 是否走逐字符强调路径（绘制时按带内字符逐个画白字 + 强调 transform）。
+  final bool emphasized;
+
+  final int wordIndex;
+  final double wordX;
+  final double wordY;
+  final double width;
+  final double rowHeight;
+  final double fontSize;
+
+  /// 行内绝对坐标起点（`_wordStartXs[wordIndex]`，用于 bloomAt 过曝取色）。
+  final double rowLeft;
+
+  /// 换算到 canvas 坐标后的扫光前端（`_sweepFront + (wordX - rowLeft)`）。
+  final double front;
+
+  /// 该词的羽化宽度（px）。
+  final double feather;
+
+  final double bright;
+  final double dark;
+}
 
 /// 逐字 mask alpha 渲染器。
 ///
@@ -325,6 +374,98 @@ class WordRenderer {
   /// 渐变路径复用的 Paint 实例（避免每帧新建，减少 GC）。
   /// 渐变路径稳态下每帧只改 shader，0 次 layout。
   final Paint _gradientPaint = Paint();
+
+  // ── P1-3：整行一次 saveLayer + 多停渐变（复用缓冲，避免逐词逐帧分配） ──
+
+  /// 行级多停渐变的绝对 x 停点缓冲（写完后归一化到 [0,1] 并切成 sublistView）。
+  Float64List _rowGradStops = Float64List(64);
+
+  /// 行级多停渐变的颜色缓冲（复用容量；每行 clear 后重新填充）。
+  final List<Color> _rowGradColors = <Color>[];
+
+  /// [_drawModulateGradientSegments] 拆段后的局部 stops 复用缓冲
+  /// （`段数 × stops.length` 个 double；不新建嵌套 List）。
+  Float64List _segGradientStops = Float64List(64);
+
+  /// 单条 4 停 ramp 的复用缓冲（替代每词 `sweepRampFor` 的 2 个 List 分配）。
+  final Float64List _sweepRampStops = Float64List(4);
+  final List<Color> _sweepRampColors =
+      List<Color>.filled(4, const Color(0x00000000));
+
+  /// classic 2 停端点色复用缓冲（替代每词每帧新建 `List<Color>`）。
+  final List<Color> _classicColors =
+      List<Color>.filled(2, const Color(0x00000000));
+
+  // ── P1-5：注音 / 音译静态数据缓存（按行 + 换行计划 + 字号/可用宽失效） ──
+  LyricLine? _rubyPlanLine;
+  LyricWrapPlan? _rubyPlan;
+  double _rubyPlanFontSize = -1;
+  double _rubyPlanMaxWidth = -1;
+  bool _rubyPlanShowRuby = false;
+  bool _hasRubyBand = false;
+  bool _lineHasPron = false;
+  List<double> _rubyBands = const <double>[];
+  List<double> _pronAdvances = const <double>[];
+  List<double> _staticRubyBodyTops = const <double>[];
+  List<double> _dynamicRubyBodyTops = const <double>[];
+
+  // ── P1-5：过曝取色上下文缓存（替代每次 paintLine 的 bloomAt 闭包） ──
+  bool _bloomGradientFill = false;
+  double? _bloomFillFront;
+  double _bloomFontSize = 0;
+  int _bloomTextR = 0;
+  int _bloomTextG = 0;
+  int _bloomTextB = 0;
+  int _bloomAccentR = 0;
+  int _bloomAccentG = 0;
+  int _bloomAccentB = 0;
+
+  (int?, int?, int?) _bloomAtRow(double xRow) {
+    final double? fillFront = _bloomFillFront;
+    if (!_bloomGradientFill || fillFront == null) {
+      return (null, null, null);
+    }
+    final double hB = fillHueBehindForTest(
+      xRow,
+      fillFront,
+      _bloomFontSize * 1.6,
+    );
+    final double hA = fillHueAheadForTest(
+      xRow,
+      fillFront,
+      _bloomFontSize * 1.2,
+    );
+    return (
+      fillBloomColorForTest(_bloomAccentR, _bloomTextR, hB, hA),
+      fillBloomColorForTest(_bloomAccentG, _bloomTextG, hB, hA),
+      fillBloomColorForTest(_bloomAccentB, _bloomTextB, hB, hA),
+    );
+  }
+
+  /// sweep 停点合成（P1-5：从逐字符闭包提升为方法，避免每字符每帧分配闭包）。
+  List<Color> _sweepSynthColors(
+    ({List<double> stops, List<Color> colors}) ramp,
+    double charLeftX,
+    double cw,
+  ) {
+    final List<Color> out = <Color>[];
+    for (int s = 0; s < ramp.stops.length; s++) {
+      final (int? sr, int? sg, int? sb) =
+          _bloomAtRow(charLeftX + ramp.stops[s] * cw);
+      out.add(
+        Color.fromRGBO(
+          sr ?? _bloomTextR,
+          sg ?? _bloomTextG,
+          sb ?? _bloomTextB,
+          (((ramp.colors[s].toARGB32() >>> 24) & 0xFF) / 255.0),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// 本帧待行级着色的扫光文字任务（每个视觉行一组）。
+  final List<_SweepRowJob> _sweepRowJobs = <_SweepRowJob>[];
 
   /// 辉光层渐变调制复用的 Paint（`BlendMode.modulate`，与 [_gradientPaint] 同款）。
   ///
@@ -1429,22 +1570,76 @@ class WordRenderer {
     );
 
     double dx = 0; // 相对 baseX 的水平偏移
-    // P2-1：逐视觉行的注音带。无注音时两个数组全 0 / 空，下方全部退化为原行为。
-    final List<double> rubyBands = LyricRubyLayout.bandsPerRow(
-      words: line.words,
-      rowStarts: plan.rowStarts,
-      rowCount: plan.rowCount,
-      mainFontSize: fontSize,
-    );
-    final bool hasRubyBand = rubyBands.any((double b) => b > 0);
+    // P1-5：注音带 / 逐字音译的静态几何按行 + 换行计划缓存；无注音无音译
+    // 的行直接零分配跳过，不再每帧调 bandsPerRow / 音译度量并新建列表。
+    final bool showRuby = LyricRubyLayout.enabled;
+    // 无注音无音译时行盒也无需注音带/音译带占位。
+    final bool sameRubyPlan =
+        identical(_rubyPlanLine, line) &&
+        identical(_rubyPlan, plan) &&
+        _rubyPlanFontSize == fontSize &&
+        _rubyPlanMaxWidth == maxWidth &&
+        _rubyPlanShowRuby == showRuby;
+    if (!sameRubyPlan) {
+      _rubyPlanLine = line;
+      _rubyPlan = plan;
+      _rubyPlanFontSize = fontSize;
+      _rubyPlanMaxWidth = maxWidth;
+      _rubyPlanShowRuby = showRuby;
+      _lineHasPron = LyricRubyLayout.lineHasPronunciation(line);
+      final bool anyRubyWord = showRuby && line.words.any((w) => w.hasRuby);
+      final List<double> bands;
+      if (anyRubyWord) {
+        bands = LyricRubyLayout.bandsPerRow(
+          words: line.words,
+          rowStarts: plan.rowStarts,
+          rowCount: plan.rowCount,
+          mainFontSize: fontSize,
+        );
+        _hasRubyBand = bands.any((double b) => b > 0);
+        _rubyBands = _hasRubyBand ? bands : const <double>[];
+      } else {
+        _hasRubyBand = false;
+        _rubyBands = const <double>[];
+      }
+      if (_lineHasPron) {
+        _pronAdvances = LyricRubyLayout.wrappedPronunciationAdvancesPerRow(
+          words: line.words,
+          rowStarts: plan.rowStarts,
+          rowCount: plan.rowCount,
+          mainFontSize: fontSize,
+          mainLineHeight: fontSize * LyricLayout.lineHeight,
+          availableWidth: maxWidth,
+        );
+        if (!_hasRubyBand && plan.rowCount > 0) {
+          // rowBodyTops 以 bands.length 作为视觉行数；无注音但有音译时
+          // 仍需要一份与视觉行等长的全 0 注音带。
+          _rubyBands = List<double>.filled(plan.rowCount, 0);
+        }
+      } else {
+        _pronAdvances = const <double>[];
+      }
+      _dynamicRubyBodyTops = const <double>[];
+      _staticRubyBodyTops = const <double>[];
+      if (_hasRubyBand && !_lineHasPron) {
+        final double mainLineHeightPx = fontSize * LyricLayout.lineHeight;
+        _staticRubyBodyTops = LyricRubyLayout.rowBodyTops(
+          mainLineHeight: mainLineHeightPx,
+          wrapLineHeight:
+              mainLineHeightPx * LyricLayout.wrapLineHeightFactor,
+          bands: _rubyBands,
+        );
+      }
+    }
+    final List<double> rubyBands = _rubyBands;
+    final bool hasRubyBand = _hasRubyBand;
     // P2-2：逐视觉行的音译带（正文下方）。无逐字音译时全 0、零开销。
     // **不读 showTranslation 做立即短路**（与翻译副行同口径）：关闭开关时
     // 视图把目标进度置 0、进度动画衰减——若在此短路，关闭瞬间带直接消失
     // 无动画（真机反馈）。只认展开进度。
     // 音译带是否参与绘制：进度>0 才画（随收起/展开淡入淡出）。
-    final bool hasPronBand =
-        LyricRubyLayout.lineHasPronunciation(line) &&
-        pronProgress > 0.001;
+    final bool lineHasPron = _lineHasPron;
+    final bool hasPronBand = lineHasPron && pronProgress > 0.001;
     // 音译带为续行**额外预留**的高度（溢出量）：带锚在正文 em 盒底、优先住在
     // 本行行盒的尾随留白里，默认行距下 ≈ 0，续行不再被推开（真机「开启逐字
     // 罗马音后行距偏大」）。罗马音过长时按可用宽度断成多条带行，需要预留的
@@ -1454,32 +1649,34 @@ class WordRenderer {
     // 首帧 progress 刚过 0.001 时 pronAdvances 从空跳成完整高度，续行被瞬间
     // 推开（真机「自动换行后展开行高突变」）。让位量乘 pronProgress 平滑缩放，
     // 与退场行 LineRenderer 完全同口径。
-    final bool lineHasPron = LyricRubyLayout.lineHasPronunciation(line);
     final double mainLineHeightPx = fontSize * LyricLayout.lineHeight;
-    final List<double> pronAdvances = lineHasPron
-        ? LyricRubyLayout.wrappedPronunciationAdvancesPerRow(
-            words: line.words,
-            rowStarts: plan.rowStarts,
-            rowCount: plan.rowCount,
-            mainFontSize: fontSize,
-            mainLineHeight: mainLineHeightPx,
-            availableWidth: maxWidth,
-          )
-        : const <double>[];
-    final List<double> rubyBodyTops =
-        (hasRubyBand || lineHasPron)
-            ? LyricRubyLayout.rowBodyTops(
-                mainLineHeight: mainLineHeightPx,
-                wrapLineHeight:
-                    mainLineHeightPx * LyricLayout.wrapLineHeightFactor,
-                bands: rubyBands,
-                pronBands: pronAdvances.isEmpty
-                    ? const <double>[]
-                    : pronAdvances
-                        .map((double a) => a * pronProgress)
-                        .toList(),
-              )
-            : const <double>[];
+    final List<double> pronAdvances = _pronAdvances;
+    final List<double> rubyBodyTops;
+    if (!hasRubyBand && !lineHasPron) {
+      rubyBodyTops = const <double>[];
+    } else if (!lineHasPron) {
+      rubyBodyTops = _staticRubyBodyTops;
+    } else {
+      // 动态部分只有乘 pronProgress 的逐行让位；复用同长度缓冲，与
+      // LyricRubyLayout.rowBodyTops 逐式一致，避免每帧分配新列表。
+      final int rowCount = _rubyBands.length;
+      if (_dynamicRubyBodyTops.length != rowCount) {
+        _dynamicRubyBodyTops = List<double>.filled(rowCount, 0);
+      }
+      final List<double> tops = _dynamicRubyBodyTops;
+      final double wrapLineHeight =
+          mainLineHeightPx * LyricLayout.wrapLineHeightFactor;
+      double y = 0;
+      for (int r = 0; r < rowCount; r++) {
+        y += _rubyBands[r];
+        tops[r] = y;
+        y += r == 0 ? mainLineHeightPx : wrapLineHeight;
+        if (r < pronAdvances.length) {
+          y += pronAdvances[r] * pronProgress;
+        }
+      }
+      rubyBodyTops = tops;
+    }
     // 第一个换行行的盒顶（含第 0 行注音带）
     final double firstWrapDx = rubyBands.isNotEmpty ? rubyBands[0] : 0;
     double currentY = offset.dy + firstWrapDx; // 当前视觉行的正文 y 坐标
@@ -1582,7 +1779,6 @@ class WordRenderer {
     // 颜色曲线带宽独立且宽于亮度锐带：后方白化余韵 ~1.6em、前方回落 ~1.2em，
     // 让过曝跨多个字流动，不再逐词跳变（用户 2026-11-20 反馈）。
     final double bloomW1 = fontSize * 1.6;
-    final double bloomW2 = fontSize * 1.2;
     // 行末白化余量（用户 2026-12-01 反馈「每行最后一个字无法变白」）：
     // 白化判据是 hB = (front - x)/w1 达到 1（见 fillBloomColorForTest），
     // 需要前沿越过字符 w1（=1.6em）；但扫光前端的行程域只到「行末 + feather/2」
@@ -1601,21 +1797,20 @@ class WordRenderer {
         : baseFillFront + bloomW1 * tailT * tailT;
     debugFillFrontForTest = fillFront;
 
-    // 「渐变赋色」过曝取色（行内坐标 [xRow]）：返回 (r,g,b)，曲线不可用
-    // 时返回全 null——调用方回落原有混色（零回归）。
-    (int?, int?, int?) bloomAt(double xRow) {
-      if (!gradientFill || fillFront == null) {
-        return (null, null, null);
-      }
-      final double hB = fillHueBehindForTest(xRow, fillFront, bloomW1);
-      final double hA = fillHueAheadForTest(xRow, fillFront, bloomW2);
-      return (
-        fillBloomColorForTest(rawR, textRed, hB, hA),
-        fillBloomColorForTest(rawG, textGreen, hB, hA),
-        fillBloomColorForTest(rawB, textBlue, hB, hA),
-      );
-    }
+    // P1-5：过曝取色上下文写入字段，供本帧正文/逐词/强调字共用，
+    // 替代每帧创建捕获闭包 bloomAt（原实现每帧分配多个闭包）。
+    _bloomGradientFill = gradientFill;
+    _bloomFillFront = fillFront;
+    _bloomFontSize = fontSize;
+    _bloomTextR = textRed;
+    _bloomTextG = textGreen;
+    _bloomTextB = textBlue;
+    _bloomAccentR = rawR;
+    _bloomAccentG = rawG;
+    _bloomAccentB = rawB;
 
+    // P1-3：本帧扫光带内文字先入队，循环结束后按视觉行合并成一次 saveLayer。
+    _sweepRowJobs.clear();
     for (int i = 0; i < line.words.length; i++) {
       final LyricWord word = line.words[i];
       // AMLL 上浮特效：当前字 Y 偏移（上浮）
@@ -1746,6 +1941,7 @@ class WordRenderer {
       final bool charModeActive =
           charPainters.isNotEmpty && _hasActiveEmphasis(i);
       if (charModeActive) {
+        final double sweepFeather = _sweepFeatherForWord(i, fontSize, rowHeight);
         _paintEmphasizedWord(
           canvas,
           wordX: wordX,
@@ -1770,8 +1966,31 @@ class WordRenderer {
           fillFront: fillFront,
           sweepMode: sweepMode,
           sweepFront: _sweepFront,
-          sweepFeather: _sweepFeatherForWord(i, fontSize, rowHeight),
+          sweepFeather: sweepFeather,
+          // P1-3：扫光模式下带内字符的白色文字层延后到行级 saveLayer 统一着色
+          //（这里仍画辉光层与带外字符的均匀文字，避免多套逐字符 layer）。
+          deferSweepBandText: sweepMode,
         );
+        if (sweepMode) {
+          final double wordRowLeft = i < _wordStartXs.length
+              ? _wordStartXs[i]
+              : 0;
+          _sweepRowJobs.add(_SweepRowJob(
+            rowIndex: visualLineIndex,
+            emphasized: true,
+            wordIndex: i,
+            wordX: wordX,
+            wordY: wordY,
+            width: width,
+            rowHeight: rowHeight,
+            fontSize: fontSize,
+            rowLeft: wordRowLeft,
+            front: _sweepFront + (wordX - wordRowLeft),
+            feather: sweepFeather,
+            bright: bright,
+            dark: dark,
+          ));
+        }
       } else if (sweepMode) {
         // === sweep（扫光）整词路径（新增；classic 分支不受影响）===
         // 前端换算到 canvas 坐标：行内累计坐标 - 该词的行内起点 + wordX
@@ -1780,6 +1999,7 @@ class WordRenderer {
             wordX - (i < _wordStartXs.length ? _wordStartXs[i] : 0);
         _paintSweepWord(
           canvas,
+          rowIndex: visualLineIndex,
           painter: _wordPainters[i]!,
           wordIndex: i,
           wordX: wordX,
@@ -1861,7 +2081,7 @@ class WordRenderer {
           // 前沿原色、前方回原混色；曲线不可用（无光前沿）时为原有混色。
           final double center =
               (i < _wordStartXs.length ? _wordStartXs[i] : 0) + width / 2;
-          final (int? br, int? bg2, int? bb) = bloomAt(center);
+          final (int? br, int? bg2, int? bb) = _bloomAtRow(center);
           int tintR = br ?? textRed;
           int tintG = bg2 ?? textGreen;
           int tintB = bb ?? textBlue;
@@ -1947,35 +2167,50 @@ class WordRenderer {
           // 跨字连贯流动；未播端回原混色，不改动。
           final double wordStartX = i < _wordStartXs.length ? _wordStartXs[i] : 0;
           final double wordEndX = wordStartX + width;
-          final (int? cr, int? cg, int? cb) = bloomAt(wordStartX);
-          final (int? dr, int? dg, int? db) = bloomAt(wordEndX);
-          final List<Color> classicColors = <Color>[
-            Color.fromRGBO(
-              cr ?? textRed,
-              cg ?? textGreen,
-              cb ?? textBlue,
-              leftAlpha,
-            ),
-            Color.fromRGBO(
-              dr ?? textRed,
-              dg ?? textGreen,
-              db ?? textBlue,
-              rightAlpha,
-            ),
-          ];
+          final (int? cr, int? cg, int? cb) = _bloomAtRow(wordStartX);
+          final (int? dr, int? dg, int? db) = _bloomAtRow(wordEndX);
+          _classicColors[0] = Color.fromRGBO(
+            cr ?? textRed,
+            cg ?? textGreen,
+            cb ?? textBlue,
+            leftAlpha,
+          );
+          _classicColors[1] = Color.fromRGBO(
+            dr ?? textRed,
+            dg ?? textGreen,
+            db ?? textBlue,
+            rightAlpha,
+          );
           _gradientPaint.blendMode = BlendMode.modulate;
           _drawModulateGradientSegments(
             canvas,
             _gradientPaint,
             wordRect,
             const <double>[0.0, 1.0],
-            classicColors,
+            _classicColors,
           ); // src = 渐变（宽矩形 Impeller 拆段）
           canvas.restore();
         }
       }
 
       dx += width;
+    }
+
+    // P1-3：把本行带内扫光文字按视觉行合并成一次 saveLayer + 多停渐变。
+    if (_sweepRowJobs.isNotEmpty) {
+      _paintSweepRowJobs(
+        canvas,
+        fontSize: fontSize,
+        gradientFill: gradientFill,
+        fillFront: fillFront,
+        textRed: textRed,
+        textGreen: textGreen,
+        textBlue: textBlue,
+        accentR: rawR,
+        accentG: rawG,
+        accentB: rawB,
+      );
+      _sweepRowJobs.clear();
     }
 
     // 辅助副行（翻译或罗马音）：WordRenderer 仅在当前行（KRC）被调用，故无需再判 _isActive。
@@ -2133,11 +2368,10 @@ class WordRenderer {
     }
   }
 
-  /// 绘制翻译副行（含日历式翻转）。
+  /// 绘制翻译副行（含日历式翻转或逐字罗马同款渐显展开）。
   ///
   /// [at] 为副行文本的绘制原点（左上角）。入场绕副行底边从下翻出、出场绕副行
-  /// 顶边向上翻走（见 [LyricLayout.sublineFlipAngle]）。角度为 0 时不施加任何
-  /// 画布变换，与改造前逐像素一致。
+  /// 顶边向上翻走（见 [LyricLayout.sublineFlipAngle]）。角度为 0 时不施加任何画布变换，与改造前逐像素一致。
   ///
   /// [image] 非空时用预栅格化图代替文字做透视绘制：透视变换作用在纹理四边形上，
   /// 避免文字走透视矩阵触发字形路径渲染。图内文字烘焙为白色，主题色与 alpha
@@ -2362,6 +2596,17 @@ class WordRenderer {
   /// 逼近目标（目标 = 字时间判据或行时长均摊），两条轨道同步收敛。
   double _pronDoneRatio(int wordIndex) {
     if (wordIndex < 0 || wordIndex >= _pronSmoothed.length) return 0.0;
+    // 已达 100% 的字直接返回 1：指数平滑的收尾尾巴只用于字内软过渡。
+    // paintPronunciation 的前沿扫描遇到第一个 <1 的字就 break，若让上一字
+    // 的残余尾巴继续逼近 0.001，前沿会停在字尾数帧，等吸附后单帧跳进下一字
+    // （快字歌曲「一个字一个字顿一下」的根因）。正常字时间与均摊模式都按
+    // 各自的 _pronTarget 判断，避免均摊模式下误用 currentWordIdx。
+    final double target = _pronTarget(
+      wordIndex,
+      currentWordIdx: _currentWordIdx,
+      intraWordProgress: _intraWordProgress,
+    );
+    if (target >= 1.0) return 1.0;
     return _pronSmoothed[wordIndex];
   }
 
@@ -2520,6 +2765,18 @@ class WordRenderer {
     return (ink / total).clamp(0.0, 1.0).toDouble();
   }
 
+  /// sweep 过渡带是否与该矩形相交（与 [sweepRampFor]/[sweepRampInto] 的退化
+  /// 判据逐条件一致；供行级/逐字符路径在不写缓冲的情况下判定带内字符）。
+  static bool _sweepBandVisible(Rect rect, double front, double feather) {
+    if (!rect.width.isFinite || rect.width <= 0) return false;
+    if (!front.isFinite || !feather.isFinite || feather <= 0) return false;
+    final double half = feather / 2;
+    final double t0 = ((front - half) - rect.left) / rect.width;
+    final double t1 = ((front + half) - rect.left) / rect.width;
+    if (!t0.isFinite || !t1.isFinite) return false;
+    return !(t1 <= 0 || t0 >= 1);
+  }
+
   /// 第 [i] 个 word 的 sweep 羽化宽度（px）。
   ///
   /// 字宽优先取墨迹区间长度（与 myune 的 `fragment.sweep.length` 同口径），
@@ -2549,10 +2806,11 @@ class WordRenderer {
 
   /// 整词 sweep（扫光）绘制。
   ///
-  /// - [sweepRampFor] 返回非空：白字 + `saveLayer(wordRect)` + 4 停
-  ///   [LinearGradient] + [BlendMode.modulate]（复用 [_gradientPaint] 实例）；
-  /// - 返回 null（退化：无可见过渡带 / 参数非法）：沿用 [_wordAlphas] 均匀
-  ///   alpha 快路径，零 saveLayer。
+  /// - 处于可见过渡带（`sweepRampInto` 返回 true）：**不再逐词 saveLayer**，
+  ///   只把白色文字任务入队 [_sweepRowJobs]，由 [_paintSweepRowJobs] 按视觉行
+  ///   合并成一次行级 `saveLayer` + 一条多停渐变（P1-3）；
+  /// - 退化（无可见过渡带 / 参数非法）：沿用 [_wordAlphas] 均匀 alpha 快路径，
+  ///   零 saveLayer（量化缓存与过曝 tint 口径不变）。
   ///
   /// 仅 [LyricFillMode.sweep] 走本方法；classic 路径不进这里。
   ///
@@ -2566,6 +2824,7 @@ class WordRenderer {
   /// 行内起点（曲线按行内绝对位置取样，跨字连贯）。
   void _paintSweepWord(
     Canvas canvas, {
+    required int rowIndex,
     required TextPainter painter,
     required int wordIndex,
     required double wordX,
@@ -2595,95 +2854,73 @@ class WordRenderer {
       width,
       fontSize * rowHeight,
     );
-    // 「渐变赋色」过曝取色（行内坐标）：曲线不可用时返回 null（回落混色）。
-    // 曲线带宽（~1.6em 白化余韵 / ~1.2em 前方回落）宽于亮度锐带，颜色跨多个
-    // 字流动，不再逐词跳变；只看行内绝对位置 → 相邻字共享边界同值。
-    (int?, int?, int?) bloomAt(double xRow) {
-      if (!gradientFill || fillFront == null) {
-        return (null, null, null);
-      }
-      final double hB = fillHueBehindForTest(xRow, fillFront, fontSize * 1.6);
-      final double hA = fillHueAheadForTest(xRow, fillFront, fontSize * 1.2);
-      return (
-        fillBloomColorForTest(accentR, textRed, hB, hA),
-        fillBloomColorForTest(accentG, textGreen, hB, hA),
-        fillBloomColorForTest(accentB, textBlue, hB, hA),
-      );
-    }
-    final ({List<double> stops, List<Color> colors})? ramp = sweepRampFor(
+    // P1-5：过曝取色统一走 [_bloomAtRow]（字段上下文由 paintLine 写入）。
+    // 复用缓冲版 ramp 判定（不再每词分配 stops / colors 两个 List）。
+    final bool bandVisible = sweepRampInto(
       rect: wordRect,
       front: front,
       feather: feather,
-      // 颜色不用 ramp 固定端点：按各 stop 的行内位置过曝取样（见下）；
+      // 颜色不用 ramp 固定端点：按各 stop 的行内位置过曝取样（见行级绘制）；
       // 此处两端色仅作占位，alpha 沿用（亮度锐带保持扫光原观感）。
       active: Color.fromRGBO(textRed, textGreen, textBlue, bright),
       inactive: Color.fromRGBO(textRed, textGreen, textBlue, dark),
       rtl: false, // 本仓歌词按 LTR 排版（TextDirection.ltr）
+      outStops: _sweepRampStops,
+      outColors: _sweepRampColors,
     );
-    if (ramp == null) {
-      // 退化：均匀 alpha（与 classic 均匀路径同款量化缓存，避免每帧 layout）
-      final int alphaStep = (uniformAlpha * 20).round();
-      // 「渐变赋色」退化 tint：取字中心曲线色——后方白化、前沿原色、
-      // 前方回原有混色；曲线不可用时保持原有混色，不改未播颜色。
-      final (int? br, int? bg2, int? bb) = bloomAt(rowLeft + width / 2);
-      int tintR = br ?? textRed;
-      int tintG = bg2 ?? textGreen;
-      int tintB = bb ?? textBlue;
-      final int tintKey = (tintR << 16) | (tintG << 8) | tintB;
-      if (_lastSetAlphas[wordIndex] != alphaStep ||
-          _lastSetTints[wordIndex] != tintKey) {
-        painter.text = TextSpan(
-          text: painter.text?.toPlainText(),
-          style: LyricLayout.paintStyle(
-            color: Color.fromRGBO(
-              tintR,
-              tintG,
-              tintB,
-              uniformAlpha,
-            ),
-            fontSize: fontSize,
-            height: rowHeight,
-          ),
-        );
-        painter.layout();
-        _lastSetAlphas[wordIndex] = alphaStep;
-        _lastSetTints[wordIndex] = tintKey;
-      }
-      _wordGlyphPaint.colorFilter = _wordGlyphTint(
-        tintR,
-        tintG,
-        tintB,
-        uniformAlpha,
-      );
-      if (!_blitWordGlyph(
-        canvas,
-        wordIndex,
-        wordX,
-        wordY,
-        width,
-        fontSize,
-        rowHeight,
-      )) {
-        painter.paint(canvas, Offset(wordX, wordY));
-      }
+    if (bandVisible) {
+      // 带内词：白色文字延后到行级 saveLayer 统一着色，这里只入队。
+      _sweepRowJobs.add(_SweepRowJob(
+        rowIndex: rowIndex,
+        emphasized: false,
+        wordIndex: wordIndex,
+        wordX: wordX,
+        wordY: wordY,
+        width: width,
+        rowHeight: rowHeight,
+        fontSize: fontSize,
+        rowLeft: rowLeft,
+        front: front,
+        feather: feather,
+        bright: bright,
+        dark: dark,
+      ));
       return;
     }
-    // 渐变路径：painter 保持纯白（lastSetAlphas = -1 标记白色已缓存），
-    // 渐变事后用 drawRect(modulate) 应用，稳态 0 次 layout/帧。
-    if (_lastSetAlphas[wordIndex] != -1) {
+    // 退化：均匀 alpha（与 classic 均匀路径同款量化缓存，避免每帧 layout）
+    final int alphaStep = (uniformAlpha * 20).round();
+    // 「渐变赋色」退化 tint：取字中心曲线色——后方白化、前沿原色、
+    // 前方回原有混色；曲线不可用时保持原有混色，不改未播颜色。
+    final (int? br, int? bg2, int? bb) = _bloomAtRow(rowLeft + width / 2);
+    int tintR = br ?? textRed;
+    int tintG = bg2 ?? textGreen;
+    int tintB = bb ?? textBlue;
+    final int tintKey = (tintR << 16) | (tintG << 8) | tintB;
+    if (_lastSetAlphas[wordIndex] != alphaStep ||
+        _lastSetTints[wordIndex] != tintKey) {
       painter.text = TextSpan(
         text: painter.text?.toPlainText(),
         style: LyricLayout.paintStyle(
-          color: const Color.fromRGBO(255, 255, 255, 1.0),
+          color: Color.fromRGBO(
+            tintR,
+            tintG,
+            tintB,
+            uniformAlpha,
+          ),
           fontSize: fontSize,
           height: rowHeight,
         ),
       );
       painter.layout();
-      _lastSetAlphas[wordIndex] = -1;
+      _lastSetAlphas[wordIndex] = alphaStep;
+      _lastSetTints[wordIndex] = tintKey;
     }
-    canvas.saveLayer(_softLayerRect(wordRect, fontSize), Paint());
-    _wordGlyphPaint.colorFilter = null; // 纯白字形，渐变由 modulate 着色
+    _wordGlyphPaint.colorFilter = _wordGlyphTint(
+      tintR,
+      tintG,
+      tintB,
+      uniformAlpha,
+    );
     if (!_blitWordGlyph(
       canvas,
       wordIndex,
@@ -2693,33 +2930,8 @@ class WordRenderer {
       fontSize,
       rowHeight,
     )) {
-      painter.paint(canvas, Offset(wordX, wordY)); // dst = 白色文字
+      painter.paint(canvas, Offset(wordX, wordY));
     }
-    // 「渐变赋色」：按各 stop 的行内位置过曝取样，alpha 取 ramp 原值
-    // （亮度锐带保持扫光原观感）。曲线不可用时 bloomAt 全 null → 逐像素
-    // 等同 ramp 原始两端色（零回归）。
-    final List<Color> sweepColors = <Color>[];
-    for (int s = 0; s < ramp.stops.length; s++) {
-      final (int? sr, int? sg, int? sb) =
-          bloomAt(rowLeft + ramp.stops[s] * width);
-      sweepColors.add(
-        Color.fromRGBO(
-          sr ?? textRed,
-          sg ?? textGreen,
-          sb ?? textBlue,
-          (((ramp.colors[s].toARGB32() >>> 24) & 0xFF) / 255.0),
-        ),
-      );
-    }
-    _gradientPaint.blendMode = BlendMode.modulate;
-    _drawModulateGradientSegments(
-      canvas,
-      _gradientPaint,
-      wordRect,
-      ramp.stops,
-      sweepColors,
-    ); // src = 4 停渐变
-    canvas.restore();
   }
 
   /// Impeller 宽渐变拆段绘制（modulate 着色，规避 mediump/fp16 溢出条带）。
@@ -2741,29 +2953,436 @@ class WordRenderer {
     List<double> stops,
     List<Color> colors,
   ) {
-    final List<List<double>> segments =
-        splitGradientStops(width: rect.width, stops: stops);
-    if (segments.length == 1) {
+    final int count = stops.length;
+    if (count == 0 || colors.length != count) return;
+    // 复用缓冲：splitGradientStopsInto 把每段局部 stops 顺序写入
+    // [_segGradientStops]，不再每帧每段分配嵌套 List<double>。
+    final int maxSegments = gradientSegmentCount(width: rect.width);
+    final int capacity = maxSegments * count;
+    if (_segGradientStops.length < capacity) {
+      _segGradientStops = Float64List(capacity);
+    }
+    final int segments = splitGradientStopsInto(
+      width: rect.width,
+      stops: stops,
+      out: _segGradientStops,
+    );
+    if (segments <= 1) {
       paint.shader = LinearGradient(
         colors: colors,
-        stops: segments.first,
+        stops: Float64List.sublistView(_segGradientStops, 0, count),
       ).createShader(rect);
       canvas.drawRect(rect, paint);
       return;
     }
-    final double segWidth = rect.width / segments.length;
-    for (int i = 0; i < segments.length; i++) {
+    final double segWidth = rect.width / segments;
+    for (int i = 0; i < segments; i++) {
       final Rect segRect = Rect.fromLTWH(
         rect.left + i * segWidth,
         rect.top,
         segWidth,
         rect.height,
       );
+      // createShader 同步读取 stops，下一次循环可安全复用同一缓冲。
       paint.shader = LinearGradient(
         colors: colors,
-        stops: segments[i],
+        stops: Float64List.sublistView(
+          _segGradientStops,
+          i * count,
+          (i + 1) * count,
+        ),
       ).createShader(segRect);
       canvas.drawRect(segRect, paint);
+    }
+  }
+
+  /// P1-3：把同一视觉行的带内扫光文字合并成一次 `canvas.saveLayer`，
+  /// 再用一条按行内绝对 x 坐标的多停渐变 `BlendMode.modulate` 着色。
+  ///
+  /// [_sweepRowJobs] 入队顺序即词顺序（同一视觉行的任务连续排列）：
+  /// - 普通带内词：每词贡献一条 4 停（停点/颜色与旧逐词 `sweepRampFor` 同式）；
+  /// - 强调词：按**带内字符**逐个贡献各自 4 停（与旧逐字符逐像素等价），
+  ///   白色字形连同强调 transform 一起画进同一行级 layer；
+  /// - 多停按绝对 x 顺序拼成一条线性渐变，仍经 [splitGradientStopsInto]
+  ///   按 ≤200px 拆段规避 Impeller fp16 溢出（宽度锚到行级 layerRect）。
+  void _paintSweepRowJobs(
+    Canvas canvas, {
+    required double fontSize,
+    required bool gradientFill,
+    required double? fillFront,
+    required int textRed,
+    required int textGreen,
+    required int textBlue,
+    required int accentR,
+    required int accentG,
+    required int accentB,
+  }) {
+    int start = 0;
+    while (start < _sweepRowJobs.length) {
+      final int row = _sweepRowJobs[start].rowIndex;
+      int end = start + 1;
+      while (end < _sweepRowJobs.length &&
+          _sweepRowJobs[end].rowIndex == row) {
+        end++;
+      }
+      _paintSweepRowGroup(
+        canvas,
+        start,
+        end,
+        fontSize: fontSize,
+        gradientFill: gradientFill,
+        fillFront: fillFront,
+        textRed: textRed,
+        textGreen: textGreen,
+        textBlue: textBlue,
+        accentR: accentR,
+        accentG: accentG,
+        accentB: accentB,
+      );
+      start = end;
+    }
+  }
+
+  void _paintSweepRowGroup(
+    Canvas canvas,
+    int start,
+    int end, {
+    required double fontSize,
+    required bool gradientFill,
+    required double? fillFront,
+    required int textRed,
+    required int textGreen,
+    required int textBlue,
+    required int accentR,
+    required int accentG,
+    required int accentB,
+  }) {
+    // 预估多停数量（普通词 4 停/词；强调词按字符数上限 4 停/字符），
+    // 一次性确保复用缓冲容量，写入过程中不再扩容。
+    int maxStops = 0;
+    bool hasEmphasized = false;
+    for (int j = start; j < end; j++) {
+      final _SweepRowJob job = _sweepRowJobs[j];
+      if (job.emphasized) {
+        hasEmphasized = true;
+        final int chars = job.wordIndex < _charPainters.length
+            ? _charPainters[job.wordIndex].length
+            : 0;
+        maxStops += 4 * (chars > 0 ? chars : 1);
+      } else {
+        maxStops += 4;
+      }
+    }
+    if (maxStops <= 0) return;
+    if (_rowGradStops.length < maxStops) {
+      _rowGradStops = Float64List(maxStops + 16);
+    }
+    _rowGradColors.clear();
+    int stopCount = 0;
+    double minLeft = double.infinity;
+    double minTop = double.infinity;
+    double maxRight = double.negativeInfinity;
+    double maxBottom = double.negativeInfinity;
+
+    void appendRamp({
+      required Rect rect,
+      required double rowLeft,
+      required double front,
+      required double feather,
+      required double bright,
+      required double dark,
+    }) {
+      final bool ok = sweepRampInto(
+        rect: rect,
+        front: front,
+        feather: feather,
+        active: Color.fromRGBO(textRed, textGreen, textBlue, bright),
+        inactive: Color.fromRGBO(textRed, textGreen, textBlue, dark),
+        rtl: false,
+        outStops: _sweepRampStops,
+        outColors: _sweepRampColors,
+      );
+      if (!ok) return;
+      for (int s = 0; s < 4; s++) {
+        final double localX = _sweepRampStops[s] * rect.width;
+        final double canvasX = rect.left + localX;
+        final double xRow = rowLeft + localX;
+        final (int? sr, int? sg, int? sb) = _bloomAtRow(xRow);
+        final int aByte = (_sweepRampColors[s].toARGB32() >>> 24) & 0xFF;
+        _rowGradStops[stopCount] = canvasX; // 稍后统一归一化到 layerRect
+        _rowGradColors.add(
+          Color.fromRGBO(
+            sr ?? textRed,
+            sg ?? textGreen,
+            sb ?? textBlue,
+            aByte / 255.0,
+          ),
+        );
+        stopCount++;
+      }
+      if (rect.left < minLeft) minLeft = rect.left;
+      if (rect.top < minTop) minTop = rect.top;
+      if (rect.right > maxRight) maxRight = rect.right;
+      if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+    }
+
+    // 第一遍：收集所有带内词 / 带内强调字符的 4 停并累加行级联合范围。
+    for (int j = start; j < end; j++) {
+      final _SweepRowJob job = _sweepRowJobs[j];
+      if (!job.emphasized) {
+        final Rect rect = Rect.fromLTWH(
+          job.wordX,
+          job.wordY,
+          job.width,
+          job.fontSize * job.rowHeight,
+        );
+        if (!_sweepBandVisible(rect, job.front, job.feather)) continue;
+        appendRamp(
+          rect: rect,
+          rowLeft: job.rowLeft,
+          front: job.front,
+          feather: job.feather,
+          bright: job.bright,
+          dark: job.dark,
+        );
+      } else {
+        final List<TextPainter> charPainters =
+            job.wordIndex < _charPainters.length
+            ? _charPainters[job.wordIndex]
+            : const <TextPainter>[];
+        final List<double> charWidths = job.wordIndex < _charWidths.length
+            ? _charWidths[job.wordIndex]
+            : const <double>[];
+        final List<double> charStartXs = job.wordIndex < _charStartXs.length
+            ? _charStartXs[job.wordIndex]
+            : const <double>[];
+        final double charH = job.fontSize * job.rowHeight;
+        for (int k = 0; k < charPainters.length; k++) {
+          final double cw = k < charWidths.length ? charWidths[k] : 0;
+          final double charStartX = k < charStartXs.length
+              ? charStartXs[k]
+              : 0;
+          final Rect charRect = Rect.fromLTWH(
+            job.wordX + charStartX,
+            job.wordY,
+            cw,
+            charH,
+          );
+          if (!_sweepBandVisible(charRect, job.front, job.feather)) continue;
+          appendRamp(
+            rect: charRect,
+            rowLeft: job.rowLeft + charStartX,
+            front: job.front,
+            feather: job.feather,
+            bright: job.bright,
+            dark: job.dark,
+          );
+        }
+      }
+    }
+    if (stopCount == 0) return;
+
+    // 行级 layer 边界：普通带内词只需柔边外扩；含强调词时额外留出
+    // 缩放 / 水平外扩 / 上浮的余量（EmphasizeState 上限约 0.1em 级位移，
+    // 2em/1em 足够覆盖且只在动画窗口内出现）。
+    final double softPad = _softPad(fontSize);
+    final double hPad = softPad + (hasEmphasized ? fontSize * 2.0 : 0.0);
+    final double vPad = softPad + (hasEmphasized ? fontSize * 1.0 : 0.0);
+    final Rect layerRect = Rect.fromLTRB(
+      minLeft - hPad,
+      minTop - vPad,
+      maxRight + hPad,
+      maxBottom + vPad,
+    );
+    // 停点从 canvas 绝对 x 归一化到 layerRect 的 [0,1]（保持单调非降）。
+    final double layerWidth = layerRect.width;
+    double previous = 0.0;
+    for (int s = 0; s < stopCount; s++) {
+      double t = (_rowGradStops[s] - layerRect.left) / layerWidth;
+      if (!t.isFinite) t = previous;
+      t = t.clamp(0.0, 1.0).toDouble();
+      if (t < previous) t = previous;
+      previous = t;
+      _rowGradStops[s] = t;
+    }
+
+    // 一次行级 saveLayer：先画所有带内白字（含强调 transform），
+    // 再整层用多停渐变 modulate 着色。
+    canvas.saveLayer(layerRect, Paint());
+    for (int j = start; j < end; j++) {
+      final _SweepRowJob job = _sweepRowJobs[j];
+      if (job.emphasized) {
+        _drawSweepEmphasizedCharsWhite(canvas, job);
+      } else {
+        _drawSweepWordWhite(canvas, job);
+      }
+    }
+    _gradientPaint.blendMode = BlendMode.modulate;
+    _drawModulateGradientSegments(
+      canvas,
+      _gradientPaint,
+      layerRect,
+      Float64List.sublistView(_rowGradStops, 0, stopCount),
+      _rowGradColors,
+    );
+    canvas.restore();
+  }
+
+  /// 行级 layer 内画整词纯白字形（layout 缓存口径同旧逐词渐变路径）。
+  void _drawSweepWordWhite(Canvas canvas, _SweepRowJob job) {
+    final int wordIndex = job.wordIndex;
+    if (wordIndex < 0 || wordIndex >= _wordPainters.length) return;
+    final TextPainter? painter = _wordPainters[wordIndex];
+    if (painter == null) return;
+    // painter 保持纯白（lastSetAlphas = -1 标记白色已缓存），稳态 0 次 layout/帧。
+    if (_lastSetAlphas[wordIndex] != -1) {
+      painter.text = TextSpan(
+        text: painter.text?.toPlainText(),
+        style: LyricLayout.paintStyle(
+          color: const Color.fromRGBO(255, 255, 255, 1.0),
+          fontSize: job.fontSize,
+          height: job.rowHeight,
+        ),
+      );
+      painter.layout();
+      _lastSetAlphas[wordIndex] = -1;
+    }
+    _wordGlyphPaint.colorFilter = null; // 纯白字形，渐变由 modulate 着色
+    if (!_blitWordGlyph(
+      canvas,
+      wordIndex,
+      job.wordX,
+      job.wordY,
+      job.width,
+      job.fontSize,
+      job.rowHeight,
+    )) {
+      painter.paint(canvas, Offset(job.wordX, job.wordY));
+    }
+  }
+
+  /// 行级 layer 内画强调词的带内字符纯白字形（保留逐字符强调 transform）。
+  void _drawSweepEmphasizedCharsWhite(Canvas canvas, _SweepRowJob job) {
+    final int wordIndex = job.wordIndex;
+    if (wordIndex < 0 || wordIndex >= _charPainters.length) return;
+    final List<TextPainter> charPainters = _charPainters[wordIndex];
+    if (charPainters.isEmpty) return;
+    final List<double> charWidths = _charWidths[wordIndex];
+    final List<double> charStartXs = _charStartXs[wordIndex];
+    final List<EmphasizeState> charStates = _emphasizeCharStates[wordIndex];
+    final List<int> lastSetAlphas = _lastSetCharAlphas[wordIndex];
+    final List<ui.Image?> charImages = _charImages[wordIndex];
+    final double fontSize = job.fontSize;
+    final double rowHeight = job.rowHeight;
+    final double rowHeightPx = fontSize * rowHeight;
+    final double softPad = _softPad(fontSize);
+    for (int k = 0; k < charPainters.length; k++) {
+      final double cw = k < charWidths.length ? charWidths[k] : 0;
+      final double charStartX = k < charStartXs.length ? charStartXs[k] : 0;
+      final double charX = job.wordX + charStartX;
+      final double charY = job.wordY;
+      final Rect charRect = Rect.fromLTWH(charX, charY, cw, rowHeightPx);
+      if (!_sweepBandVisible(charRect, job.front, job.feather)) continue;
+      final EmphasizeState st = k < charStates.length
+          ? charStates[k]
+          : EmphasizeState.idle;
+      final TextPainter painter = charPainters[k];
+      final bool needEmphasis =
+          st.scale != 1.0 ||
+          st.glowLevel > 0 ||
+          st.offsetXEm != 0 ||
+          st.offsetYEm != 0 ||
+          st.floatYEm != 0;
+      if (needEmphasis) {
+        canvas.save();
+        final double centerX = charX + cw / 2;
+        final double centerY = charY + rowHeightPx / 2;
+        canvas.translate(centerX, centerY);
+        canvas.scale(st.scale, st.scale);
+        canvas.translate(-centerX, -centerY);
+        // em → px：水平外扩 offsetXEm，上浮 offsetYEm + 正弦浮层 floatYEm
+        canvas.translate(
+          st.offsetXEm * fontSize,
+          (st.offsetYEm + st.floatYEm) * fontSize,
+        );
+      }
+      final double? cachedCharRow =
+          wordIndex < _charImageRowHeights.length &&
+              k < _charImageRowHeights[wordIndex].length
+          ? _charImageRowHeights[wordIndex][k]
+          : null;
+      final bool charImgRowMatches =
+          cachedCharRow != null && (cachedCharRow - rowHeight).abs() < 1e-6;
+      final ui.Image? charImg = charImgRowMatches && k < charImages.length
+          ? charImages[k]
+          : null;
+      if (charImg == null) {
+        _requestCharImage(
+          wordIndex,
+          k,
+          painter.text?.toPlainText() ?? '',
+          fontSize,
+          rowHeight,
+        );
+      }
+      if (charImg != null) {
+        _charImagePaint.colorFilter = const ColorFilter.matrix(<double>[
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+        ]); // 纯白字形（modulate 后由行级渐变着色）
+        canvas.drawImageRect(
+          charImg,
+          Rect.fromLTWH(
+            0,
+            0,
+            charImg.width.toDouble(),
+            charImg.height.toDouble(),
+          ),
+          Rect.fromLTWH(
+            charX - softPad,
+            charY - softPad,
+            cw + softPad * 2,
+            rowHeightPx + softPad * 2,
+          ),
+          _charImagePaint,
+        );
+      } else {
+        // 渐变路径 painter 保持纯白（lastSetAlphas = -1 标记白色已缓存）
+        if (k >= lastSetAlphas.length || lastSetAlphas[k] != -1) {
+          painter.text = TextSpan(
+            text: painter.text?.toPlainText(),
+            style: LyricLayout.paintStyle(
+              color: const Color.fromRGBO(255, 255, 255, 1.0),
+              fontSize: fontSize,
+              height: rowHeight,
+            ),
+          );
+          painter.layout();
+          if (k < lastSetAlphas.length) lastSetAlphas[k] = -1;
+        }
+        painter.paint(canvas, Offset(charX, charY));
+      }
+      if (needEmphasis) {
+        canvas.restore();
+      }
     }
   }
 
@@ -2807,6 +3426,9 @@ class WordRenderer {
     bool sweepMode = false,
     double sweepFront = 0,
     double sweepFeather = 0,
+    // P1-3：扫光模式下把带内字符的白色文字层延后到行级 saveLayer 统一着色；
+    // 本方法仍负责辉光层与带外字符的均匀文字。
+    bool deferSweepBandText = false,
   }) {
     final List<TextPainter> charPainters = _charPainters[wordIndex];
     final List<double> charWidths = _charWidths[wordIndex];
@@ -2826,20 +3448,7 @@ class WordRenderer {
     // 用本词的行内起点换算（对齐 baseX / 换行行都会产生这个常量偏移）。
     final double sweepFrontCanvas = sweepFront + (wordX - wordStartX);
 
-    // 「渐变赋色」过曝取色（行内坐标；曲线不可用返回 null → 回落混色）
-    (int?, int?, int?) bloomAt(double xRow) {
-      if (!gradientFill || fillFront == null) {
-        return (null, null, null);
-      }
-      final double hB = fillHueBehindForTest(xRow, fillFront, fontSize * 1.6);
-      final double hA = fillHueAheadForTest(xRow, fillFront, fontSize * 1.2);
-      return (
-        fillBloomColorForTest(accentR, textRed, hB, hA),
-        fillBloomColorForTest(accentG, textGreen, hB, hA),
-        fillBloomColorForTest(accentB, textBlue, hB, hA),
-      );
-    }
-
+    // 「渐变赋色」过曝取色统一走 [_bloomAtRow]（字段上下文由 paintLine 写入）。
     for (int k = 0; k < charPainters.length; k++) {
       final double cw = k < charWidths.length ? charWidths[k] : 0;
       final double charStartX = k < charStartXs.length ? charStartXs[k] : 0;
@@ -2856,7 +3465,7 @@ class WordRenderer {
       final double charAlpha;
       // 「渐变赋色」uniform tint：取字符中心曲线色（后方白化、前沿原色、
       // 前方回原有混色）；曲线不可用时保持原有混色，不改未播颜色。
-      final (int? br, int? bg2, int? bb) = bloomAt(charGlobalCenter);
+      final (int? br, int? bg2, int? bb) = _bloomAtRow(charGlobalCenter);
       int tintR = br ?? textRed;
       int tintG = bg2 ?? textGreen;
       int tintB = bb ?? textBlue;
@@ -2916,15 +3525,37 @@ class WordRenderer {
       // sweep：字符级用与整词路径同一套 4 停渐变（myune 逐像素斜坡的等价段）；
       // 颜色不用其固定端点——按各 stop 的行内位置过曝取样（见合成处）。
       ({List<double> stops, List<Color> colors})? sweepRamp;
+      // P1-3：扫光带内字符的白色文字层延后到行级 saveLayer 统一着色。
+      // 带内字符只有辉光层还需要逐字符 4 停 ramp；带外字符照旧走均匀文字。
+      bool deferSweepText = false;
       if (useGradient && sweepMode) {
-        sweepRamp = sweepRampFor(
-          rect: charRect,
-          front: sweepFrontCanvas,
-          feather: sweepFeather,
-          active: Color.fromRGBO(textRed, textGreen, textBlue, bright),
-          inactive: Color.fromRGBO(textRed, textGreen, textBlue, dark),
-          rtl: false,
-        );
+        if (deferSweepBandText) {
+          final bool bandChar = _sweepBandVisible(
+            charRect,
+            sweepFrontCanvas,
+            sweepFeather,
+          );
+          deferSweepText = bandChar;
+          if (bandChar && st.glowLevel > 0) {
+            sweepRamp = sweepRampFor(
+              rect: charRect,
+              front: sweepFrontCanvas,
+              feather: sweepFeather,
+              active: Color.fromRGBO(textRed, textGreen, textBlue, bright),
+              inactive: Color.fromRGBO(textRed, textGreen, textBlue, dark),
+              rtl: false,
+            );
+          }
+        } else {
+          sweepRamp = sweepRampFor(
+            rect: charRect,
+            front: sweepFrontCanvas,
+            feather: sweepFeather,
+            active: Color.fromRGBO(textRed, textGreen, textBlue, bright),
+            inactive: Color.fromRGBO(textRed, textGreen, textBlue, dark),
+            rtl: false,
+          );
+        }
       } else if (useGradient) {
         leftAlpha = _alphaAtX(
           charLeftX,
@@ -2946,8 +3577,8 @@ class WordRenderer {
       // classic 2 停端点色（辉光层与文字层共用这一份）：取字符左右边缘的
       // 过曝曲线色——后方白化、前沿原色、前方回原有混色；曲线不可用时
       // （bloomAt 返回 null）回落原有混色，与整词路径同口径。
-      final (int? clr, int? clg, int? clb) = bloomAt(charLeftX);
-      final (int? dr, int? dg, int? db) = bloomAt(charRightX);
+      final (int? clr, int? clg, int? clb) = _bloomAtRow(charLeftX);
+      final (int? dr, int? dg, int? db) = _bloomAtRow(charRightX);
       final List<Color> classicRampColors = <Color>[
         Color.fromRGBO(
           clr ?? textRed,
@@ -2964,23 +3595,7 @@ class WordRenderer {
       ];
       // sweep 停点合成：颜色按各 stop 的行内位置过曝取样，alpha 取 ramp 原值
       // （亮度锐带保持扫光观感；曲线不可用时逐像素等同 ramp 原始两端色）。
-      List<Color> sweepSynth() {
-        final ramp = sweepRamp!;
-        final List<Color> out = <Color>[];
-        for (int s = 0; s < ramp.stops.length; s++) {
-          final (int? sr, int? sg, int? sb) =
-              bloomAt(charLeftX + ramp.stops[s] * cw);
-          out.add(
-            Color.fromRGBO(
-              sr ?? textRed,
-              sg ?? textGreen,
-              sb ?? textBlue,
-              (((ramp.colors[s].toARGB32() >>> 24) & 0xFF) / 255.0),
-            ),
-          );
-        }
-        return out;
-      }
+      // P1-5：走 [_sweepSynthColors]，不再在逐字符循环内创建闭包。
 
       // === 逐字符辉光层 ===
       // 强度 = glowLevel × 用户辉光强度倍数（glowLevel 已随字时长/末尾字加强）；
@@ -3064,8 +3679,9 @@ class WordRenderer {
           // 颜色与 stops 取文字层同一套（classic 端点 / sweep 停点合成，
           // 均含「渐变赋色」过曝曲线口径）；背景增透时**只把辉光层**朝白提升，
           // 让半透明字本体透出更亮的光晕，未强调区/正文保持原取色。
-          List<Color> rampColors =
-              sweepRamp == null ? classicRampColors : sweepSynth();
+          List<Color> rampColors = sweepRamp == null
+              ? classicRampColors
+              : _sweepSynthColors(sweepRamp, charLeftX, cw);
           if (bgBloomGlow) {
             rampColors = <Color>[
               for (final Color c in rampColors)
@@ -3078,18 +3694,37 @@ class WordRenderer {
             ];
           }
           debugLastGlowRampColorsForTest = rampColors;
-          _drawGlowSpriteWithRamp(
-            canvas: canvas,
-            sprite: sprite,
-            srcRect: srcRect,
-            dstRect: dstRect,
-            rampRect: charRect,
-            glowAlpha: glowAlpha,
-            // 颜色与 stops 取文字层同一套（classic 端点 / sweep 停点合成，
-            // 均含「渐变赋色」过曝曲线口径）
-            stops: sweepRamp?.stops ?? const <double>[0.0, 1.0],
-            textRampColors: rampColors,
-          );
+          // P1-6：非过渡区退化为单色 ColorFilter 直绘。
+          // 没有 sweep 前沿渐变、字符左右 alpha 几乎相同、且过曝曲线在字符
+          // 两端给出的 RGB 也相同（多数强调字在渐变带外时满足）时，原路径
+          // 的 saveLayer + LinearGradient + modulate 等价于一次固定色着色；
+          // 直接 drawImageRect 贴合精灵，省掉离屏 layer 与 shader 创建。
+          final bool uniformGlow = sweepRamp == null &&
+              (rightAlpha - leftAlpha).abs() < 0.01 &&
+              _isNearlyUniformRgb(rampColors);
+          if (uniformGlow) {
+            _drawGlowSpriteUniform(
+              canvas: canvas,
+              sprite: sprite,
+              srcRect: srcRect,
+              dstRect: dstRect,
+              textColor: rampColors.first,
+              glowAlpha: glowAlpha,
+            );
+          } else {
+            _drawGlowSpriteWithRamp(
+              canvas: canvas,
+              sprite: sprite,
+              srcRect: srcRect,
+              dstRect: dstRect,
+              rampRect: charRect,
+              glowAlpha: glowAlpha,
+              // 颜色与 stops 取文字层同一套（classic 端点 / sweep 停点合成，
+              // 均含「渐变赋色」过曝曲线口径）
+              stops: sweepRamp?.stops ?? const <double>[0.0, 1.0],
+              textRampColors: rampColors,
+            );
+          }
         } else {
           // 精灵未就绪（字符激活早期，glowLevel≈0 几乎不可见）：
           // 异步请求渲染，本帧降级单层锐边 blur 保证视觉连续。
@@ -3153,7 +3788,10 @@ class WordRenderer {
       // modulate（与整词路径一致），恢复向右推进感。
       // 柔边字形图四周含 pad：绘制矩形同步偏移+放大，文字落点不变。
       final double softPad = _softPad(fontSize);
-      if (needGradient) {
+      if (deferSweepText) {
+        // P1-3：带内字符的白色文字层已入队行级 saveLayer，这里不画
+        //（辉光层已在上面按逐字符 ramp 画完）。
+      } else if (needGradient) {
         // 渐变路径：先画纯白字形，再 LinearGradient modulate（复用 _gradientPaint）。
         final double charH = fontSize * rowHeight;
         final Rect charRect = Rect.fromLTWH(charX, charY, cw, charH);
@@ -3217,8 +3855,9 @@ class WordRenderer {
         // sweep 用 4 停带（颜色顺序随 rtl 镜像）；classic 仍是左右边缘 alpha 的 2 停。
         // 「渐变赋色」sweep 分支按各 stop 行内位置过曝合成（见 sweepSynth）；
         // classic 用左右边缘曲线色。亮度锐带几何不变。
-        final List<Color> gradientColors =
-            sweepRamp == null ? classicRampColors : sweepSynth();
+        final List<Color> gradientColors = sweepRamp == null
+            ? classicRampColors
+            : _sweepSynthColors(sweepRamp, charLeftX, cw);
         final List<double> gradientStops =
             sweepRamp?.stops ?? const <double>[0.0, 1.0];
         _gradientPaint.shader = LinearGradient(
@@ -3489,6 +4128,62 @@ class WordRenderer {
         Color.fromRGBO(r, g, b, alpha.clamp(0.0, 1.0)),
         BlendMode.srcIn,
       );
+
+  /// P1-6：非过渡区辉光直绘——单色 ColorFilter 上色，零 saveLayer / 零 shader。
+  ///
+  /// 与 [_drawGlowSpriteWithRamp] 的均匀极限等价：
+  /// - 基础层：精灵 alpha × 文字色；
+  /// - `extra > 0`：再按同一着色叠一层（原实现两层 saveLayer 都是 srcOver，
+  ///   这里保持逐像素等价；不改成 plus 以免抬高既有辉光亮度）。
+  void _drawGlowSpriteUniform({
+    required Canvas canvas,
+    required ui.Image sprite,
+    required Rect srcRect,
+    required Rect dstRect,
+    required Color textColor,
+    required ({double base, double extra}) glowAlpha,
+  }) {
+    final int argb = textColor.toARGB32();
+    final int r = (argb >> 16) & 0xFF;
+    final int g = (argb >> 8) & 0xFF;
+    final int b = argb & 0xFF;
+    final double textAlpha = ((argb >>> 24) & 0xFF) / 255.0;
+    _glowImagePaint.colorFilter = _glowTint(
+      r,
+      g,
+      b,
+      textAlpha * glowAlpha.base,
+    );
+    canvas.drawImageRect(sprite, srcRect, dstRect, _glowImagePaint);
+    if (glowAlpha.extra > 0) {
+      _glowImagePaint.colorFilter = _glowTint(
+        r,
+        g,
+        b,
+        textAlpha * glowAlpha.extra,
+      );
+      canvas.drawImageRect(sprite, srcRect, dstRect, _glowImagePaint);
+    }
+  }
+
+  /// 过曝颜色曲线在一个字符两端是否仍为同一 RGB（差异 ≤1 视为同色）。
+  static bool _isNearlyUniformRgb(List<Color> colors) {
+    if (colors.length <= 1) return true;
+    final int first = colors.first.toARGB32();
+    final int fr = (first >> 16) & 0xFF;
+    final int fg = (first >> 8) & 0xFF;
+    final int fb = first & 0xFF;
+    for (int i = 1; i < colors.length; i++) {
+      final int c = colors[i].toARGB32();
+      final int cr = (c >> 16) & 0xFF;
+      final int cg = (c >> 8) & 0xFF;
+      final int cb = c & 0xFF;
+      if ((cr - fr).abs() > 1 || (cg - fg).abs() > 1 || (cb - fb).abs() > 1) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// 按字内进度前沿**逐段**绘制辉光精灵。
   ///

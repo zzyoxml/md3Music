@@ -78,8 +78,11 @@ class MediaNotificationService {
   static void Function()? onWidgetFmOpenPlayer;
   // 登录引导卡点击：MainActivity 拉起 app 后转发
   static void Function()? onWidgetFmOpenLogin;
-  // 屏幕亮灭（FloatingLyricService SCREEN_OFF/ON 广播转发）
+  // 屏幕亮灭（全局来源：AudioPlaybackService / FloatingLyricService 的
+  // SCREEN_OFF/ON 广播转发；悬浮窗未开启时也会收到）
   static void Function(bool on)? onScreenStateChanged;
+  // 原生悬浮窗起停事件（FloatingLyricService onCreate/onDestroy → Dart）
+  static void Function(bool running)? onFloatingRunningChanged;
 
   /// 锁屏歌词卡片里的「投屏 / 队列」按钮动作（参数为 `openCast` / `openQueue`）。
   /// 原生锁屏 Activity 只负责拉起 App 并回传动作字符串，目标面板由
@@ -292,12 +295,18 @@ class MediaNotificationService {
           final config = call.arguments as Map<dynamic, dynamic>?;
           if (config != null) onConfigChanged?.call(config);
           break;
-        // 悬浮窗服务转发的屏幕亮灭（熄屏时 Dart tick 门控休眠用）
+        // 屏幕亮灭（全局来源：AudioPlaybackService / FloatingLyricService 转发）
         case 'screenStateChanged':
           final on = call.arguments is Map
               ? (call.arguments as Map<dynamic, dynamic>)['on'] == true
               : false;
           onScreenStateChanged?.call(on);
+          break;
+        case 'floatingRunningChanged':
+          final running = call.arguments is Map
+              ? (call.arguments as Map<dynamic, dynamic>)['running'] == true
+              : false;
+          onFloatingRunningChanged?.call(running);
           break;
         // 私人FM桌面小部件按钮动作
         case 'widgetFmPlayPause':
@@ -519,6 +528,15 @@ class MediaNotificationService {
       return r ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// 查询当前屏幕是否亮着（P0-1：Dart 启动时对齐屏态；通道不可用返回 null）。
+  static Future<bool?> isScreenOn() async {
+    try {
+      return await _channel.invokeMethod<bool>('isScreenOn');
+    } catch (_) {
+      return null;
     }
   }
 

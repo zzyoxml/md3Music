@@ -288,7 +288,8 @@ void main() {
   });
   group('visible（Zen 淡出后停帧）', () {
     // AGENTS §10.4 第 3/6 条：组件不可见时不能继续产帧。Offstage 只停绘制与命中，
-    // 共享节拍的订阅与 2fps 自驱动 Timer 都得靠 visible 显式解绑。
+    // 共享节拍的订阅与进度推进都得靠 visible 显式解绑。
+    int nowMs = 0;
     PlayerSeekBar bar({required bool visible}) => PlayerSeekBar(
       position: const Duration(seconds: 30),
       duration: _duration,
@@ -298,6 +299,8 @@ void main() {
       inactiveColor: Colors.grey,
       labelColor: Colors.black,
       visible: visible,
+      // 假时钟注入：只有显式推进读数，进度自驱动才会前进
+      debugClockMs: () => nowMs,
     );
 
     testWidgets('不可见时不订阅共享节拍，可见时才订阅', (tester) async {
@@ -305,34 +308,35 @@ void main() {
       expect(
         PlayerFrameDriver.instance.hasListeners,
         isFalse,
-        reason: '隐藏状态下波浪相位不该挂着 60fps 节拍',
+        reason: '隐藏状态下波浪相位与进度推进都不该挂着 60fps 节拍',
       );
 
       await tester.pumpWidget(_harness(bar(visible: true)));
       expect(
         PlayerFrameDriver.instance.hasListeners,
         isTrue,
-        reason: '唤出 chrome 后波形要恢复推进',
+        reason: '唤出 chrome 后波形/进度要恢复推进',
       );
 
-      // 收回时波幅先收敛再解绑（250ms 动画走完）
+      // 收回时立即停掉（不可见时不再播 250ms 压平动画）
       await tester.pumpWidget(_harness(bar(visible: false)));
-      await tester.pump(const Duration(milliseconds: 320));
       expect(PlayerFrameDriver.instance.hasListeners, isFalse);
     });
 
-    testWidgets('不可见时 2fps 自驱动不再推进播放头', (tester) async {
+    testWidgets('不可见时进度自驱动不再推进播放头', (tester) async {
       await tester.pumpWidget(_harness(bar(visible: false)));
       // 泵过好几个自驱动周期：隐藏状态下时间数字必须停在原位
+      nowMs += 3000;
       await tester.pump(const Duration(seconds: 3));
       expect(find.text('0:30'), findsOneWidget);
 
       await tester.pumpWidget(_harness(bar(visible: true)));
+      nowMs += 2000;
       await tester.pump(const Duration(seconds: 2));
       expect(
         find.text('0:30'),
         findsNothing,
-        reason: '可见后 2fps 自驱动照常推进',
+        reason: '可见后共享节拍自驱动照常推进',
       );
     });
   });

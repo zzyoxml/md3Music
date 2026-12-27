@@ -41,16 +41,6 @@ import com.kupod.musicdisk.AudioPlaybackService
 import com.kupod.musicdisk.FloatingLyricService
 import java.io.File
 
-/// MethodChannel Int 参数的 Number 安全读取。
-///
-/// Dart 的 ARGB 颜色（如 0xFFFF00FF = 4294901751）超出 Int32，经
-/// StandardMessageCodec 到 Java 侧是 **Long**（UINT32 解码为 `& 0xffffffffL`）。
-/// `call.argument<Int>` 对 Long 会 ClassCastException → 返回 null，
-/// putExtra 被静默跳过 —— 这就是「App 设置页改颜色，悬浮窗不同步」的根因
-/// （字号/不透明度等小整数不受影响）。统一按 Number 读再转 Int。
-private fun MethodCall.intArg(key: String): Int? =
-    (argument<Any?>(key) as? Number)?.toInt()
-
 /// 滑块震动的原生闸门，由 Dart 侧 AppHaptics 下发（见 setSliderEnabled）。
 ///
 /// m3e_core 的滑条震动不经我们的 Dart 封装，它自己直连 m3e_haptics/haptics 通道，
@@ -847,6 +837,15 @@ class MainActivity : FlutterActivity() {
                 return@setMethodCallHandler
             }
             when (call.method) {
+                // 复用 headless 引擎时本 handler 会覆盖它的同名通道：补上 playerReady，
+                // 否则 Dart 恢复完成的信号丢失，等待中的线控命令会超时被丢弃。
+                "playerReady" -> {
+                    AudioPlaybackService.markPlayerReady(flutterEngine)
+                    result.success(null)
+                }
+                "isScreenOn" -> {
+                    result.success(ScreenStateBridge.isScreenOn(this))
+                }
                 // MD3Music fork v21 车机卡片：冷启动残留深链在 Dart 侧主动拉取
                 "consumePendingOpenCardLyric" -> {
                     val pending = pendingOpenCardLyric
@@ -904,59 +903,40 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                // 服务存活时同进程直调（与 headless 通道共用），不再逐次 startService；
+                // 实例为 null 时高频推词安全丢弃，也不会把空窗口拉起来。
                 "updateLyric" -> {
-                    val wordsRaw = call.argument<List<Object>>("words")
-                    val wordsJson = if (wordsRaw != null) {
-                        try {
-                            org.json.JSONArray(wordsRaw).toString()
-                        } catch (e: Exception) {
-                            "[]"
-                        }
-                    } else {
-                        "[]"
-                    }
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_LYRIC
-                        putExtra(FloatingLyricService.EXTRA_LYRIC, call.argument<String>("lyric") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_NEXT_LYRIC, call.argument<String>("nextLyric") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_PLACEHOLDER, call.argument<String>("placeholder") ?: "")
-                        putExtra(FloatingLyricService.EXTRA_WORDS, wordsJson)
-                        putExtra(FloatingLyricService.EXTRA_LINE_POSITION,
-                            (call.argument<Number>("positionMs")?.toLong() ?: 0L))
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applyUpdateLyric(call)
                     result.success(true)
                 }
                 "updateTitle" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_TITLE
-                        putExtra(FloatingLyricService.EXTRA_TITLE, call.argument<String>("title") ?: "")
-                    }
-                    startService(intent)
+                    // 窗口不再使用标题：前台与 headless 统一为空实现。
                     result.success(true)
                 }
                 "updateProgress" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_UPDATE_PROGRESS
-                        putExtra(FloatingLyricService.EXTRA_POSITION, (call.argument<Number>("position")?.toLong() ?: 0L))
-                        putExtra(FloatingLyricService.EXTRA_DURATION, (call.argument<Number>("duration")?.toLong() ?: 0L))
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applyUpdateProgress(call)
                     result.success(true)
                 }
                 "stopFloatingLyric" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply { action = FloatingLyricService.ACTION_STOP }
-                    startService(intent)
-                    result.success(true)
+                    if (FloatingLyricChannel.stopRunningService()) {
+                        result.success(true)
+                    } else {
+                        // 实例不在时仍可能有排队中的启动 Intent，用 ACTION_STOP 抵消。
+                        try {
+                            startService(
+                                Intent(this, FloatingLyricService::class.java).apply {
+                                    action = FloatingLyricService.ACTION_STOP
+                                }
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SERVICE_START_FAILED", e.message, null)
+                        }
+                    }
                 }
                 "setStatusBarLyricMode" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
-                    val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
-                    if (ok) {
-                        getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
-                            .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
-                    }
-                    result.success(ok)
+                    result.success(FloatingLyricChannel.applyStatusBarMode(this, enabled))
                 }
                 "hasOverlayPermission" -> {
                     result.success(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true)
@@ -966,79 +946,13 @@ class MainActivity : FlutterActivity() {
                     // 丢失（restoreFloatingFromNative 用它判断是否恢复悬浮窗推送）。
                     result.success(FloatingLyricService.isRunning && FloatingLyricService.viewAdded)
                 }
+                // 窗口不在时不拉起服务：配置已落 SharedPreferences，下次开启时会重推。
                 "setDesktopLyricConfig" -> {
-                    // 窗口不在时不再把服务拉起来：设置页「锁定歌词」等配置推送
-                    // 此前会无条件 startService，把一个谁都不会往里推词的空窗口
-                    // 建出来（黑框）。配置本来会落 SharedPreferences，下次真正
-                    // 开启（enable 随后会推同一份配置）时自然生效。
-                    if (FloatingLyricService.isRunning && FloatingLyricService.viewAdded) {
-                        val intent = Intent(this, FloatingLyricService::class.java).apply {
-                            action = FloatingLyricService.ACTION_SET_CONFIG
-                        call.argument<Double>(FloatingLyricService.EXTRA_FONT_SIZE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_FONT_SIZE, it.toFloat())
-                        }
-                        call.argument<Double>(FloatingLyricService.EXTRA_DISPLAY_SCALE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_DISPLAY_SCALE, it.toFloat())
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_DOUBLE_LINE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_DOUBLE_LINE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_OPACITY)?.let {
-                            putExtra(FloatingLyricService.EXTRA_OPACITY, it)
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED)?.let {
-                            putExtra(FloatingLyricService.EXTRA_LOCKED, it)
-                        }
-                        call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_GRADIENT_START)?.let {
-                            putExtra(FloatingLyricService.EXTRA_GRADIENT_START, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_GRADIENT_END)?.let {
-                            putExtra(FloatingLyricService.EXTRA_GRADIENT_END, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_UNPLAYED_COLOR)?.let {
-                            putExtra(FloatingLyricService.EXTRA_UNPLAYED_COLOR, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_COLOR_MODE)?.let {
-                            putExtra(FloatingLyricService.EXTRA_COLOR_MODE, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_PRESET_INDEX)?.let {
-                            putExtra(FloatingLyricService.EXTRA_PRESET_INDEX, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_GRAD_START)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_GRAD_START, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_GRAD_END)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_GRAD_END, it)
-                        }
-                        call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_FONT_DP, it.toFloat())
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT)?.let {
-                            putExtra(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT, it)
-                        }
-                        call.intArg(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED)?.let {
-                            putExtra(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED, it)
-                        }
-                        }
-                        startService(intent)
-                    }
+                    FloatingLyricChannel.applyDesktopConfig(call)
                     result.success(true)
                 }
                 "setPlaying" -> {
-                    val intent = Intent(this, FloatingLyricService::class.java).apply {
-                        action = FloatingLyricService.ACTION_SET_PLAYING
-                        putExtra(
-                            FloatingLyricService.EXTRA_IS_PLAYING,
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_IS_PLAYING) ?: false
-                        )
-                    }
-                    startService(intent)
+                    FloatingLyricChannel.applySetPlaying(call)
                     result.success(true)
                 }
                 "seekTo" -> {

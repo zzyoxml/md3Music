@@ -398,11 +398,17 @@ class _MorphCoverFlightState extends State<_MorphCoverFlight> {
   /// 连两层模糊和图片一起重画，boundary 退化成纯开销。只圈图片时，每帧重录的只有
   /// 外层变换与裁剪，图片那层的已栅格化纹理被直接引用。
   Widget _artworkFor(PlayerCoverMorphBus bus) {
+    // 解码宽度按 settled 槽位**布局满尺寸**（不是视觉盒 settled.width）：
+    // 暂停态真实封面在 `AnimatedScale(0.85)` 内层、布局仍是满尺寸，飞行层盒子
+    // 虽只有 0.85× 视觉尺寸，但显式传布局宽度后两边落在同一个 ResizeImage 键上，
+    // 落地换手直接命中已解码缓存/已上传纹理，不再二次解码换图。
+    final double? decodeWidth = bus.settledRect?.width;
     final signature = _ArtworkSignature(
       bus.artworkUri,
       bus.fallbackFilePath,
       bus.iconSize,
       bus.placeholderColor,
+      decodeWidth,
     );
     final cached = _artwork;
     if (cached != null && _signature == signature) return cached;
@@ -414,6 +420,7 @@ class _MorphCoverFlightState extends State<_MorphCoverFlight> {
         fit: BoxFit.cover,
         iconSize: bus.iconSize,
         backgroundColor: bus.placeholderColor,
+        decodeLogicalWidth: decodeWidth,
       ),
     );
     _signature = signature;
@@ -595,26 +602,29 @@ class _MorphCoverFlightState extends State<_MorphCoverFlight> {
 /// [_MorphCoverFlightState] 的 memo 失效判据：飞行封面本体读到的登记簿字段，
 /// 一个都不能漏（漏一个就是「转场中途切歌仍飞着上一首封面」这类缺陷）。
 ///
-/// **不含** `settledRect` / `miniRect` / `settledArtworkScale` /
-/// `settledArtworkAnchor` / `settledInsetRatio` / `miniCoverRotation` /
-/// `shadowColor`：这些都在每帧现算的外层被读到（`SizedBox` 的边长、`Transform`
-/// 的矩阵、`DecoratedBox` 的阴影、以及本 State 自己跟踪的唱片角差），不经过
-/// memo，因此不存在陈旧问题。
+/// **不含** `miniRect` / `settledArtworkScale` / `settledArtworkAnchor` /
+/// `settledInsetRatio` / `miniCoverRotation` / `shadowColor`：这些都在每帧
+/// 现算的外层被读到（`SizedBox` 的边长、`Transform` 的矩阵、`DecoratedBox`
+/// 的阴影、以及本 State 自己跟踪的唱片角差），不经过 memo，不存在陈旧问题。
 ///
-/// 解码档位同样不进签名：`PlayerArtworkImage` 用 `LayoutBuilder` 在**布局阶段**
-/// 按实际约束选档，子树被冻结时仍会随新约束重算，不会过解或欠解。
+/// `decodeLogicalWidth`（= `settledRect.width`，布局满尺寸）**要进签名**：
+/// 它作为 [PlayerArtworkImage.decodeLogicalWidth] 显式入参绕过了 LayoutBuilder
+/// 的自动选档，若转场中途 settledRect 宽度变了而签名不复比，就会按旧宽度解码。
+/// 正常转场中 settledRect 恒定，签名只在首帧建一次（`artworkBuilds == 1`）。
 class _ArtworkSignature {
   const _ArtworkSignature(
     this.artworkUri,
     this.fallbackFilePath,
     this.iconSize,
     this.placeholderColor,
+    this.decodeLogicalWidth,
   );
 
   final String? artworkUri;
   final String? fallbackFilePath;
   final double iconSize;
   final Color placeholderColor;
+  final double? decodeLogicalWidth;
 
   @override
   bool operator ==(Object other) =>
@@ -622,11 +632,17 @@ class _ArtworkSignature {
       other.artworkUri == artworkUri &&
       other.fallbackFilePath == fallbackFilePath &&
       other.iconSize == iconSize &&
-      other.placeholderColor == placeholderColor;
+      other.placeholderColor == placeholderColor &&
+      other.decodeLogicalWidth == decodeLogicalWidth;
 
   @override
-  int get hashCode =>
-      Object.hash(artworkUri, fallbackFilePath, iconSize, placeholderColor);
+  int get hashCode => Object.hash(
+    artworkUri,
+    fallbackFilePath,
+    iconSize,
+    placeholderColor,
+    decodeLogicalWidth,
+  );
 }
 
 /// 播放页「歌曲名 + 歌手」标题块的槽位：上报目标矩形与两套文字，并在形变期间让位。

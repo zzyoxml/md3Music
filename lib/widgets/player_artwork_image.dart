@@ -76,6 +76,14 @@ class PlayerArtworkImage extends StatefulWidget {
   /// 播放列表等小封面可关闭；播放页大图、背景与封面形变默认开启。
   final bool highResolution;
 
+  /// 解码档位改按这个逻辑宽度计算，不传则用布局约束宽度。
+  ///
+  /// 供封面形变飞行层使用：暂停态飞行层盒子是 0.85× 的视觉尺寸，而播放页真实
+  /// 封面在 `AnimatedScale` 内层、始终按布局满尺寸解码。飞行层传布局满尺寸宽度，
+  /// 两边才落在同一个 `ResizeImage` 缓存键上（落地换手不再重新解码）。
+  /// 非有限值或 ≤0 时回退布局约束宽度。
+  final double? decodeLogicalWidth;
+
   /// 占位符 icon 大小
   final double? iconSize;
 
@@ -93,6 +101,7 @@ class PlayerArtworkImage extends StatefulWidget {
     this.fit = BoxFit.cover,
     this.isFill = false,
     this.highResolution = true,
+    this.decodeLogicalWidth,
     this.iconSize,
     this.backgroundColor,
     this.iconColor,
@@ -427,7 +436,12 @@ class _PlayerArtworkImageState extends State<PlayerArtworkImage> {
         final double dpr = MediaQuery.devicePixelRatioOf(context);
         // 无界约束（如 Row 里的裸子项）退回屏幕宽度：宁可按大解，
         // 也不能按 0 解（ResizeImage 的目标为 0 会解出空图）。
-        final double logicalWidth = constraints.maxWidth.isFinite
+        // 显式传了 decodeLogicalWidth（飞行层按布局满尺寸解码）时优先用它。
+        final double? overrideWidth = widget.decodeLogicalWidth;
+        final double logicalWidth =
+            overrideWidth != null && overrideWidth.isFinite && overrideWidth > 0
+            ? overrideWidth
+            : constraints.maxWidth.isFinite
             ? constraints.maxWidth
             : MediaQuery.sizeOf(context).width;
         final decodeWidth = _decodeTierFor(logicalWidth * dpr);
@@ -663,6 +677,99 @@ void preloadArtworkImage(ImageProvider<Object> provider) {
   }
 }
 
+/// 当前门控下，新建的 [PlayerArtworkImage]（`highResolution: true`）实际会请求
+/// 的封面档位。预热 / 就绪探测 / 占位预热全部走这一份判据，避免「预热 400、
+/// 渲染 1440」的缓存键错档（键 = URL + 解码档位，错一档就等于白预热）。
+///
+/// `highResolution && artworkHighResolutionAllowed && !400-only`，与组件内
+/// `_wantsHighResolution` 同式。
+bool playerArtworkGateWantsHighResolution({bool highResolution = true}) =>
+    highResolution &&
+    artworkHighResolutionAllowed.value &&
+    !artwork400OnlyEnabled.value;
+
+/// 当前门控下 [PlayerArtworkImage] 实际会请求的显示 URL（可能为 null/空）。
+String? playerArtworkGateDisplayUri(
+  String? artworkUri, {
+  bool highResolution = true,
+}) {
+  return playerArtworkDisplayUri(
+    artworkUri,
+    highResolution: playerArtworkGateWantsHighResolution(
+      highResolution: highResolution,
+    ),
+  );
+}
+
+/// 解码档位：逻辑宽度 × devicePixelRatio，再量化进固定档位。
+///
+/// 与 [PlayerArtworkImage] 的 LayoutBuilder 同式；dpr / 宽度异常时回退
+/// 1.0 / 200.0，宁可按 1 解，也不能按 0 解出空图。
+int playerArtworkDecodeTierFor(double logicalWidth, double devicePixelRatio) {
+  final dpr = devicePixelRatio.isFinite && devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1.0;
+  final width = logicalWidth.isFinite && logicalWidth > 0
+      ? logicalWidth
+      : 200.0;
+  return _PlayerArtworkImageState._decodeTierFor(width * dpr);
+}
+
+/// 一次预热的目标：实际要请求的 URL + 量化后的解码档位。
+///
+/// 缓存键 = `URL@tier`。测试里用它钉住「预热键 == 组件渲染键」。
+class _CoverPrewarmTarget {
+  const _CoverPrewarmTarget(this.uri, this.tier);
+
+  final String uri;
+  final int tier;
+
+  String get key => '$uri@$tier';
+}
+
+/// 解析本次预热目标；不该预热时返回 null。
+///
+/// [lowResPlaceholder] 为 true 时只解析高清装载期间组件 `_originalNetworkCover`
+/// 占位图那一份（原 400 URL + 同档位）：只有高清 URL 与 400 URL 不同
+/// （酷狗 400→1440）且未开 400-only 时才存在。
+_CoverPrewarmTarget? _coverPrewarmTargetFor({
+  required String? artworkUri,
+  required double settledLogicalWidth,
+  required double devicePixelRatio,
+  bool lowResPlaceholder = false,
+}) {
+  final String? displayUri;
+  if (lowResPlaceholder) {
+    final low = artworkUri;
+    final high = playerArtworkGateDisplayUri(artworkUri);
+    if (high == null || low == null || high == low) return null;
+    displayUri = low;
+  } else {
+    displayUri = playerArtworkGateDisplayUri(artworkUri);
+  }
+  if (displayUri == null || displayUri.isEmpty) return null;
+  final tier = playerArtworkDecodeTierFor(settledLogicalWidth, devicePixelRatio);
+  if (displayUri.startsWith('http://') || displayUri.startsWith('https://')) {
+    return _CoverPrewarmTarget(displayUri, tier);
+  }
+  if (!lowResPlaceholder && displayUri.startsWith('file://')) {
+    final file = File.fromUri(Uri.parse(displayUri));
+    if (!file.existsSync()) return null;
+    return _CoverPrewarmTarget(displayUri, tier);
+  }
+  return null;
+}
+
+/// 预热目标对应的 provider：复用 [ResizeImage.resizeIfNeeded] 与
+/// [CachedNetworkImageProvider] / [FileImage]，与组件渲染走同一批工厂，
+/// 保证键逐位相同。
+ImageProvider<Object> _providerForPrewarmTarget(_CoverPrewarmTarget target) {
+  final ImageProvider<Object> base = target.uri.startsWith('file://')
+      ? FileImage(File.fromUri(Uri.parse(target.uri)))
+      : CachedNetworkImageProvider(target.uri);
+  return ResizeImage.resizeIfNeeded(target.tier, null, base);
+}
+
 /// ── 飞行封面的 GPU 纹理预热（真机定案的「笔 A」）───────────────────────────
 ///
 /// **要治的是什么**：mini→full 封面形变的最坏帧里，GPU 位有 12~18ms 花在
@@ -691,21 +798,25 @@ Future<String> prewarmPlayerArtworkTexture({
   required String? artworkUri,
   required double settledLogicalWidth,
   required double devicePixelRatio,
+  bool lowResPlaceholder = false,
 }) async {
   final uri = artworkUri;
   if (uri == null || uri.isEmpty) return 'skip:no-uri';
-  final provider = coverPrewarmProviderFor(
+  final target = _coverPrewarmTargetFor(
     artworkUri: uri,
     settledLogicalWidth: settledLogicalWidth,
     devicePixelRatio: devicePixelRatio,
+    lowResPlaceholder: lowResPlaceholder,
   );
-  if (provider == null) {
+  if (target == null) {
+    if (lowResPlaceholder) return 'skip:placeholder-not-needed';
     // 剩下的两种可能：源类型不支持（内嵌封面），或 file:// 指向的文件不存在。
     final supported = uri.startsWith('http://') ||
         uri.startsWith('https://') ||
         uri.startsWith('file://');
     return supported ? 'skip:file-missing' : 'skip:embedded-source';
   }
+  final provider = _providerForPrewarmTarget(target);
   ui.Image? image;
   try {
     image = await _resolveCoverImage(provider);
@@ -724,15 +835,17 @@ Future<String> prewarmPlayerArtworkTexture({
     picture.dispose();
     offscreen.dispose();
     // 源 `ui.Image` 属于图片缓存，**不 dispose**：飞行层随后要用的就是它。
-    return 'ok tier=${_coverPrewarmTier(uri, settledLogicalWidth, devicePixelRatio)}'
-        ' src=${image.width}x${image.height}';
+    return 'ok tier=${target.tier} src=${image.width}x${image.height}';
   } catch (e) {
     return 'fail:upload $e';
   }
 }
 
-/// 与飞行层同一缓存键的封面 provider；不该预热时返回 null（判据见
-/// [prewarmPlayerArtworkTexture] 的说明）。
+/// 与 [PlayerArtworkImage] 同一缓存键的封面 provider；不该预热时返回 null
+/// （判据见 [prewarmPlayerArtworkTexture] 的说明）。
+///
+/// 档位与组件同一套门控：[playerArtworkGateWantsHighResolution]——Android 音频
+/// ready 后组件会升级 1440，这里必须跟着升级，否则预热键与渲染键错档。
 ///
 /// 单独拆出来是为了能被测试直接钉住「键是不是同一个」——这是整条预热唯一的前提，
 /// 靠读日志反推要等一轮真机。
@@ -741,39 +854,31 @@ ImageProvider<Object>? coverPrewarmProviderFor({
   required String? artworkUri,
   required double settledLogicalWidth,
   required double devicePixelRatio,
+  bool lowResPlaceholder = false,
 }) {
-  // 转场预热/就绪探测只服务当前已显示的 400 封面；高清升级由播放页组件在
-  // 音频 ready 后自行发起，避免迷你条/相邻歌曲提前消耗高清流量。
-  final uri = playerArtworkDisplayUri(artworkUri, highResolution: false);
-  if (uri == null || uri.isEmpty) return null;
-  if (uri.startsWith('http://') || uri.startsWith('https://')) {
-    return ResizeImage.resizeIfNeeded(
-      _coverPrewarmTier(uri, settledLogicalWidth, devicePixelRatio),
-      null,
-      CachedNetworkImageProvider(uri),
-    );
-  }
-  if (uri.startsWith('file://')) {
-    final file = File.fromUri(Uri.parse(uri));
-    if (!file.existsSync()) return null;
-    return ResizeImage.resizeIfNeeded(
-      _coverPrewarmTier(uri, settledLogicalWidth, devicePixelRatio),
-      null,
-      FileImage(file),
-    );
-  }
-  return null;
+  final target = _coverPrewarmTargetFor(
+    artworkUri: artworkUri,
+    settledLogicalWidth: settledLogicalWidth,
+    devicePixelRatio: devicePixelRatio,
+    lowResPlaceholder: lowResPlaceholder,
+  );
+  return target == null ? null : _providerForPrewarmTarget(target);
 }
 
-/// 飞行层那一档的解码宽度：与 [PlayerArtworkImage] 的 LayoutBuilder 同式
-/// （逻辑宽 × devicePixelRatio，再量化进 [_decodeTierFor]）。
-int _coverPrewarmTier(String uri, double logicalWidth, double devicePixelRatio) {
-  final dpr = devicePixelRatio.isFinite && devicePixelRatio > 0
-      ? devicePixelRatio
-      : 1.0;
-  // dpr 异常（0 / NaN / 负）时宁可按 1 解，也不能按 0 解出空图。
-  final width = logicalWidth.isFinite && logicalWidth > 0 ? logicalWidth : 200.0;
-  return _PlayerArtworkImageState._decodeTierFor(width * dpr);
+/// 预热缓存键（`displayUri@tier`），供预热协调器去重 / 重试；不该预热时返回
+/// null。与 [coverPrewarmProviderFor] 同一套解析，键必然一致。
+String? coverPrewarmKeyFor({
+  required String? artworkUri,
+  required double settledLogicalWidth,
+  required double devicePixelRatio,
+  bool lowResPlaceholder = false,
+}) {
+  return _coverPrewarmTargetFor(
+    artworkUri: artworkUri,
+    settledLogicalWidth: settledLogicalWidth,
+    devicePixelRatio: devicePixelRatio,
+    lowResPlaceholder: lowResPlaceholder,
+  )?.key;
 }
 
 /// 把 provider 解析成 `ui.Image`（成功）或 null（失败）。

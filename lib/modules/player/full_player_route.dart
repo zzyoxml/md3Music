@@ -15,6 +15,7 @@ import '../../core/theme/motion_constants.dart';
 import '../../providers/theme_provider.dart';
 import '../../providers/car_mode_provider.dart';
 import '../../utils/landscape_immersive.dart';
+import 'cover_morph_prewarm.dart';
 import 'full_player.dart';
 import 'full_player_am.dart';
 import 'player_cover_morph.dart';
@@ -455,6 +456,8 @@ void openFullPlayer(
   // 深链优先走 AdaptiveNav.pushDetailGlobal 进双栏右窗格，旁路只是无双栏
   // 场景（手机竖屏车机模式）的兜底。
   if (context.read<CarModeProvider>().active && !bypassCarGuardOnce) return;
+  // 进入播放页前催一次封面纹理预热（按下时已催过则为空操作）。
+  CoverMorphPrewarmController.instance.nudge();
 
   // rootNavigator: true —— 桌面布局下内容区是嵌套 Navigator，若走最近的
   // Navigator 会把完整播放页 push 进中央内容区（只盖住内容区、盖不住侧栏与

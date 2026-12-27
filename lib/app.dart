@@ -106,6 +106,7 @@ import 'modules/player/mini_player.dart';
 import 'modules/player/player_drag_overlay.dart';
 import 'widgets/playlist_cover_hero.dart';
 import 'widgets/player_seek_bar.dart';
+import 'modules/player/cover_morph_prewarm.dart';
 import 'modules/player/player_cover_morph_layer.dart';
 import 'widgets/play_next_flight.dart';
 import 'modules/player/player_cover_shadow.dart';
@@ -971,6 +972,10 @@ class _AppViewState extends State<_AppView> {
                             // 封面连贯形变层：必须排在 PlayerDragOverlay **之后**，
                             // 否则形变中的封面会被跟手预览页盖住。
                             PlayerCoverMorphLayer(),
+                            // 封面形变飞行层纹理预热宿主：只喂输入 / 挂监听，不绘制。
+                            // 放顶层是因为冷启动从未进过播放页也要能预热
+                            //（迷你条不是常驻挂载）。
+                            const CoverMorphPrewarmHost(),
                             // 歌单封面连贯过渡的 pane 路径飞行层（详情面板嵌套
                             // Navigator 内的 push 没有 HeroController 观察者，框架
                             // Hero 不飞，由该层自绘；根 Navigator 路径走框架 Hero）。

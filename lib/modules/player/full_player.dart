@@ -2849,16 +2849,12 @@ class _FullPlayerState extends State<_FullPlayerPage>
                             // 「预留先归零、Flexible 把封面压成扁方块」的中间态。
                             // 注意 `bandFits` 不吃这个折算：它决定尺挂在哪一栏，
                             // 跟着 Zen 翻脸会在淡出途中整块重排。
-                            final chrome = (bandInLeftPane
-                                ? PlayerWidePane.bandChrome()
-                                : _detachedControls
-                                ? PlayerWidePane.titleChrome()
-                                : PlayerWidePane.clusterChrome()) *
-                                (1 - _zenAnimation.value);
-                            final size = PlayerWidePane.coverSize(
+                            final size = PlayerWidePane.wideCoverSide(
                               innerWidth: constraints.maxWidth,
                               innerHeight: constraints.maxHeight,
-                              chrome: chrome,
+                              bandInLeftPane: bandInLeftPane,
+                              detachedControls: _detachedControls,
+                              zenProgress: _zenAnimation.value,
                             );
                             return Align(
                               alignment: Alignment.center,
@@ -3247,16 +3243,12 @@ class _FullPlayerState extends State<_FullPlayerPage>
                             // 正方形边长 = min(栏内宽, 栏内高 − chrome 实测预留)。
                             // 不再封顶 380：封了顶封面就比横贯栏宽的进度尺窄一截，
                             // 实测 1280×800 上会退回「封面 380 / 尺 464」的对不齐。
-                            final chrome = (bandInLeftPane
-                                ? PlayerWidePane.bandChrome()
-                                : _detachedControls
-                                ? PlayerWidePane.titleChrome()
-                                : PlayerWidePane.clusterChrome()) *
-                                (1 - _zenAnimation.value);
-                            final maxSize = PlayerWidePane.coverSize(
+                            final maxSize = PlayerWidePane.wideCoverSide(
                               innerWidth: constraints.maxWidth,
                               innerHeight: constraints.maxHeight,
-                              chrome: chrome,
+                              bandInLeftPane: bandInLeftPane,
+                              detachedControls: _detachedControls,
+                              zenProgress: _zenAnimation.value,
                             );
                             return Align(
                               alignment: Alignment.center,
@@ -4072,15 +4064,10 @@ class _FullPlayerState extends State<_FullPlayerPage>
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final maxSize = (constraints.maxWidth - 32)
-                      .clamp(0.0, 380.0)
-                      .clamp(
-                        0.0,
-                        (constraints.maxHeight - 72).clamp(
-                          0.0,
-                          double.infinity,
-                        ),
-                      );
+                  final maxSize = PlayerWidePane.compactCoverSide(
+                    maxWidth: constraints.maxWidth,
+                    maxHeight: constraints.maxHeight,
+                  );
                   // 长按封面进入/退出 Zen 模式：精确 2000ms + 按压内缩与引导提示
                   return Center(
                     child: _wrapArtworkZenPress(
@@ -4386,11 +4373,11 @@ class _FullPlayerState extends State<_FullPlayerPage>
                 const PlaybackStatusFeedback(),
                 // 与上方 tab 内容拉开距离：进度条拖动时时间标签会向上浮出 16px
                 SizedBox(height: isExpanded ? 4 : 8),
-                // P0: 进度条监听 positionNotifier（高频 200ms）+ provider（duration 等低频），
-                // 不再因 positionStream 触发 _buildControls 整体重建
+                // 进度条只在低频变化（provider：duration/切歌/播放态等）+ 提示 notifier
+                // 时重建；高频 position 上报由进度条内部的 positionListenable 校准，
+                // 不再 5Hz 重建整棵 PlayerSeekBar。
                 ListenableBuilder(
                   listenable: Listenable.merge([
-                    playerProvider.positionNotifier,
                     playerProvider,
                     // 进度条波浪回退开关：切换即重建进度条，不需要 setState
                     kSeekBarWaveEnabled,
@@ -4614,6 +4601,10 @@ class _FullPlayerState extends State<_FullPlayerPage>
       position: position,
       duration: duration,
       isPlaying: playerProvider.isPlaying,
+      // 高频位置上报（~5Hz）只校准内部展示基准，不触发整棵进度条重建
+      positionListenable: playerProvider.positionNotifier,
+      // Zen 模式下控制 chrome 隐藏：显式告知不可见，停掉进度驱动/波浪节拍
+      visible: !_zenMode,
       // MD3 皮肤：3px 轨道 + 末端 stop indicator
       md3Style: true,
       // 设置项「进度条波浪起伏」：关闭即回退到直线形态（不订阅共享节拍）

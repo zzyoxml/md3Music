@@ -110,4 +110,46 @@ class PlayerWidePane {
     final side = math.min(innerWidth, byHeight);
     return side < minCover ? minCover : math.min(side, maxCover);
   }
+
+  /// 竖屏（compact）封面 tab 的封面边长：与 `_buildArtworkView(isExpanded: true)`
+  /// 同式（外层 `Padding(horizontal: 16, vertical: 8)` 内：宽 − 32，封顶 380，
+  /// 再受 高 − 72 限制）。
+  ///
+  /// 封面形变预热估算（`estimateMorphCoverLogicalWidth`）也读这里：估算只用于
+  /// 把解码宽度量化到档位，不要求逐像素一致，但几何口径必须同源。
+  static double compactCoverSide({
+    required double maxWidth,
+    required double maxHeight,
+  }) {
+    return (maxWidth - 32)
+        .clamp(0.0, 380.0)
+        .clamp(0.0, (maxHeight - 72).clamp(0.0, double.infinity))
+        .toDouble();
+  }
+
+  /// 宽屏（横屏 / Pad）左栏封面边长：`_buildLandscapeLayout` 与
+  /// `_buildExpandedLayout` 内 `LayoutBuilder` 的同一套几何（含 Zen 进度折算）。
+  ///
+  /// [innerWidth] / [innerHeight] 是左栏内容盒（已扣顶栏、挖孔补偿与 gutter）。
+  /// chrome 按 Zen 进度折算：曲名 / 进度尺 / 播放键在 Zen 下被折成 0 高，
+  /// 预留跟着归零，让出来的高度补给封面。
+  static double wideCoverSide({
+    required double innerWidth,
+    required double innerHeight,
+    required bool bandInLeftPane,
+    required bool detachedControls,
+    double zenProgress = 0.0,
+  }) {
+    final chrome = (bandInLeftPane
+            ? bandChrome()
+            : detachedControls
+                ? titleChrome()
+                : clusterChrome()) *
+        (1 - zenProgress.clamp(0.0, 1.0));
+    return coverSize(
+      innerWidth: innerWidth,
+      innerHeight: innerHeight,
+      chrome: chrome,
+    );
+  }
 }

@@ -366,25 +366,61 @@ double sweepAlphaAt(double front, double feather, double x, {bool rtl = false}) 
   required Color inactive,
   required bool rtl,
 }) {
-  if (!rect.width.isFinite || rect.width <= 0) return null;
-  if (!front.isFinite || !feather.isFinite || feather <= 0) return null;
+  final List<double> stops = List<double>.filled(4, 0.0);
+  final List<Color> colors = List<Color>.filled(4, const Color(0x00000000));
+  if (!sweepRampInto(
+    rect: rect,
+    front: front,
+    feather: feather,
+    active: active,
+    inactive: inactive,
+    rtl: rtl,
+    outStops: stops,
+    outColors: colors,
+  )) {
+    return null;
+  }
+  return (stops: stops, colors: colors);
+}
+
+/// 复用缓冲版 [sweepRampFor]：成功写入 [outStops] / [outColors] 的前 4 项并返回
+/// true；退化条件与 [sweepRampFor] 返回 `null` 完全一致（此时不改写缓冲）。
+///
+/// 供渲染热路径使用：每帧每词调用时不再分配 2 个 List（[outStops] 可传复用的
+/// `Float64List(4)`，[outColors] 可传复用列表）。
+bool sweepRampInto({
+  required Rect rect,
+  required double front,
+  required double feather,
+  required Color active,
+  required Color inactive,
+  required bool rtl,
+  required List<double> outStops,
+  required List<Color> outColors,
+}) {
+  if (!rect.width.isFinite || rect.width <= 0) return false;
+  if (!front.isFinite || !feather.isFinite || feather <= 0) return false;
   final double half = feather / 2;
   final double t0 = ((front - half) - rect.left) / rect.width;
   final double t1 = ((front + half) - rect.left) / rect.width;
-  if (!t0.isFinite || !t1.isFinite) return null;
-  if (t1 <= 0 || t0 >= 1) return null;
-  final List<Color> colors = rtl
-      ? <Color>[inactive, inactive, active, active]
-      : <Color>[active, active, inactive, inactive];
-  return (
-    stops: <double>[
-      0.0,
-      t0.clamp(0.0, 1.0).toDouble(),
-      t1.clamp(0.0, 1.0).toDouble(),
-      1.0,
-    ],
-    colors: colors,
-  );
+  if (!t0.isFinite || !t1.isFinite) return false;
+  if (t1 <= 0 || t0 >= 1) return false;
+  outStops[0] = 0.0;
+  outStops[1] = t0.clamp(0.0, 1.0).toDouble();
+  outStops[2] = t1.clamp(0.0, 1.0).toDouble();
+  outStops[3] = 1.0;
+  if (rtl) {
+    outColors[0] = inactive;
+    outColors[1] = inactive;
+    outColors[2] = active;
+    outColors[3] = active;
+  } else {
+    outColors[0] = active;
+    outColors[1] = active;
+    outColors[2] = inactive;
+    outColors[3] = inactive;
+  }
+  return true;
 }
 
 /// Impeller 宽渐变拆段（mediump/fp16 溢出规避）。
@@ -412,26 +448,78 @@ List<List<double>> splitGradientStops({
   required List<double> stops,
   double maxSegmentPx = 200,
 }) {
+  final int count = stops.length;
+  final int maxSegments = gradientSegmentCount(
+    width: width,
+    maxSegmentPx: maxSegmentPx,
+  );
+  final List<double> flat = List<double>.filled(maxSegments * count, 0);
+  final int segments = splitGradientStopsInto(
+    width: width,
+    stops: stops,
+    out: flat,
+    maxSegmentPx: maxSegmentPx,
+  );
+  if (segments <= 1) return <List<double>>[List<double>.of(stops)];
+  return <List<double>>[
+    for (int i = 0; i < segments; i++)
+      flat.sublist(i * count, (i + 1) * count),
+  ];
+}
+
+/// 宽渐变拆段的段数口径（[splitGradientStops] / [splitGradientStopsInto] 共用）。
+///
+/// 宽度非法或 <= 0 时返回 1；否则 = `max(1, ceil(width / maxSegmentPx))`。
+int gradientSegmentCount({
+  required double width,
+  double maxSegmentPx = 200,
+}) {
   final double safeMax =
       (maxSegmentPx.isFinite && maxSegmentPx > 0) ? maxSegmentPx : 200;
+  if (!width.isFinite || width <= 0) return 1;
+  return math.max(1, (width / safeMax).ceil());
+}
+
+/// 复用缓冲版 [splitGradientStops]：把每段的局部 stops 依次顺序写入 [out]
+/// （长度至少 `段数 × stops.length`），返回实际段数；不再每段分配嵌套 List。
+///
+/// 非法输入（宽度/stops 含非有限值或 stops 为空）与 [splitGradientStops] 同口径：
+/// 原样写回一段 stops 并返回 1。
+int splitGradientStopsInto({
+  required double width,
+  required List<double> stops,
+  required List<double> out,
+  double maxSegmentPx = 200,
+}) {
+  final int count = stops.length;
+  if (count == 0) return 1;
   if (!width.isFinite ||
       width <= 0 ||
-      stops.isEmpty ||
       stops.any((s) => !s.isFinite)) {
-    return <List<double>>[List<double>.of(stops)];
+    for (int i = 0; i < count && i < out.length; i++) {
+      out[i] = stops[i];
+    }
+    return 1;
   }
-  final int segments = math.max(1, (width / safeMax).ceil());
-  if (segments <= 1) return <List<double>>[List<double>.of(stops)];
-  final List<List<double>> out = <List<double>>[];
+  final int segments = gradientSegmentCount(
+    width: width,
+    maxSegmentPx: maxSegmentPx,
+  );
+  if (segments <= 1) {
+    for (int i = 0; i < count && i < out.length; i++) {
+      out[i] = stops[i];
+    }
+    return 1;
+  }
   for (int i = 1; i <= segments; i++) {
     // 等宽段：段 i（1 基）覆盖全局 [ (i-1)/n, i/n ]，局部 t' = (t - shift)/scale
     final double shift = (i - 1) / segments;
     final double scale = 1 / segments;
-    out.add(
-      <double>[
-        for (final double s in stops) (((s - shift) / scale).clamp(0.0, 1.0).toDouble()),
-      ],
-    );
+    final int base = (i - 1) * count;
+    for (int j = 0; j < count; j++) {
+      final double s = stops[j];
+      out[base + j] = ((s - shift) / scale).clamp(0.0, 1.0).toDouble();
+    }
   }
-  return out;
+  return segments;
 }

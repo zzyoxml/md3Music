@@ -68,7 +68,6 @@ import 'song_match_provider.dart';
 import '../main.dart';
 import '../services/kugou_server.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
-import '../widgets/apple_lyrics/parsers/lyric_parser_chain.dart';
 import 'favorites_provider.dart';
 import 'kugou_provider.dart';
 import 'lyric_selection_controller.dart';
@@ -1786,6 +1785,11 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   String? _lastLyriconSongSig;
   // 歌词异步拉取的竞态 token：每次切歌自增，过期结果被丢弃
   int _lyriconFetchToken = 0;
+  // Lyricon 周期位置推送的节流时间戳（墙钟）：原生 setPosition 喂的是 Auto
+  // PlaybackState，SDK 按 elapsedRealtime 在两次更新间插值平滑；~200ms 的
+  // positionStream 不必逐拍转发，1s 兜底校正即可。
+  // 切歌 / seek / 播放态翻转各有独立即时推送点（并会刷新本时间戳）。
+  DateTime? _lastLyriconPositionPushAt;
 
   // —— 播放状态持久化 ——
   final PlayerStateRepository _stateRepo;
@@ -2936,16 +2940,19 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         }
         // 交叉淡化调度：与位置兜底共用同一个 ~200ms tick，无需额外 Timer
         _maybeCrossfade(position);
-        // 直接转发给 Lyricon，无节流。
-        // positionStream 本身就是 ~200ms 周期（just_audio 默认），是天然节流。
-        // MethodChannel 是异步的，不阻塞 Dart UI；setPosition 是 fire-and-forget。
+        // Lyricon 位置兜底校正：切歌 / seek / 播放态翻转另有即时推送点。
         // 仅在播放中推送，暂停时跳过避免无意义 IPC。
         if (LyriconProviderService.instance.enabled && _isPlaying) {
-          try {
-            LyriconProviderService.instance.setPosition(
-              position.inMilliseconds,
-            );
-          } catch (_) {}
+          // 墙钟 1s 节流：省掉约 80% 的 MethodChannel + Binder 调用。
+          final now = DateTime.now();
+          if (shouldPushLyriconPosition(now, _lastLyriconPositionPushAt)) {
+            _lastLyriconPositionPushAt = now;
+            try {
+              LyriconProviderService.instance.setPosition(
+                position.inMilliseconds,
+              );
+            } catch (_) {}
+          }
         }
       }, onError: (e) {});
 
@@ -3002,6 +3009,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               position: _position.inMilliseconds,
               speed: 1.0,
             );
+            // 原生刚拿到精确位置，刷新节流时间戳，避免下一拍再补一条。
+            _lastLyriconPositionPushAt = DateTime.now();
           } catch (_) {}
         }
       }, onError: (e) {});
@@ -6685,6 +6694,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (LyriconProviderService.instance.enabled) {
       try {
         LyriconProviderService.instance.seekTo(position.inMilliseconds);
+        // seekTo 已即时推送落点，刷新周期推送节流时间戳。
+        _lastLyriconPositionPushAt = DateTime.now();
       } catch (_) {}
     }
     // seek 后立即同步通知/小组件进度（频率天然低），并重置节流时间戳，
@@ -9087,6 +9098,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (enabled && !_lyriconWasEnabled) {
       _lyriconWasEnabled = true;
       _lastLyriconState = state;
+      _lastLyriconPositionPushAt = null;
       _lastLyriconSongSig = null;
       _handleLyriconSongChange();
     } else if (!enabled) {
@@ -9107,7 +9119,7 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// 参考 [DesktopLyricService._onTick] / [_fetchLyricFor] 的模式：
   /// - 通过 appNavigatorKey.currentContext 拿 KugouProvider
   /// - 调 kugou.getLyric 拉 LRC（Task 15 双请求会同时拉 KRC）
-  /// - 用 LyricParserChain.parse 自动识别 KRC/LRC/纯文本
+  /// - 统一走 parseLyricOffMainThread（自动识别 KRC/LRC/纯文本）
   /// - 推送 LyriconProviderService.instance.onSongChanged
   ///
   /// 竞态处理：每次切歌自增 _lyriconFetchToken，异步结果过期则丢弃，
@@ -9165,7 +9177,9 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
               final translationText = lyric?.translatedContent;
               final romaText = lyric?.romaContent;
               if (text != null && text.isNotEmpty) {
-                lines = LyricParserChain.parse(
+                // 与内嵌歌词分支一致：超长 KRC（含翻译/罗马音可达上百 KB）移入
+                // isolate，并与桌面歌词 / 车机歌词条共用同一份解析缓存。
+                lines = await parseLyricOffMainThread(
                   text,
                   translationText: translationText,
                   romaText: romaText,
@@ -9184,6 +9198,8 @@ class PlayerProvider extends ChangeNotifier with WidgetsBindingObserver {
         positionMs: _position.inMilliseconds,
         isPlaying: _isPlaying,
       );
+      // onSongChanged 已带当前位置，刷新周期推送节流时间戳。
+      _lastLyriconPositionPushAt = DateTime.now();
     } catch (_) {}
   }
 
@@ -9426,6 +9442,19 @@ String? buildLyriconSongSignature(Song? song) {
   return '${song.id}\u0000${song.title}\u0000${song.artist}\u0000'
       '${song.artworkUri ?? ''}';
 }
+
+/// Lyricon 周期位置推送的墙钟节流判定：首次放行，之后满 1s 才放行。
+///
+/// 墙钟回拨（elapsed 为负）时也放行，避免系统校时后长时间不推送。
+/// 单独抽成纯函数便于单测锁住 1s 门限（2s 会让第三方歌词肉眼发涩，不要降）。
+bool shouldPushLyriconPosition(DateTime now, DateTime? lastPushAt) {
+  if (lastPushAt == null) return true;
+  final elapsed = now.difference(lastPushAt);
+  return elapsed.isNegative || elapsed >= kLyriconPositionPushInterval;
+}
+
+/// Lyricon 位置兜底校正周期：原生 Auto PlaybackState 会插值平滑，1s 足够。
+const Duration kLyriconPositionPushInterval = Duration(seconds: 1);
 
 /// 判定是否为 Windows 绝对路径（盘符 `C:\` / `C:/`，或 UNC `\\server\share`）。
 ///

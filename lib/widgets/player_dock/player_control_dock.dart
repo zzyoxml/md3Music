@@ -155,8 +155,8 @@ class _PlayerControlDockState extends State<PlayerControlDock> {
 
   /// 进度条 —— 皮肤决定轨道形态与配色，档位决定常驻带才开启的刻度尺增强。
   ///
-  /// 监听 positionNotifier（高频 ~200ms）+ provider（duration 等低频），
-  /// 不因 positionStream 触发整页重建；
+  /// 只监听 provider（duration 等低频）与提示 notifier；高频位置上报通过
+  /// `positionListenable` 交给进度条内部校准，不重建 widget；
   /// 波浪回退开关只在 MD 侧并入监听，与两版改动前的重建面一致。
   Widget _buildSeekRow() {
     final player = widget.playerProvider;
@@ -164,9 +164,6 @@ class _PlayerControlDockState extends State<PlayerControlDock> {
     final colorScheme = widget.colorScheme;
     final amStyle = widget.skin.amStyle;
     final listenables = <Listenable>[
-      // 高频通道只在可见时订阅：Zen 淡出后还挂着 positionNotifier，
-      // 每 ~200ms 一次重建会换算成一次 scheduleFrame —— 看不见还在产帧。
-      if (widget.visible) player.positionNotifier,
       player,
       // 「音频过渡中」提示：交叉淡化起止只改这一个 notifier
       //（见 widgets/playback_hint_pills.dart）
@@ -183,6 +180,9 @@ class _PlayerControlDockState extends State<PlayerControlDock> {
         position: player.position,
         duration: player.duration ?? Duration.zero,
         isPlaying: player.isPlaying,
+        // 高频位置上报只校准进度条内部基准，不重建整棵 widget；
+        // Zen 淡出（不可见）时不订阅，避免 5Hz 校准唤醒。
+        positionListenable: widget.visible ? player.positionNotifier : null,
         visible: widget.visible,
         md3Style: widget.skin.md3Style,
         waveEnabled: amStyle ? true : kSeekBarWaveEnabled.value,

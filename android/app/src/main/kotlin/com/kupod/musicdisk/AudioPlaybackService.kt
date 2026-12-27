@@ -381,6 +381,12 @@ class AudioPlaybackService : Service() {
         @Volatile
         private var playerReadyEngine: FlutterEngine? = null
 
+        /** 记录已完成玩家恢复的引擎（headless 与复用缓存引擎后的前台通道共用）。 */
+        @JvmStatic
+        fun markPlayerReady(engine: FlutterEngine) {
+            playerReadyEngine = engine
+        }
+
         /// 当前是否正在播放（供 LockScreenLyricReceiver 判断锁屏时是否拉起歌词界面）。
         ///
         /// 只在 `updateNotification()` 里赋值，是通知更新的**副产物**，不是真实播放态的
@@ -1515,12 +1521,17 @@ class AudioPlaybackService : Service() {
         // 锁屏歌词：动态注册 SCREEN_OFF/SCREEN_ON 广播（前台服务存活期间注册，
         // 比 manifest 静态广播在 MIUI 等 ROM 上更可靠）
         try {
-            lockScreenReceiver = LockScreenLyricReceiver()
+            lockScreenReceiver = LockScreenLyricReceiver { screenOn ->
+                dispatchScreenStateToDart(screenOn)
+            }
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
             }
             registerReceiver(lockScreenReceiver, filter)
+            // 本服务只在播放期间存活：停播期间的亮灭广播没人转发，Dart 侧的屏态
+            // 可能停在旧值，这里起服务时先对齐一次。
+            dispatchScreenStateToDart(ScreenStateBridge.isScreenOn(this))
             android.util.Log.i("LockScreenLyric", "AudioPlaybackService.onCreate: lock screen receiver registered")
         } catch (e: Exception) {
             android.util.Log.e("LockScreenLyric", "register lock screen receiver failed: $e")
@@ -2337,6 +2348,17 @@ class AudioPlaybackService : Service() {
         }
     }
 
+    /**
+     * 把全局屏幕亮灭转发给 Dart（未开启桌面悬浮窗时同样生效）。
+     * 与 FloatingLyricService 的转发重复到达时 Dart 侧按幂等处理。
+     */
+    private fun dispatchScreenStateToDart(screenOn: Boolean) {
+        val engine = obtainFlutterEngine() ?: return
+        runOnMainThread {
+            ScreenStateBridge.dispatchScreenState(engine, screenOn)
+        }
+    }
+
     /// 为后台（headless）FlutterEngine 注册原生端 MethodChannel handler。
     /// MainActivity 正常启动时会注册完整 handler（含桌面歌词等）；进程被杀后由
     /// 本服务兜底注册，保证通知栏 / MediaSession 在唤醒场景下仍能正常更新。
@@ -2349,7 +2371,7 @@ class AudioPlaybackService : Service() {
                 if (handlePlaybackCall(this, call, result)) return@setMethodCallHandler
                 when (call.method) {
                     "playerReady" -> {
-                        playerReadyEngine = engine
+                        markPlayerReady(engine)
                         Log.i(
                             TAG,
                             "headless playerReady received for engine=${System.identityHashCode(engine)}",
@@ -2392,6 +2414,9 @@ class AudioPlaybackService : Service() {
                     "isFloatingLyricWindowRunning" -> {
                         result.success(FloatingLyricService.isRunning && FloatingLyricService.viewAdded)
                     }
+                    "isScreenOn" -> {
+                        result.success(ScreenStateBridge.isScreenOn(this))
+                    }
                     "hasOverlayPermission" -> {
                         result.success(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(this) else true
@@ -2399,12 +2424,7 @@ class AudioPlaybackService : Service() {
                     }
                     "setStatusBarLyricMode" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
-                        val ok = FloatingLyricService.instance?.handleSetStatusBarMode(enabled) ?: true
-                        if (ok) {
-                            getSharedPreferences(FloatingLyricService.PREFS_STATUS_NAME, MODE_PRIVATE)
-                                .edit().putBoolean(FloatingLyricService.KEY_STATUS_MODE, enabled).apply()
-                        }
-                        result.success(ok)
+                        result.success(FloatingLyricChannel.applyStatusBarMode(this, enabled))
                     }
                     "startFloatingLyric" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
@@ -2436,79 +2456,40 @@ class AudioPlaybackService : Service() {
                         }
                     }
                     "stopFloatingLyric" -> {
-                        try {
-                            startService(
-                                Intent(this, FloatingLyricService::class.java).apply {
-                                    action = FloatingLyricService.ACTION_STOP
-                                }
-                            )
+                        if (FloatingLyricChannel.stopRunningService()) {
                             result.success(true)
-                        } catch (e: Exception) {
-                            result.error("SERVICE_START_FAILED", e.message, null)
+                        } else {
+                            // 实例不在时仍可能有排队中的启动 Intent，用 ACTION_STOP 抵消。
+                            try {
+                                startService(
+                                    Intent(this, FloatingLyricService::class.java).apply {
+                                        action = FloatingLyricService.ACTION_STOP
+                                    }
+                                )
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("SERVICE_START_FAILED", e.message, null)
+                            }
                         }
                     }
                     "updateLyric" -> {
-                        val svc = FloatingLyricService.instance
-                        if (svc == null) {
-                            result.success(true)
-                        } else {
-                            val wordsRaw = call.argument<List<Object>>("words")
-                            val wordsJson = if (wordsRaw != null) {
-                                try {
-                                    org.json.JSONArray(wordsRaw).toString()
-                                } catch (e: Exception) {
-                                    "[]"
-                                }
-                            } else {
-                                "[]"
-                            }
-                            svc.handleUpdateLyric(
-                                call.argument<String>("lyric") ?: "",
-                                call.argument<String>("nextLyric") ?: "",
-                                call.argument<String>("placeholder") ?: "",
-                                wordsJson,
-                                call.argument<Number>("positionMs")?.toLong() ?: 0L
-                            )
-                            result.success(true)
-                        }
+                        FloatingLyricChannel.applyUpdateLyric(call)
+                        result.success(true)
                     }
                     "updateTitle" -> {
-                        // MainActivity 侧同样为空实现（FloatingLyricService 仅记录标题，窗口不再用）。
+                        // 窗口不再使用标题：前台与 headless 统一为空实现。
                         result.success(true)
                     }
                     "updateProgress" -> {
-                        FloatingLyricService.instance?.handleUpdateProgress(
-                            call.argument<Number>("position")?.toLong() ?: 0L,
-                            call.argument<Number>("duration")?.toLong() ?: 0L
-                        )
+                        FloatingLyricChannel.applyUpdateProgress(call)
                         result.success(true)
                     }
                     "setPlaying" -> {
-                        FloatingLyricService.instance?.handleSetPlaying(
-                            call.argument<Boolean>("isPlaying") ?: false
-                        )
+                        FloatingLyricChannel.applySetPlaying(call)
                         result.success(true)
                     }
                     "setDesktopLyricConfig" -> {
-                        FloatingLyricService.instance?.handleSetConfig(
-                            call.argument<Double>(FloatingLyricService.EXTRA_FONT_SIZE)?.toFloat(),
-                            call.argument<Double>(FloatingLyricService.EXTRA_DISPLAY_SCALE)?.toFloat(),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_DOUBLE_LINE),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_OPACITY) as? Number)?.toInt(),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_LOCKED),
-                            call.argument<Boolean>(FloatingLyricService.EXTRA_ALLOW_HORIZONTAL_MOVE),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_START) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_GRADIENT_END) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_UNPLAYED_COLOR) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_COLOR_MODE) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_PRESET_INDEX) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_START) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_GRAD_END) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_CUSTOM_UNPLAYED) as? Number)?.toInt(),
-                            call.argument<Double>(FloatingLyricService.EXTRA_STATUS_FONT_DP)?.toFloat(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_PORTRAIT_WIDTH_PERCENT) as? Number)?.toInt(),
-                            (call.argument<Any?>(FloatingLyricService.EXTRA_STATUS_LANDSCAPE_WIDTH_PERCENT) as? Number)?.toInt()
-                        )
+                        FloatingLyricChannel.applyDesktopConfig(call)
                         result.success(true)
                     }
                     "seekTo" -> {

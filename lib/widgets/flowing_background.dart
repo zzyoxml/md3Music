@@ -26,6 +26,7 @@ import 'pear_mesh_field.dart';
 /// 域扭曲 + vignette + 抖动），但保留本仓性能架构：
 ///
 /// - 时间由共享节拍 [PlayerFrameDriver.instance] 每 2 拍推进一次（≈30fps），
+///   梨形拼贴快照每 4 拍（≈15.6fps）重建一次、中间拍仅推进 shader 时间；
 ///   不使用 `Ticker`、不自建 `Timer.periodic`；
 /// - shader 可用时整屏**一次** `drawRect`（单次全屏 fragment pass，原回退实现
 ///   为 4 次：3 层径向光斑 + 基底）；
@@ -220,6 +221,14 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// 拍计数器 `++_beat` 每 2 拍恰好推进一次，不依赖定时器抖动，也不会踩这个坑。
   static const int _beatsPerAdvance = 2;
 
+  /// 梨形拼贴快照每几个「时间推进」重建一次。
+  ///
+  /// 时间推进本身是每 2 拍一次（32ms，≈31fps）；取 2 即每 4 拍（64ms，
+  /// ≈15.6fps）重建一次离屏快照（2×PictureRecorder + 2×toImageSync + 纹理
+  /// 创建/销毁）。快照内容是高斯的低频色块 + 慢速旋转拼贴，降频肉眼无感；
+  /// 中间推进仍按 32ms 推进 shader uTime（形变/光效保持 ~31fps）。
+  static const int _advancesPerPearSnapshot = 2;
+
   /// 共享节拍单拍时长（秒），直接取自 [PlayerFrameDriver.step]（16ms）。
   ///
   /// 用 `static final` 而非写死常量：共享节拍若调整档位（§10.2 分档表），
@@ -364,8 +373,13 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   ui.Image? _pearField;
   bool? _pearFieldLandscape;
 
-  /// 当前展示的模糊封面拼贴快照（下一拍替换后再 dispose 旧的）。
+  /// 当前展示的模糊封面拼贴快照（下一次快照刷新替换后再 dispose 旧的）。
   ui.Image? _pearSnapshot;
+
+  /// 距离下一次梨形快照刷新已过的「时间推进」次数（0.._advancesPerPearSnapshot-1）。
+  ///
+  /// 0 表示当前推进立即刷新（绑定/恢复后的首个推进也会立刻出图，不等满一拍）。
+  int _pearSnapshotAdvance = 0;
 
   /// 最近一次布局的逻辑尺寸（梨形快照比例 / 位移场方向依据）。
   ui.Size _pearViewSize = ui.Size.zero;
@@ -378,7 +392,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
   /// `_timeNotifier`（0.5 秒/秒）→ 上游真实秒的换算（与经典 `_wallClockScale` 同义）。
   static const double _pearWallClockScale = 2.0;
 
-  /// 单拍（32ms）推进的换歌过渡进度（0.5s 过渡 = 16 拍）。
+  /// 每次时间推进（32ms）的换歌过渡进度（0.5s 过渡 = 16 次推进；快照降频不影响过渡时长）。
   static final double _pearTransitionStep =
       _beatStepSeconds * _beatsPerAdvance / pearArtworkTransitionSeconds;
 
@@ -461,6 +475,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     }
     _driverBound = shouldRun;
     _beat = 0;
+    _pearSnapshotAdvance = 0;
   }
 
   /// 更新权威播放态并重算驱动（幂等；供 prop 与 [FlowingBackground.playingStream] 共用）。
@@ -492,6 +507,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     _stopSpectrumSub();
     _driverBound = false;
     _beat = 0;
+    _pearSnapshotAdvance = 0;
   }
 
   /// 订阅频谱流（幂等）：与驱动同生命周期，且**不**主动启动采集。
@@ -715,9 +731,19 @@ class _FlowingBackgroundState extends State<FlowingBackground>
       // 暂停态只是为了这次过渡才挂的节拍：收敛后立刻解绑，恢复零帧源。
       _syncDriver();
     }
-    // 梨形模式：每拍重建一次「模糊封面拼贴」快照（仅播放中或切歌过渡中才需要）。
+    // 梨形模式：「模糊封面拼贴」快照降频到每 [_advancesPerPearSnapshot] 次
+    // 时间推进（64ms，≈15.6fps）重建一次（仅播放中或切歌过渡中才需要）。
+    // 中间推进只推进 uTime / 过渡混合值，形变与光效仍保持 ~31fps。
+    // 过渡结束这一拍强制刷新：暂停态切歌走到终点后驱动随即解绑，若刚好
+    // 落在跳过的拍上，旧的半成品混合比例会永久留在画面上。
+    final bool pearTransitionCompleted =
+        pearWasTransitioning && !_pearTransitioning;
     if (_pearPrepared && (_playing || pearWasTransitioning)) {
-      _refreshPearSnapshot();
+      final bool snapshotDue =
+          pearTransitionCompleted || _pearSnapshotAdvance == 0;
+      _pearSnapshotAdvance =
+          (_pearSnapshotAdvance + 1) % _advancesPerPearSnapshot;
+      if (snapshotDue) _refreshPearSnapshot();
     }
     // 时间推进与颜色变化都通过同一重绘信号通知 painter（不用 Listenable.merge）。
     _repaint.notify();
@@ -984,7 +1010,7 @@ class _FlowingBackgroundState extends State<FlowingBackground>
     if (_pearTransitioning) _syncDriver();
   }
 
-  /// 重建一拍用的「模糊封面拼贴」快照（同步、小图）。失败返回 false（保留旧快照）。
+  /// 重建当前帧用的「模糊封面拼贴」快照（同步、小图）。失败返回 false（保留旧快照）。
   bool _refreshPearSnapshot({bool force = false}) {
     if (_disposed || !_pearActive || _pearViewSize.isEmpty) return false;
     final currentUrl = _pearCurrentUrl;
