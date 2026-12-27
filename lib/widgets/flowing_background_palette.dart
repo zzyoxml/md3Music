@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:material_color_utilities/material_color_utilities.dart' show Hct;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/utils/artwork_color_extractor.dart';
@@ -161,24 +162,19 @@ Color _scaleHsl(
   ).toColor();
 }
 
-/// 从 [extracted]（按像素占比降序的候选色）派生流光调色板。
+/// 从 [extracted]（按评分降序的封面色）派生流光调色板。
 ///
 /// 保留本仓既有取色口径：
-/// - 过滤近黑 / 近白 / 低饱和；
 /// - 色相多样性贪心（避免整体偏蓝绿）；
 /// - 饱和度温和归一化到 0.25~0.85（低饱和封面保持灰调，过高收敛避免刺眼）；
 /// - 候选不足时由已选主色派生补足（同色相逐级压暗），不退回固定色。
 ///
-/// 黑白/低饱和封面（无合格候选）直接返回 [FlowingPalette.fallback] 的 slate 基调。
+/// 黑白封面（没有封面色）直接返回 [FlowingPalette.fallback] 的 slate 基调。
 FlowingPalette buildFlowingPalette(List<Color> extracted) {
-  final candidates = extracted.where((c) {
-    final hsl = HSLColor.fromColor(c);
-    return hsl.saturation >= 0.15 && hsl.lightness > 0.1 && hsl.lightness < 0.92;
-  }).toList();
-  if (candidates.isEmpty) return FlowingPalette.fallback;
+  if (extracted.isEmpty) return FlowingPalette.fallback;
 
   // 按色相多样性挑选 3 色：主色取占比最高的颜色，其余尽量与已选色相拉开距离。
-  final picked = _pickDiverseColors(candidates);
+  final picked = _pickDiverseColors(extracted);
   while (picked.length < 3) {
     // 由"上一个"派生而不是永远由主色派生：主色较暗时不会退化成同明度重复色。
     final seed = HSLColor.fromColor(picked[picked.length - 1]);
@@ -194,6 +190,8 @@ FlowingPalette buildFlowingPalette(List<Color> extracted) {
       .map((c) => HSLColor.fromColor(c)
           .withSaturation(
               HSLColor.fromColor(c).saturation.clamp(0.25, 0.85).toDouble())
+          // 近黑的封面色也要比 base（最低 0.05）亮，否则光斑会看不见
+          .withLightness(math.max(0.10, HSLColor.fromColor(c).lightness))
           .toColor())
       .toList();
   final pigments = _ensureFourPigments(normalized);
@@ -207,6 +205,12 @@ FlowingPalette buildFlowingPalette(List<Color> extracted) {
     motionColors: _buildMotionColors(pigments),
   );
 }
+
+/// 取不到封面色时，由主题种子色派生调色板；灰色主题没有色相，沿用中性兜底。
+FlowingPalette buildThemeFlowingPalette(Color seed) =>
+    Hct.fromInt(seed.toARGB32()).chroma < 5
+    ? FlowingPalette.fallback
+    : buildFlowingPalette([seed]);
 
 /// 色相多样性贪心：首个取占比最高者，之后每轮取"与已选最小色相距离"最大者。
 List<Color> _pickDiverseColors(List<Color> candidates) {
@@ -315,7 +319,7 @@ class FlowingPaletteCache {
 
   final int maximumEntries;
 
-  /// 可注入的取色 loader（null = 走 [ArtworkColorExtractor.loadPalette]）。
+  /// 可注入的取色 loader（null = 走 [ArtworkColorExtractor.extractColors]）。
   final FlowingArtworkColorLoader? loader;
   final Map<String, FlowingPalette> _cache = <String, FlowingPalette>{};
   final Map<String, Future<FlowingPalette>> _pending =
@@ -377,9 +381,6 @@ class FlowingPaletteCache {
   }
 }
 
-/// 默认 loader：统一走 [ArtworkColorExtractor.loadPalette]（网络/本地/内嵌封面
-/// 三种来源都在其内部处理），与 UI 封面共用同一份磁盘缓存。
-Future<List<Color>?> _loadArtworkColors(String url) async {
-  final palette = await ArtworkColorExtractor.loadPalette(url);
-  return palette?.colors.toList(growable: false);
-}
+/// 默认 loader：与封面取色主题共用同一次取色结果。
+Future<List<Color>?> _loadArtworkColors(String url) =>
+    ArtworkColorExtractor.extractColors(url);

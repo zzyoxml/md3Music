@@ -138,7 +138,7 @@ void main() {
   late KugouProvider kugou;
 
   setUp(() async {
-    // 频谱动态取色默认 true，开启时会挂 PaletteGenerator 15s 超时定时器；
+    // 频谱动态取色默认 true，开启时会触发封面取色的异步加载；
     // 本用例只关心封面手势，显式关掉避开该定时器。
     SharedPreferences.setMockInitialValues({
       'use_am_style_player': true,

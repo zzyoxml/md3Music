@@ -43,7 +43,6 @@ dependencies:
   url_launcher: ^6.3.0
   package_info_plus: ^10.2.1
   ffi: ^2.1.0
-  palette_generator: ^0.3.3+7
   dynamic_color: ^1.7.0
   material_color_utilities: ^0.13.0
   audio_metadata_reader: ^1.4.1

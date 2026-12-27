@@ -142,7 +142,7 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
   @override
   void initState() {
     super.initState();
-    // 侧位卡不取色：_SideContent 不消费 _artworkColor，省掉 PaletteGenerator 解码
+    // 侧位卡不取色：_SideContent 不消费 _artworkColor，省掉解码
     if (widget.isHero) _loadArtworkColor();
   }
 
@@ -170,7 +170,7 @@ class _DiscoverSongCardState extends State<DiscoverSongCard>
       return;
     }
     unawaited(
-      ArtworkColorExtractor.extract(uri, maxDecodeWidth: 96).then((color) {
+      ArtworkColorExtractor.extractOnDark(uri).then((color) {
         if (!mounted || request != _colorRequest) return;
         setState(() => _artworkColor = color);
       }),
@@ -279,7 +279,7 @@ class _HeroContentState extends State<_HeroContent>
   void didChangeDependencies() {
     super.didChangeDependencies();
     final target = _targetScrim();
-    if (_tween.end == null) {
+    if (_tween.end == null || widget.artworkColor == null) {
       _tween = ColorTween(begin: target, end: target);
     }
   }
@@ -302,10 +302,9 @@ class _HeroContentState extends State<_HeroContent>
     }
   }
 
-  /// 目标遮罩基色：优先用封面主色（更深的一档），没取到色时退回中性 scrim。
+  /// 目标遮罩基色：优先用封面主色（更深的一档），没取到色时用主题色。
   Color _targetScrim() {
-    final c = widget.artworkColor;
-    if (c == null) return Theme.of(context).colorScheme.scrim;
+    final c = widget.artworkColor ?? Theme.of(context).colorScheme.primary;
     final hsl = HSLColor.fromColor(c);
     return hsl
         .withLightness((hsl.lightness * 0.22).clamp(0.0, 0.18))

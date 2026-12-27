@@ -68,6 +68,21 @@ void main() {
     });
   });
 
+  test('主题色派生的调色板跟随主题色相；灰色主题用中性兜底', () {
+    final palette = buildThemeFlowingPalette(const Color(0xFF386A20));
+    for (final c in palette.pigments) {
+      expect(c.g, greaterThan(c.r));
+      expect(c.g, greaterThan(c.b));
+    }
+    expect(
+      identical(
+        buildThemeFlowingPalette(const Color(0xFF808080)),
+        FlowingPalette.fallback,
+      ),
+      isTrue,
+    );
+  });
+
   group('32 个运动变体', () {
     test('长度 32、全部在色域内、无 NaN', () {
       final palettes = <FlowingPalette>[
@@ -111,8 +126,6 @@ void main() {
     test('无候选 / 灰色封面 → slate 基调，不用刺眼紫', () {
       final neutral = FlowingPalette.fallback;
       expect(identical(buildFlowingPalette(const []), neutral), isTrue);
-      expect(identical(buildFlowingPalette(const [Color(0xFF808080)]), neutral),
-          isTrue);
       // 原 slate 三色基调（顺序即原 _colors，回退 painter 的光斑角色不变）
       expect(neutral.pigments[0], const Color(0xFF4A5568));
       expect(neutral.pigments[1], const Color(0xFF5A6478));
