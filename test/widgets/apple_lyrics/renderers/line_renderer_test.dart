@@ -690,6 +690,50 @@ void main() {
       expect(fixed.dy, closeTo(anchorY, 1e-6), reason: '锚线是不动点');
     });
 
+    test('淡入模式：中途无翻转变换，文字仍在槽位展开路径上', () {
+      renderer.setLineState(isActive: true, scale: LyricLayout.activeScale);
+      renderer.translationReveal = true;
+      renderer.translationExiting = false;
+
+      renderer.translationExpand = 0.5;
+      renderer.translationFade = 0.5;
+      final half = RecordingCanvas();
+      renderer.paintLine(
+        half,
+        ui.Offset.zero,
+        lineWithTrans,
+        20,
+        maxWidth: 200,
+        viewportWidth: 200,
+      );
+      expect(half.transforms, isEmpty, reason: '淡入不做 3D 翻转');
+      expect(half.drawParagraphOffsets.length, 2, reason: '主行 + 副行均应绘制');
+      final double halfY = half.drawParagraphOffsets.last.dy;
+
+      renderer.translationExpand = 1.0;
+      renderer.translationFade = 1.0;
+      final full = RecordingCanvas();
+      renderer.paintLine(
+        full,
+        ui.Offset.zero,
+        lineWithTrans,
+        20,
+        maxWidth: 200,
+        viewportWidth: 200,
+      );
+      expect(full.transforms, isEmpty, reason: '就位态同样无画布变换');
+      final double fullY = full.drawParagraphOffsets.last.dy;
+      final double subH = LyricLayout.auxSubHeight(
+        20,
+        LyricLayout.measureAuxRows('译文', 20, 200),
+      );
+      expect(
+        fullY - halfY,
+        closeTo(subH * 0.5, 1e-6),
+        reason: '中途位置必须由槽位展开进度决定（subH × (expand-1)）',
+      );
+    });
+
     test('出场绕副行顶边翻转，且压缩方向与入场相反', () {
       renderer.setLineState(
         isActive: false,

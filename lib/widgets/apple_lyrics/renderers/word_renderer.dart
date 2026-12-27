@@ -1016,6 +1016,12 @@ class WordRenderer {
   /// LineRenderer 共用 [LyricLayout] 的翻转几何、跨渲染器切换时行为一致。
   bool translationExiting = false;
 
+  /// 是否使用「淡入」无翻转出入场（渐显 + 槽位展开）。
+  ///
+  /// 与 LineRenderer 同义：由 AppleLyricsView 注入，默认 false 保持翻转；
+  /// 为 true 时跳过翻转角计算，过渡期仍走预栅格图无变换着色。
+  bool translationReveal = false;
+
   /// 逐字音译带展开进度（0→1）。由 AppleLyricsView 注入（当前行）。
   ///
   /// 音译带高度不进静态几何、只在当前行动画展开；progress=0 时带不画、
@@ -2236,10 +2242,13 @@ class WordRenderer {
       // 含透视矩阵的文字绘制会被 Skia 退化成字形路径逐帧渲染（切行掉帧的
       // 来源），因此翻转期间改用预栅格化图；**过渡中段（角度已归零但进度未就位）**
       // 同样用图，避免副行收起/出现的每一帧都重排文字。
-      final double flipAngle = LyricLayout.sublineFlipAngle(
-        translationExpand,
-        exiting: translationExiting,
-      );
+      // reveal 模式（淡入）不做翻转，角度恒 0；过渡期仍走预栅格图。
+      final double flipAngle = translationReveal
+          ? 0.0
+          : LyricLayout.sublineFlipAngle(
+              translationExpand,
+              exiting: translationExiting,
+            );
       final AuxTextImage? flipImage =
           (auxImage != null &&
               (flipAngle != 0 || translationExpand < 0.999))
@@ -2368,14 +2377,15 @@ class WordRenderer {
     }
   }
 
-  /// 绘制翻译副行（含日历式翻转或逐字罗马同款渐显展开）。
+  /// 绘制翻译副行（含日历式翻转或淡入渐显展开）。
   ///
   /// [at] 为副行文本的绘制原点（左上角）。入场绕副行底边从下翻出、出场绕副行
-  /// 顶边向上翻走（见 [LyricLayout.sublineFlipAngle]）。角度为 0 时不施加任何画布变换，与改造前逐像素一致。
+  /// 顶边向上翻走（见 [LyricLayout.sublineFlipAngle]）。角度为 0（已就位 /
+  /// reveal 模式）时不施加任何画布变换，与改造前逐像素一致。
   ///
   /// [image] 非空时用预栅格化图代替文字做透视绘制：透视变换作用在纹理四边形上，
   /// 避免文字走透视矩阵触发字形路径渲染。图内文字烘焙为白色，主题色与 alpha
-  /// 在此用 `srcIn` 着色。
+  /// 在此用 `srcIn` 着色。reveal 模式下 [angle] 为 0，同一分支只做无变换着色。
   void _paintTranslation(
     Canvas canvas,
     Offset at, {

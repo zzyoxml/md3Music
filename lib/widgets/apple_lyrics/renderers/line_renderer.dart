@@ -139,7 +139,7 @@ class LineRenderer {
   /// 翻译副行展开进度（0→1 副行"长出"，1→0 收回）。由 AppleLyricsView 注入。
   ///
   /// 逐行注入：无论当前行、未播行还是退场的已播行，都取该行自己的进度
-  /// （`AppleLyricsView._auxProgress[i]`）。「副行显示范围」为「所有行」时，
+  /// （`AppleLyricsView._auxProgress[i]`）。「副行范围」为「所有行」时，
   /// 视口内每一行都会拿到非 0 值；「已播行除外」时已播行的进度会平滑回落到 0。
   /// 默认 0：未注入时副行位于隐藏位（配合 fade=0 不绘制）。
   double translationExpand = 0.0;
@@ -158,6 +158,13 @@ class LineRenderer {
   /// 判据是「该行目标 < 当前进度」，因此「已播行除外」下每切一句，上一行的
   /// 副行都会走一次出场翻转。
   bool translationExiting = false;
+
+  /// 是否使用「淡入」无翻转出入场（渐显 + 槽位展开）。
+  ///
+  /// 由 AppleLyricsView 按偏好注入；默认 false 保持直调渲染器时的日历翻转。
+  /// 为 true 时跳过 [LyricLayout.sublineFlipAngle]，不做 3D 透视变换；位置与
+  /// alpha 仍由 [translationExpand] / [translationFade] 驱动，多行翻译不越槽。
+  bool translationReveal = false;
 
   /// 逐字音译带展开进度（0→1）。由 AppleLyricsView 注入：当前行入场展开，
   /// **退场行反向收起**（与行高动画叠加同口径——此前退场行不画带，切行后
@@ -246,6 +253,9 @@ class LineRenderer {
   double _lastUnplayedOpacity = -1;
   // 上方已播行使用独立 alpha（见 LyricLayout.aboveLineAlpha），同样参与早退判定
   bool _lastIsAboveCurrent = false;
+  // 按行距渐隐附加倍率（当前行 / 开关关闭时恒为 1.0），参与早退判定
+  double _lastDistanceOpacityScale = 1.0;
+  double _distanceOpacityScale = 1.0;
 
   // ============== 非当前行整行预栅格图（P1-2） ==============
   //
@@ -508,6 +518,7 @@ class LineRenderer {
   /// [scale] 是行缩放，0.850（inactive）~1.0（active）。
   /// [blurFade] 控制非当前行透明度：1.0=透明（模糊图片覆盖），0.0=正常显示。
   /// [blurActive] 是否启用高斯模糊：false 时不降低非当前行透明度。
+  /// [distanceOpacityScale] 为按行距渐隐附加倍率（当前行 / 开关关闭时恒为 1.0）。
   ///
   /// **v4 bug 修复**：检测 _targetAlpha 变化时重置 _isConverged=false。
   /// 之前 setLineState 修改 _targetAlpha 但不重置 _isConverged，
@@ -519,8 +530,9 @@ class LineRenderer {
     bool blurActive = true,
     int? activeColorValue,
     bool isAboveCurrent = false,
+    double distanceOpacityScale = 1.0,
   }) {
-    // 输入缓存早退：稳态下 8 个输入全相等 → 跳过 alpha 公式重算与 target 比较
+    // 输入缓存早退：稳态下 9 个输入全相等 → 跳过 alpha 公式重算与 target 比较
     final double playedOpacity = LyricPreferences.instance.playedOpacity;
     final double unplayedOpacity = LyricPreferences.instance.unplayedOpacity;
     if (isActive == _lastIsActive &&
@@ -530,7 +542,8 @@ class LineRenderer {
         activeColorValue == _lastActiveColorValue &&
         playedOpacity == _lastPlayedOpacity &&
         unplayedOpacity == _lastUnplayedOpacity &&
-        isAboveCurrent == _lastIsAboveCurrent) {
+        isAboveCurrent == _lastIsAboveCurrent &&
+        distanceOpacityScale == _lastDistanceOpacityScale) {
       return;
     }
     _lastIsActive = isActive;
@@ -541,6 +554,8 @@ class LineRenderer {
     _lastPlayedOpacity = playedOpacity;
     _lastUnplayedOpacity = unplayedOpacity;
     _lastIsAboveCurrent = isAboveCurrent;
+    _lastDistanceOpacityScale = distanceOpacityScale;
+    _distanceOpacityScale = distanceOpacityScale;
 
     _isActive = isActive;
     _activeColorValue = activeColorValue;
@@ -548,10 +563,13 @@ class LineRenderer {
     // 上方已播行（开关开启时）用更高一档的暗态 alpha：非当前行 factor 恒 0，
     // 若沿用渐隐基线（0.2）会让已播色在细笔画上不可见，且与模糊层（有效 ~0.5）
     // 亮度断层，关闭模糊/滚动淡出时突兀。
-    final double dynamicDark = isAboveCurrent
-        ? LyricLayout.aboveLineAlpha
-        : LyricLayout.darkAlphaFor(factor);
-    final double dynamicBright = LyricLayout.brightAlphaFor(factor);
+    // 非当前行再乘按行距渐隐倍率；当前行距离为 0，倍率恒为 1.0。
+    final double dynamicDark = (isAboveCurrent
+            ? LyricLayout.aboveLineAlpha
+            : LyricLayout.darkAlphaFor(factor)) *
+        distanceOpacityScale;
+    final double dynamicBright =
+        LyricLayout.brightAlphaFor(factor) * distanceOpacityScale;
     // 副行基准：档位 alpha（不含下面的模糊淡出）
     _auxBaseAlpha = isActive ? dynamicBright : dynamicDark;
     // 非当前行 alpha = dynamicDark * (1 - blurFade)，blurActive=false 时不降低
@@ -839,6 +857,7 @@ class LineRenderer {
     final double transAlpha = LyricLayout.auxAlphaFor(
           isPlayed: _isActive || _lastIsAboveCurrent,
           mainAlpha: _auxBaseAlpha,
+          distanceScale: _distanceOpacityScale,
         ) *
         translationFade;
     if (transAlpha > 0.001 && auxText != null && auxText.isNotEmpty) {
@@ -847,10 +866,14 @@ class LineRenderer {
       // 含透视矩阵的文字绘制会被 Skia 退化成字形路径逐帧渲染（切行掉帧的
       // 来源），因此翻转期间改用预栅格化图；**过渡中段（角度已归零但进度未就位）**
       // 同样用图，避免副行收起/出现的每一帧都重排文字。图为空时退回文字路径。
-      final double flipAngle = LyricLayout.sublineFlipAngle(
-        translationExpand,
-        exiting: translationExiting,
-      );
+      // reveal 模式（淡入）不做翻转，角度恒 0；过渡期仍走预栅格图，
+      // 只做无变换绘制 + srcIn 着色，同样避免逐帧重排。
+      final double flipAngle = translationReveal
+          ? 0.0
+          : LyricLayout.sublineFlipAngle(
+              translationExpand,
+              exiting: translationExiting,
+            );
       final AuxTextImage? flipImage =
           (auxImage != null &&
               (flipAngle != 0 || translationExpand < 0.999))
@@ -983,16 +1006,16 @@ class LineRenderer {
     }
   }
 
-  /// 绘制翻译副行（含日历式翻转）。
+  /// 绘制翻译副行（含日历式翻转或淡入渐显展开）。
   ///
-  /// [at] 为副行文本的绘制原点（左上角）。翻转绕 [LyricLayout.sublineFlipAnchorY]
+  /// [at] 为副行文本的绘制原点（左上角）。翻转模式绕 [LyricLayout.sublineFlipAnchorY]
   /// 给出的锚线进行：入场绕底边从下翻出、出场绕顶边向上翻走。角度恰为 0
-  /// （已就位）时不施加任何画布变换，走与改造前完全一致的直绘路径——稳态每帧
-  /// 只做一次浮点比较，无额外 save/transform/restore 开销。
+  /// （已就位 / reveal 模式）时不施加任何画布变换，走与改造前完全一致的直绘
+  /// 路径——稳态每帧只做一次浮点比较，无额外 save/transform/restore 开销。
   ///
   /// [image] 非空时用预栅格化图代替文字做透视绘制：透视变换作用在纹理四边形上，
   /// 避免文字走透视矩阵触发字形路径渲染。图内文字烘焙为白色，主题色与 alpha
-  /// 在此用 `srcIn` 着色。
+  /// 在此用 `srcIn` 着色。reveal 模式下 [angle] 为 0，同一分支只做无变换着色。
   void _paintTranslation(
     Canvas canvas,
     Offset at, {
@@ -1503,6 +1526,8 @@ class LineRenderer {
     _lastPlayedOpacity = -1;
     _lastUnplayedOpacity = -1;
     _lastIsAboveCurrent = false;
+    _lastDistanceOpacityScale = 1.0;
+    _distanceOpacityScale = 1.0;
     // 折行槽位失效：清文本令下次绘制必重排（painter 实例保留复用）
     for (final slot in _rowSlots) {
       slot.text = null;

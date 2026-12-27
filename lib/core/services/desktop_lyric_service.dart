@@ -468,7 +468,7 @@ class DesktopLyricService with WidgetsBindingObserver {
 
   // 当前配置缓存
   double _fontSize = Platform.isWindows ? 40.0 : 18.0;
-  bool _doubleLine = false;
+  bool _doubleLine = true;
   int _opacity = 50;
   int _gradientStart = 0xFF00E5FF;
   int _gradientEnd = 0xFFFF00FF;

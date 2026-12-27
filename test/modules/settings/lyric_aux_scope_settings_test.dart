@@ -5,7 +5,7 @@ import 'package:kupod_musicdisk/modules/settings/settings_search_index.g.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_aux_scope.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 
-/// 「副行显示范围」设置项的可搜索性与持久化契约。
+/// 「副行范围」设置项的可搜索性与持久化契约。
 ///
 /// 不在此处 pump `SettingsPage`：该页初始化会拉起若干原生服务（如
 /// `DesktopLyricService` 的周期探针），测试结束时留下 pending timer，与
@@ -52,14 +52,15 @@ void main() {
     expect(stored.containsKey('lyric_aux_scope'), isFalse);
   });
 
-  test('搜索索引收录副行显示范围（歌词分类，含三档同义词）', () {
+  test('搜索索引收录副行范围（歌词效果子页，含三档同义词）', () {
     // UI 已改为单行 M3E 字段式下拉（TvDropdownMenu），索引按 tile 标题收录，
     // 三档名（仅当前行 / 所有行 / 已播行除外）不再是独立 tile，而是 aliases
     // 同义词——搜索任一档名都能命中本项。
     final entry = kSettingsSearchIndex.firstWhere(
-      (e) => e.label == '副行显示范围',
+      (e) => e.label == '副行范围',
     );
-    expect(entry.category, '歌词');
+    expect(entry.category, '播放页样式');
+    expect(entry.subpage, '歌词效果');
     expect(entry.aliases, contains('副行'));
     expect(entry.aliases, contains('翻译'));
     expect(entry.aliases, contains('所有行'));

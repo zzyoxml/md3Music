@@ -8,7 +8,7 @@ import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.da
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
 import 'package:kupod_musicdisk/widgets/md3_lyric_preferences.dart';
 
-/// MD3 经典播放页的「副行显示范围」回归测试。
+/// MD3 经典播放页的「副行范围」回归测试。
 ///
 /// 钉住三条契约：
 /// 1. 三种范围各自决定「哪些行显示副行」；
@@ -74,6 +74,7 @@ void main() {
 
     // 切到第 1 行后，副行跟着移到第 1 行
     await pumpAt(tester, 2000);
+    await tester.pumpAndSettle(); // 等旧副行的离场动画走完
     expect(find.text('译一'), findsNothing);
     expect(find.text('译二'), findsOneWidget);
     expect(find.text('译三'), findsNothing);

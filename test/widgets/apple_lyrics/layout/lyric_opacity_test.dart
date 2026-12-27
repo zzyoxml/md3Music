@@ -225,5 +225,236 @@ void main() {
         isEmpty,
       );
     });
+
+    test('按行距渐隐三参数不进入 20 键动画预设', () {
+      final values = prefs.exportAnimationValues();
+      expect(values.keys.toSet(), LyricPreferences.animationValueKeys.toSet());
+      expect(values.containsKey('useLineDistanceOpacity'), isFalse);
+      expect(values.containsKey('lineDistanceOpacityStep'), isFalse);
+      expect(values.containsKey('lineDistanceOpacityFloor'), isFalse);
+      expect(LyricPreferences.animationValueKeys, isNot(contains('lineDistanceOpacityStep')));
+    });
+  });
+
+  group('按行距渐隐', () {
+    test('默认值与范围：开关开 / 80% / 25%', () {
+      expect(prefs.useLineDistanceOpacity, isTrue);
+      expect(prefs.lineDistanceOpacityStep, closeTo(0.80, 1e-9));
+      expect(prefs.lineDistanceOpacityFloor, closeTo(0.25, 1e-9));
+      expect(
+        LyricPreferences.defaultLineDistanceOpacityStep,
+        closeTo(0.80, 1e-9),
+      );
+      expect(
+        LyricPreferences.defaultLineDistanceOpacityFloor,
+        closeTo(
+          (LyricPreferences.minLineDistanceOpacityFloor +
+                  LyricPreferences.maxLineDistanceOpacityFloor) /
+              2,
+          1e-9,
+        ),
+      );
+    });
+
+    test('默认倍率序列：d0=1，逐步递减并在 floor 封底', () {
+      final expected = <double>[
+        1.0,
+        0.80,
+        0.64,
+        0.512,
+        0.4096,
+        0.32768,
+      ];
+      for (int d = 0; d < expected.length; d++) {
+        expect(
+          LyricLayout.lineDistanceOpacityScale(d),
+          closeTo(expected[d], 1e-9),
+          reason: 'distance=$d 的默认倍率应与公式 max(0.25, 0.80^d) 一致',
+        );
+      }
+      expect(LyricLayout.lineDistanceOpacityScale(14), closeTo(0.25, 1e-9));
+      expect(LyricLayout.lineDistanceOpacityScale(100), closeTo(0.25, 1e-9));
+      for (int d = 1; d <= 8; d++) {
+        expect(
+          LyricLayout.lineDistanceOpacityScale(d),
+          lessThanOrEqualTo(LyricLayout.lineDistanceOpacityScale(d - 1)),
+        );
+      }
+    });
+
+    test('自定义 step / floor 即时生效，无旧表缓存残留', () async {
+      expect(LyricLayout.lineDistanceOpacityScale(2), closeTo(0.64, 1e-9));
+
+      await prefs.setLineDistanceOpacityStep(0.5);
+      expect(LyricLayout.lineDistanceOpacityScale(1), closeTo(0.5, 1e-9));
+      expect(LyricLayout.lineDistanceOpacityScale(2), closeTo(0.25, 1e-9));
+
+      await prefs.setLineDistanceOpacityFloor(0.05);
+      expect(LyricLayout.lineDistanceOpacityScale(2), closeTo(0.25, 1e-9));
+      expect(LyricLayout.lineDistanceOpacityScale(3), closeTo(0.125, 1e-9));
+      expect(LyricLayout.lineDistanceOpacityScale(5), closeTo(0.05, 1e-9));
+
+      await prefs.setLineDistanceOpacityStep(1.0);
+      expect(LyricLayout.lineDistanceOpacityScale(5), closeTo(1.0, 1e-9),
+          reason: '衰减系数 100% 等价于不渐隐');
+
+      await prefs.setLineDistanceOpacityFloor(0.0);
+      await prefs.setLineDistanceOpacityStep(0.5);
+      expect(LyricLayout.lineDistanceOpacityScale(32), closeTo(0.0, 1e-9),
+          reason: '下限 0% 时远端趋近完全透明');
+    });
+
+    test('总开关关闭时所有距离倍率恒为 1', () async {
+      await prefs.setUseLineDistanceOpacity(false);
+      for (final d in <int>[0, 1, 2, 4, 10, 100]) {
+        expect(LyricLayout.lineDistanceOpacityScale(d), 1.0);
+      }
+      await prefs.setUseLineDistanceOpacity(true);
+      expect(LyricLayout.lineDistanceOpacityScale(1), closeTo(0.80, 1e-9));
+    });
+
+    test('setter clamp、持久化与 reset 移除 key', () async {
+      await prefs.setUseLineDistanceOpacity(false);
+      await prefs.setLineDistanceOpacityStep(1.5);
+      expect(prefs.lineDistanceOpacityStep,
+          equals(LyricPreferences.maxLineDistanceOpacityStep));
+      await prefs.setLineDistanceOpacityStep(-1);
+      expect(prefs.lineDistanceOpacityStep,
+          equals(LyricPreferences.minLineDistanceOpacityStep));
+
+      await prefs.setLineDistanceOpacityFloor(0.8);
+      expect(prefs.lineDistanceOpacityFloor,
+          equals(LyricPreferences.maxLineDistanceOpacityFloor));
+      await prefs.setLineDistanceOpacityFloor(-0.2);
+      expect(prefs.lineDistanceOpacityFloor,
+          equals(LyricPreferences.minLineDistanceOpacityFloor));
+
+      final storage = await SharedPreferences.getInstance();
+      expect(storage.getBool('lyric_line_distance_opacity'), isFalse);
+      expect(
+        storage.getDouble('lyric_line_distance_opacity_step'),
+        LyricPreferences.minLineDistanceOpacityStep,
+      );
+      expect(
+        storage.getDouble('lyric_line_distance_opacity_floor'),
+        LyricPreferences.minLineDistanceOpacityFloor,
+      );
+
+      await prefs.setLineDistanceOpacityStep(0.6);
+      await prefs.setLineDistanceOpacityFloor(0.1);
+      await prefs.reset();
+      expect(prefs.useLineDistanceOpacity, isTrue);
+      expect(prefs.lineDistanceOpacityStep,
+          LyricPreferences.defaultLineDistanceOpacityStep);
+      expect(prefs.lineDistanceOpacityFloor,
+          LyricPreferences.defaultLineDistanceOpacityFloor);
+      expect(storage.getBool('lyric_line_distance_opacity'), isNull);
+      expect(storage.getDouble('lyric_line_distance_opacity_step'), isNull);
+      expect(storage.getDouble('lyric_line_distance_opacity_floor'), isNull);
+    });
+
+    test('LineRenderer：距离倍率进入 targetAlpha 与输入缓存', () async {
+      final renderer = LineRenderer();
+      renderer.setLineState(
+        isActive: false,
+        scale: LyricLayout.inactiveScale,
+        blurActive: false,
+        distanceOpacityScale: 1.0,
+      );
+      for (int i = 0; i < 200; i++) {
+        renderer.tick(0.016);
+      }
+      expect(renderer.targetAlpha, closeTo(0.2, 1e-9));
+
+      // 5 个原始输入全不变，仅距离倍率变化：必须穿透输入缓存重算目标。
+      renderer.setLineState(
+        isActive: false,
+        scale: LyricLayout.inactiveScale,
+        blurActive: false,
+        distanceOpacityScale: 0.75,
+      );
+      for (int i = 0; i < 200; i++) {
+        renderer.tick(0.016);
+      }
+      expect(renderer.targetAlpha, closeTo(0.15, 1e-9));
+      expect(renderer.currentAlpha, closeTo(0.15, 1e-9));
+
+      // 上方已播行同样叠距离倍率。
+      renderer.setLineState(
+        isActive: false,
+        scale: LyricLayout.inactiveScale,
+        blurActive: false,
+        isAboveCurrent: true,
+        distanceOpacityScale: 0.75,
+      );
+      expect(renderer.targetAlpha, closeTo(0.5 * 0.75, 1e-9));
+
+      // 当前行距离 0（倍率 1.0）不受影响。
+      final active = LineRenderer();
+      active.setLineState(
+        isActive: true,
+        scale: LyricLayout.activeScale,
+        blurActive: false,
+        distanceOpacityScale: 1.0,
+      );
+      expect(active.targetAlpha, closeTo(1.0, 1e-9));
+    });
+
+    test('清晰 / 模糊主行与副行使用同一距离倍率且等亮', () async {
+      await prefs.setUseLineDistanceOpacity(true);
+      final p = LyricPreferences.instance;
+
+      // 默认跟随主行：模糊层有效 alpha == 清晰层目标 alpha。
+      for (final isAbove in <bool>[true, false]) {
+        for (final distance in <int>[0, 1, 2, 4]) {
+          final double scale = LyricLayout.lineDistanceOpacityScale(distance);
+          final double base = isAbove ? LyricLayout.aboveLineAlpha : LyricLayout.alphaBase;
+          final double blurAlpha =
+              LyricLayout.blurOpacityScaleFor(isAbove: isAbove, distance: distance) *
+                  LyricLayout.blurBakedAlpha;
+          expect(blurAlpha, closeTo(base * scale, 1e-9));
+
+          final double auxClear = LyricLayout.auxAlphaFor(
+            isPlayed: isAbove,
+            mainAlpha: base * scale,
+          );
+          final double auxBlur =
+              LyricLayout.blurAuxOpacityScaleFor(isAbove: isAbove, distance: distance) *
+                  LyricLayout.blurAuxBakedAlpha;
+          expect(auxBlur, closeTo(auxClear, 1e-9),
+              reason: 'isAbove=$isAbove distance=$distance 时副行清晰/模糊应等亮');
+        }
+      }
+
+      // 自定义副行亮度也必须乘距离倍率（且不依赖 mainAlpha）。
+      await p.setAuxFollowsMain(false);
+      await p.setAuxPlayedOpacity(0.4);
+      await p.setAuxUnplayedOpacity(0.2);
+      for (final isAbove in <bool>[true, false]) {
+        for (final distance in <int>[1, 2, 4]) {
+          final double scale = LyricLayout.lineDistanceOpacityScale(distance);
+          final double base = isAbove ? 0.4 : 0.2;
+          final double auxClear = LyricLayout.auxAlphaFor(
+            isPlayed: isAbove,
+            mainAlpha: 999.0,
+            distanceScale: scale,
+          );
+          expect(auxClear, closeTo(base * scale, 1e-9));
+          final double auxBlur =
+              LyricLayout.blurAuxOpacityScaleFor(isAbove: isAbove, distance: distance) *
+                  LyricLayout.blurAuxBakedAlpha;
+          expect(auxBlur, closeTo(base * scale, 1e-9));
+        }
+      }
+    });
+
+    test('开关关闭后模糊/副行倍率回到改造前数值', () async {
+      await prefs.setUseLineDistanceOpacity(false);
+      expect(LyricLayout.blurOpacityScaleFor(isAbove: true), closeTo(1.0, 1e-9));
+      expect(LyricLayout.blurOpacityScaleFor(isAbove: false, distance: 5),
+          closeTo(0.4, 1e-9));
+      expect(LyricLayout.blurOpacityScaleFor(isAbove: true, distance: 5),
+          closeTo(1.0, 1e-9));
+    });
   });
 }

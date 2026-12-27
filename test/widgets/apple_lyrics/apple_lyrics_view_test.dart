@@ -9,15 +9,19 @@
 /// 6. currentTimeMs 推进后 build 不崩溃（posY 变化由弹簧驱动，此处验证不崩溃）
 library;
 
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/apple_lyrics_view.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/duet_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/layout/lyric_ruby_layout.dart';
 import 'package:kupod_musicdisk/widgets/apple_lyrics/models/lyric_line.dart';
+import 'package:kupod_musicdisk/widgets/apple_lyrics/renderers/line_renderer.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -1625,6 +1629,238 @@ void main() {
       await sendWheel(tester, 100);
       expect(controller.isWaitingForAutoReturn, isTrue,
           reason: '松开 Shift 后滚轮应恢复歌词滚动');
+    });
+  });
+
+  group('AppleLyricsView 按行距渐隐', () {
+    const Color accent = Color(0xFF3366CC);
+
+    double targetAlphaAt(dynamic state, int index) =>
+        (state.lineRendererForTest(index) as LineRenderer?)?.targetAlpha ??
+        double.nan;
+
+    ui.Image makeBlurImage() {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawPaint(
+        ui.Paint()..color = const ui.Color(0xFFFFFFFF),
+      );
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(2, 2);
+      picture.dispose();
+      return image;
+    }
+
+    List<LyricLine> buildLines(int count) => <LyricLine>[
+          for (int i = 0; i < count; i++)
+            LyricLine(
+              startTime: i * 2000,
+              duration: 2000,
+              text: '第 $i 行',
+            ),
+        ];
+
+    Future<void> pumpView(
+      WidgetTester tester, {
+      required List<LyricLine> lines,
+      required int currentTimeMs,
+      bool useBlur = false,
+      void Function(dynamic state)? onMounted,
+    }) async {
+      tester.view.physicalSize = const Size(400, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final prefs = LyricPreferences.instance;
+      await prefs.setUseGaussianBlur(useBlur);
+      await prefs.setUseDynamicLyricColor(true);
+      await prefs.setUseAboveLinesPlayedColor(true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 600,
+              child: AppleLyricsView(
+                lines: lines,
+                currentTimeMs: currentTimeMs,
+                isPlaying: false,
+                forceDarkBackground: true,
+                accentColor: accent,
+              ),
+            ),
+          ),
+        ),
+      );
+      if (onMounted != null) {
+        onMounted(tester.state(find.byType(AppleLyricsView)));
+      }
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    testWidgets('清晰层按焦点距离衰减，参数变化即时生效且当前行不变', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      addTearDown(() => LyricPreferences.instance.reset());
+      await pumpView(tester, lines: buildLines(5), currentTimeMs: 2000);
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      expect(state.focusLineIndexForTest, 1);
+      expect(targetAlphaAt(state,1), closeTo(1.0, 1e-6),
+          reason: '当前行距离 0，倍率恒为 1');
+      expect(targetAlphaAt(state,0), closeTo(0.5 * 0.8, 1e-6),
+          reason: '上方 d1：aboveLineAlpha × 0.8');
+      expect(targetAlphaAt(state,2), closeTo(0.2 * 0.8, 1e-6),
+          reason: '下方 d1：alphaBase × 0.8');
+      expect(targetAlphaAt(state,3),
+          closeTo(0.2 * 0.64, 1e-6),
+          reason: '下方 d2：alphaBase × 0.8²');
+
+      final prefs = LyricPreferences.instance;
+      await prefs.setLineDistanceOpacityStep(0.5);
+      await prefs.setLineDistanceOpacityFloor(0.2);
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(targetAlphaAt(state,2), closeTo(0.2 * 0.5, 1e-6));
+      expect(targetAlphaAt(state,3), closeTo(0.2 * 0.25, 1e-6));
+      expect(targetAlphaAt(state,4), closeTo(0.2 * 0.2, 1e-6),
+          reason: 'd3 原始倍率 0.125 低于下限，应被 floor 0.2 托住');
+      expect(targetAlphaAt(state,0), closeTo(0.5 * 0.5, 1e-6));
+
+      await prefs.setUseLineDistanceOpacity(false);
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(targetAlphaAt(state,2), closeTo(0.2, 1e-6));
+      expect(targetAlphaAt(state,3), closeTo(0.2, 1e-6));
+      expect(targetAlphaAt(state,0), closeTo(0.5, 1e-6));
+    });
+
+    testWidgets('用户滚动查看期间关闭距离梯度，回弹归位后恢复', (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      addTearDown(() => LyricPreferences.instance.reset());
+      await pumpView(tester, lines: buildLines(10), currentTimeMs: 2000);
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      expect(targetAlphaAt(state, 2), closeTo(0.2 * 0.8, 1e-6));
+      expect(targetAlphaAt(state, 3), closeTo(0.2 * 0.64, 1e-6));
+
+      final dynamic controller = state.scrollControllerForTest;
+      controller.onUserScroll(-140.0);
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.isUserScrolling, isTrue);
+      expect(targetAlphaAt(state, 2), closeTo(0.2, 1e-6),
+          reason: '手指拖动浏览时关闭梯度，下方行恢复 alphaBase');
+      expect(targetAlphaAt(state, 3), closeTo(0.2, 1e-6));
+      expect(targetAlphaAt(state, 0), closeTo(0.5, 1e-6),
+          reason: '上方行也恢复 aboveLineAlpha');
+
+      controller.onUserScrollEnd();
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(controller.isWaitingForAutoReturn, isTrue);
+      expect(targetAlphaAt(state, 2), closeTo(0.2, 1e-6),
+          reason: '等待自动回弹期间继续保持无梯度');
+      expect(targetAlphaAt(state, 3), closeTo(0.2, 1e-6));
+
+      // 推过 5s 等待 + 自动回弹弹簧收敛，梯度恢复。
+      for (int i = 0; i < 300 && !(controller.isConverged as bool); i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(controller.isConverged, isTrue);
+      for (int i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(targetAlphaAt(state, 2), closeTo(0.2 * 0.8, 1e-6));
+      expect(targetAlphaAt(state, 3), closeTo(0.2 * 0.64, 1e-6));
+      expect(targetAlphaAt(state, 0), closeTo(0.5 * 0.8, 1e-6));
+    });
+
+    testWidgets('视觉焦点提前前进时，以焦点行而非音频当前行作为距离基准',
+        (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      addTearDown(() => LyricPreferences.instance.reset());
+      final lines = <LyricLine>[
+        const LyricLine(startTime: 0, duration: 1000, text: '行0'),
+        const LyricLine(startTime: 1000, duration: 1000, text: '行1'),
+        const LyricLine(startTime: 2600, duration: 2000, text: '行2'),
+        const LyricLine(startTime: 4600, duration: 1000, text: '行3'),
+        const LyricLine(startTime: 5600, duration: 1000, text: '行4'),
+      ];
+      await pumpView(tester, lines: lines, currentTimeMs: 2100);
+
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      expect(state.currentLineIndexForTest, 1);
+      expect(state.focusLineIndexForTest, 2,
+          reason: '行1 人声已结束且行2 视觉入场已开始，焦点应提前到行2');
+      // 锚点=2 时：行1 为上方 d1、行3 为下方 d1、行4 为下方 d2。
+      expect(targetAlphaAt(state,1), closeTo(0.5 * 0.8, 1e-6));
+      expect(targetAlphaAt(state,3), closeTo(0.2 * 0.8, 1e-6));
+      expect(targetAlphaAt(state,4),
+          closeTo(0.2 * 0.64, 1e-6));
+    });
+
+    testWidgets('模糊层使用相同距离倍率，调参只改合成 alpha 不重烘焙图片',
+        (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      addTearDown(() => LyricPreferences.instance.reset());
+      final draws = <({int? tint, double opacity})>[];
+      await pumpView(
+        tester,
+        lines: buildLines(5),
+        currentTimeMs: 4000,
+        useBlur: true,
+        onMounted: (dynamic state) {
+          state.lineBlurRendererForTest =
+              (int lineIndex, int blurLevel, DuetAlignment align) async =>
+                  makeBlurImage();
+          state.debugBlurDraws = draws;
+        },
+      );
+      final dynamic state = tester.state(find.byType(AppleLyricsView));
+      for (int i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      for (int i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+
+      expect(state.focusLineIndexForTest, 2);
+      expect(draws, hasLength(4), reason: '当前行上下各两行模糊层');
+      double drawOpacityFor(int lineIndex) {
+        // _cachedBlurLevels 按行号升序插入；当前行=2 时顺序为 0,1,3,4。
+        const order = <int>[0, 1, 3, 4];
+        return draws[order.indexOf(lineIndex)].opacity;
+      }
+
+      expect(drawOpacityFor(0), closeTo(0.5 * 0.64 / 0.5, 0.02));
+      expect(drawOpacityFor(1), closeTo(0.5 * 0.8 / 0.5, 0.02));
+      expect(drawOpacityFor(3), closeTo(0.2 * 0.8 / 0.5, 0.02));
+      expect(drawOpacityFor(4), closeTo(0.2 * 0.64 / 0.5, 0.02));
+      final ui.Image? beforeImage = state.lineBlurImageForTest(0);
+      expect(beforeImage, isNotNull);
+
+      final prefs = LyricPreferences.instance;
+      await prefs.setLineDistanceOpacityStep(0.5);
+      await prefs.setLineDistanceOpacityFloor(0.25);
+      draws.clear();
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump();
+      expect(drawOpacityFor(0), closeTo(0.5 * 0.25 / 0.5, 0.02));
+      expect(drawOpacityFor(1), closeTo(0.5 * 0.5 / 0.5, 0.02));
+      expect(drawOpacityFor(3), closeTo(0.2 * 0.5 / 0.5, 0.02));
+      expect(drawOpacityFor(4), closeTo(0.2 * 0.25 / 0.5, 0.02));
+      expect(
+        identical(state.lineBlurImageForTest(0), beforeImage),
+        isTrue,
+        reason: '调梯度只能改合成 opacity，不能重烘焙模糊图',
+      );
     });
   });
 }

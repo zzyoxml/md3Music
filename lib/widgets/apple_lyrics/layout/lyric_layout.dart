@@ -476,15 +476,20 @@ class LyricLayout {
   ///
   /// [isPlayed] 指该副行所属行是「已播（当前行 / 上方已播行）」还是
   /// 「未播（下方行）」。
+  /// [distanceScale] 为按行距渐隐倍率（默认 1.0）。跟随主行时由已含倍率的
+  /// [mainAlpha] 带入，避免二次相乘；副行自定义亮度不经过 `mainAlpha`，需在此
+  /// 显式乘距离倍率。
   static double auxAlphaFor({
     required bool isPlayed,
     required double mainAlpha,
+    double distanceScale = 1.0,
   }) {
     final prefs = LyricPreferences.instance;
     if (prefs.auxFollowsMain) return mainAlpha * translationOpacity;
-    return isPlayed
-        ? prefs.effectiveAuxPlayedAlpha
-        : prefs.effectiveAuxUnplayedAlpha;
+    return (isPlayed
+            ? prefs.effectiveAuxPlayedAlpha
+            : prefs.effectiveAuxUnplayedAlpha) *
+        distanceScale;
   }
 
   /// 离屏模糊图的烘焙 alpha（主行）。
@@ -718,6 +723,54 @@ class LyricLayout {
   /// 视觉权重对齐，同时仍弱于当前行（满 factor 的 `playedOpacity`）。
   static double get aboveLineAlpha => playedOpacity * 0.5;
 
+  // ============== 按行距透明度梯度 ==============
+
+  static const int _distanceOpacityMaxCachedDistance = 32;
+  static List<double> _distanceOpacityTable = const <double>[1.0];
+  static double _distanceOpacityCachedStep = -1.0;
+  static double _distanceOpacityCachedFloor = -1.0;
+
+  /// 按距当前行的行数返回附加透明度倍率。
+  ///
+  /// 当前行（distance=0）与开关关闭时恒为 1.0；其余距离为
+  /// `max(floor, step ^ distance)`。表只在 step/floor 变化时重建，
+  /// 逐帧只做 O(1) 查表，不调用 `pow`。
+  static double lineDistanceOpacityScale(int distance) {
+    final prefs = LyricPreferences.instance;
+    if (!prefs.useLineDistanceOpacity || distance <= 0) return 1.0;
+    _ensureDistanceOpacityTable(
+      step: prefs.lineDistanceOpacityStep,
+      floor: prefs.lineDistanceOpacityFloor,
+    );
+    if (distance >= _distanceOpacityTable.length) {
+      return _distanceOpacityTable[_distanceOpacityTable.length - 1];
+    }
+    return _distanceOpacityTable[distance];
+  }
+
+  static void _ensureDistanceOpacityTable({
+    required double step,
+    required double floor,
+  }) {
+    if (step == _distanceOpacityCachedStep &&
+        floor == _distanceOpacityCachedFloor) {
+      return;
+    }
+    final table = List<double>.filled(
+      _distanceOpacityMaxCachedDistance + 1,
+      floor,
+    );
+    table[0] = 1.0;
+    double value = 1.0;
+    for (int d = 1; d <= _distanceOpacityMaxCachedDistance; d++) {
+      value *= step;
+      table[d] = math.max(floor, value);
+    }
+    _distanceOpacityTable = table;
+    _distanceOpacityCachedStep = step;
+    _distanceOpacityCachedFloor = floor;
+  }
+
   /// 由行缩放求 factor（0~1）；`inactiveScale == activeScale` 时退化为 1.0，
   /// 与 WordRenderer.factor 同款分母保护，避免 LineRenderer 侧产生 NaN。
   static double factorFor(double scale) {
@@ -732,7 +785,8 @@ class LyricLayout {
   ///
   /// 目标 alpha：
   /// - 上方已播行 = [aboveLineAlpha]（= playedOpacity × 0.5）；
-  /// - 下方未播行 = [alphaBase]（= unplayedOpacity × 0.5）。
+  /// - 下方未播行 = [alphaBase]（= unplayedOpacity × 0.5）；
+  /// - 再乘 [distance] 对应的按行距渐隐倍率（distance=0 时为 1.0）。
   ///
   /// 烘焙图 alpha 恒为 [blurBakedAlpha]，故系数 = 目标 α ÷ 烘焙 α。
   ///
@@ -744,12 +798,43 @@ class LyricLayout {
   ///
   /// 只压暗不提亮：`Opacity` 上限为 1.0，目标 α 最大 0.5（= 烘焙 α）时系数到顶，
   /// 调高透明度不再叠加（清晰层仍会生效）；离屏模糊图仍不随偏好重烘焙。
-  static double blurOpacityScaleFor({required bool isAbove}) {
+  static double blurOpacityScaleFor({
+    required bool isAbove,
+    int distance = 0,
+  }) {
     final prefs = LyricPreferences.instance;
-    final double targetAlpha = isAbove
-        ? prefs.playedOpacity * 0.5
-        : prefs.unplayedOpacity * 0.5;
+    final double distanceScale = lineDistanceOpacityScale(distance);
+    final double targetAlpha = (isAbove
+            ? prefs.playedOpacity * 0.5
+            : prefs.unplayedOpacity * 0.5) *
+        distanceScale;
     return (targetAlpha / blurBakedAlpha).clamp(0.0, 1.0).toDouble();
+  }
+
+  /// 副行（翻译 / 罗马音）模糊层合成系数，与清晰层
+  /// [auxAlphaFor] 的有效 alpha 等亮。
+  ///
+  /// 副行跟随主行时目标 = 主行档位 × 0.5 × 距离倍率；自定义副行亮度时
+  /// 直接取该档位绝对值 × 距离倍率，与副行清晰层同口径。
+  static double blurAuxOpacityScaleFor({
+    required bool isAbove,
+    int distance = 0,
+  }) {
+    final prefs = LyricPreferences.instance;
+    final double distanceScale = lineDistanceOpacityScale(distance);
+    final double targetAlpha = prefs.auxFollowsMain
+        ? (isAbove
+                  ? prefs.playedOpacity * 0.5
+                  : prefs.unplayedOpacity * 0.5) *
+              translationOpacity *
+              distanceScale
+        : (isAbove
+                  ? prefs.effectiveAuxPlayedAlpha
+                  : prefs.effectiveAuxUnplayedAlpha) *
+              distanceScale;
+    return (targetAlpha / blurAuxBakedAlpha)
+        .clamp(0.0, 1.0)
+        .toDouble();
   }
 
   /// ATTACK 速度：当前字变亮指数渐变系数

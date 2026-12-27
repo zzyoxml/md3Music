@@ -1113,7 +1113,7 @@ class SettingsRepository {
 
   Future<bool> getDesktopLyricDoubleLine() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool('settings_dl_double_line') ?? false;
+    return prefs.getBool('settings_dl_double_line') ?? true;
   }
 
   Future<void> setDesktopLyricDoubleLine(bool v) async {
