@@ -143,7 +143,7 @@ class _PlayerCoverThemeState extends State<PlayerCoverTheme> {
   Widget build(BuildContext context) {
     final ThemeProvider? provider = context.watch<ThemeProvider?>();
     final String? url = context.select<PlayerProvider?, String?>(
-      (p) => p?.currentSong?.artworkUri,
+      (p) => colorArtworkUriFor(p?.currentSong),
     );
     final (data: ThemeData ambient, target: Brightness target) =
         ambientThemeOf(context);

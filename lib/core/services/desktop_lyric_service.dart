@@ -1344,7 +1344,7 @@ class DesktopLyricService {
       nowMs: DateTime.now().millisecondsSinceEpoch,
       isPlaying: player?.isPlaying ?? false,
     );
-    _pushLockScreenAccent(song?.artworkUri, prefs.useDynamicLyricColor);
+    _pushLockScreenAccent(colorArtworkUriFor(song), prefs.useDynamicLyricColor);
   }
 
   /// 异步提取封面主色并推送到原生锁屏界面（当前行「85% 白 + 15% 主色」混色）。

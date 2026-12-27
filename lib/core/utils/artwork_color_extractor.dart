@@ -2,11 +2,44 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:palette_generator/palette_generator.dart';
 
+import '../../data/models/song.dart';
+import '../../data/repositories/song_match_repository.dart';
 import '../services/local_artwork_cache.dart';
 import '../services/media_store_service.dart';
+import 'local_media_path.dart';
+
+/// 取色用的封面地址：与画面上显示的封面（`PlayerArtworkImage`）同源。
+///
+/// MediaStore 扫描的歌曲 `artworkUri` 是 `content://…/audio/albumart/<专辑 id>`，
+/// 指向的是图片而非音频，拿它解析不出内嵌封面；画面实际读的是歌曲文件，
+/// 所以取色也改从歌曲文件取（`local://<路径>`）。单曲开启「使用在线封面」时
+/// 用匹配到的在线封面。其余来源（网络、磁盘封面文件）原样返回。
+String? colorArtworkUriFor(Song? song) {
+  if (song == null) return null;
+  final String uri = song.artworkUri ?? '';
+  final bool embedded = uri.startsWith('local://');
+  if (!embedded &&
+      !uri.startsWith('content://') &&
+      (uri.isNotEmpty || song.isOnline)) {
+    return song.artworkUri;
+  }
+  final String? path = normalizeLocalMediaPath(embedded ? uri : song.localPath);
+  if (path == null || path.contains('://')) return song.artworkUri;
+  final SongMatchInfo? match = SongMatchRepository().get('local_$path');
+  final String? online = match?.artworkUri;
+  if (match != null &&
+      match.isMatched &&
+      match.preferOnlineCover &&
+      online != null &&
+      online.isNotEmpty) {
+    return online;
+  }
+  return 'local://$path';
+}
 
 /// 从专辑封面提取单个主色调，供歌词「动态字体颜色」、全局「封面动态取色」等场景使用。
 ///
@@ -81,23 +114,45 @@ class ArtworkColorExtractor {
     try {
       if (url.startsWith('http://') || url.startsWith('https://')) {
         final provider = CachedNetworkImageProvider(url);
-        return await PaletteGenerator.fromImageProvider(
+        return await _generatePalette(
           maxDecodeWidth == null
               ? provider
               : ResizeImage(provider, width: maxDecodeWidth),
-          maximumColorCount: 12,
         );
       }
       // 本地封面：统一「读字节 → ResizeImage(MemoryImage) → PaletteGenerator」
       final bytes = await loadArtworkBytes(url);
       if (bytes == null) return null;
-      return await PaletteGenerator.fromImageProvider(
+      return await _generatePalette(
         ResizeImage(MemoryImage(bytes), width: 480),
-        maximumColorCount: 12,
       );
     } catch (_) {
       return null;
     }
+  }
+
+  /// 默认过滤器会丢掉整段橘棕色（避开肤色）。封面只剩灰暗颜色时，
+  /// 橘棕就是它唯一的彩色（木椅、夕阳等），此时不过滤再取一次。
+  static Future<PaletteGenerator> _generatePalette(
+    ImageProvider provider,
+  ) async {
+    final palette = await PaletteGenerator.fromImageProvider(
+      provider,
+      maximumColorCount: 12,
+    );
+    if (palette.colors.any(_isAccent)) return palette;
+    final unfiltered = await PaletteGenerator.fromImageProvider(
+      provider,
+      maximumColorCount: 12,
+      filters: const [],
+    );
+    return unfiltered.colors.any(_isAccent) ? unfiltered : palette;
+  }
+
+  /// 可作主色：不过灰、不过暗、不过亮。
+  static bool _isAccent(Color color) {
+    final hsl = HSLColor.fromColor(color);
+    return hsl.saturation >= 0.15 && hsl.lightness > 0.1 && hsl.lightness < 0.92;
   }
 
   /// 读取本地封面字节；无法解析 / 文件不存在 / 无内嵌封面时返回 null。
@@ -108,7 +163,8 @@ class ArtworkColorExtractor {
       // local://<filePath>：音频文件内嵌封面
       final path = url.substring('local://'.length);
       if (path.isEmpty) return null;
-      return LocalArtworkCache().getArtwork(path);
+      return await LocalArtworkCache().getArtwork(path) ??
+          await _matchedArtworkBytes(path);
     }
     if (url.startsWith('content://')) {
       // content://media/...（MediaStore albumArtUri）：先解析真实路径再读内嵌封面
@@ -127,6 +183,23 @@ class ArtworkColorExtractor {
     return null;
   }
 
+  /// 歌曲没有内嵌封面时，画面会退到匹配到的在线封面，取色跟着用同一张。
+  static Future<Uint8List?> _matchedArtworkBytes(String path) async {
+    final match = SongMatchRepository().get(
+      'local_${normalizeLocalMediaPath(path)}',
+    );
+    final online = match?.artworkUri;
+    if (match == null || !match.isMatched || online == null || online.isEmpty) {
+      return null;
+    }
+    try {
+      final file = await DefaultCacheManager().getSingleFile(online);
+      return await file.readAsBytes();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 对 [PaletteGenerator] 候选色做过滤 + 饱和度/明度归一化，
   /// 命中合格候选即写入缓存并返回；全部不合格返回 null。
   ///
@@ -134,10 +207,8 @@ class ArtworkColorExtractor {
   static Color? _analyzePalette(PaletteGenerator palette, String url) {
     // palette.colors 按像素占比降序，取第一个合格的候选作为主色
     for (final c in palette.colors) {
-      final hsl = HSLColor.fromColor(c);
-      if (hsl.saturation >= 0.15 &&
-          hsl.lightness > 0.1 &&
-          hsl.lightness < 0.92) {
+      if (_isAccent(c)) {
+        final hsl = HSLColor.fromColor(c);
         // 饱和度温和归一化（0.55~0.9），低饱和封面避免灰扑扑、过高避免刺眼
         // 明度归一化到亮区间（0.6~0.85）：歌词文字在深色背景上需要足够亮，
         // 与流光背景（背景需要深色层次）不同，这里不允许取到过暗的提取色
