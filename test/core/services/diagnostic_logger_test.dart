@@ -116,7 +116,7 @@ void main() {
     expect(content, contains('[ERROR] error-line'));
   });
 
-  test('后台不排盘，回到前台补刷一次', () async {
+  test('后台不立即写盘，回到前台补刷一次', () async {
     await DiagnosticLogger.instance.init(dir: tempDir);
     // 清掉 init 自身那条日志，让后续断言只针对本次新增
     await DiagnosticLogger.instance.flush();
@@ -129,7 +129,7 @@ void main() {
     expect(
       await file.readAsString(),
       isNot(contains('held-while-paused')),
-      reason: '后台期间不得排盘写入',
+      reason: '后台期间不得立即写入',
     );
 
     DiagnosticLogger.instance
@@ -140,5 +140,28 @@ void main() {
       contains('held-while-paused'),
       reason: '回到前台必须补刷，后台攒下的日志不能丢',
     );
+  });
+
+  test('後台日誌延遲落盤，不必等回到前台', () async {
+    await DiagnosticLogger.instance.init(
+      dir: tempDir,
+      suspendedFlushDelay: const Duration(milliseconds: 400),
+    );
+    final file = File('${tempDir.path}/app.log');
+    // init 已排了一次前台刷盤；回前台會撤掉它，之後只剩後台的定時器。
+    DiagnosticLogger.instance
+        .didChangeAppLifecycleState(AppLifecycleState.paused);
+    DiagnosticLogger.instance
+        .didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await DiagnosticLogger.instance.flush();
+    DiagnosticLogger.instance
+        .didChangeAppLifecycleState(AppLifecycleState.paused);
+
+    DiagnosticLogger.instance.i('background-line');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await file.readAsString(), isNot(contains('background-line')));
+
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    expect(await file.readAsString(), contains('background-line'));
   });
 }

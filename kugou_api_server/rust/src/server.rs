@@ -206,6 +206,39 @@ fn session_dev() -> String {
     DeviceConfig::instance().get_server_dev().to_uppercase()
 }
 
+/// 確認現有服務可連線的時限。
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// 等待 listener 執行緒結束的時限；逾時就放手，不讓啟停流程永久卡住。
+const LISTENER_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 執行緒還活著不代表仍能接受連線，以實際連線為準。
+fn accepts_connections(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, PROBE_TIMEOUT).is_ok()
+}
+
+/// 在時限內關停一個服務。逾時的執行緒留在背景自行結束，不影響新服務改綁其他埠號。
+fn shut_down(running: RunningServer) {
+    let RunningServer {
+        port,
+        stop,
+        server,
+        listener_thread,
+        ..
+    } = running;
+    stop.store(true, Ordering::SeqCst);
+    server.unblock();
+    let deadline = Instant::now() + LISTENER_EXIT_TIMEOUT;
+    while !listener_thread.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !listener_thread.is_finished() {
+        log::warn!("[server] listener on port {port} did not exit in time; detaching it");
+    } else if listener_thread.join().is_err() {
+        log::warn!("[server] listener on port {port} panicked during stop");
+    }
+}
+
 /// Start the HTTP server on 127.0.0.1.
 ///
 /// - `port == 0`：随机挑选 [10000, 60000] 内的端口（避开系统保留端口与常用
@@ -219,14 +252,13 @@ pub fn start(port: u16, data_dir: String) -> Option<u16> {
         if active.generation == state.generation
             && !active.stop.load(Ordering::SeqCst)
             && !active.listener_thread.is_finished()
+            && accepts_connections(active.port)
         {
             return Some(active.port);
         }
     }
     if let Some(stale) = state.active.take() {
-        stale.stop.store(true, Ordering::SeqCst);
-        stale.server.unblock();
-        let _ = stale.listener_thread.join();
+        shut_down(stale);
     }
     let _ = DATA_DIR.set(data_dir.clone());
     let _ = DeviceConfig::instance().load_cached(&data_dir);
@@ -278,22 +310,14 @@ fn random_port() -> u16 {
 }
 
 pub fn stop() {
-    // Hold the lifecycle lock through listener join so a concurrent start cannot
-    // bind a new generation while the old listener still owns its socket.
-    let mut state = server_state();
-    state.generation = state.generation.wrapping_add(1);
-    if let Some(active) = state.active.take() {
-        let RunningServer {
-            stop,
-            server,
-            listener_thread,
-            ..
-        } = active;
-        stop.store(true, Ordering::SeqCst);
-        server.unblock();
-        if let Err(error) = listener_thread.join() {
-            eprintln!("[server] listener thread panicked during stop: {error:?}");
-        }
+    // 只在取出服務時持鎖：關停要等執行緒結束，期間不能擋住 start / is_running。
+    let active = {
+        let mut state = server_state();
+        state.generation = state.generation.wrapping_add(1);
+        state.active.take()
+    };
+    if let Some(active) = active {
+        shut_down(active);
     }
 }
 
@@ -1168,5 +1192,51 @@ mod request_capacity_tests {
         assert!(peak_media.load(Ordering::Acquire) <= MEDIA_LIMIT);
         assert_eq!(requests.load(Ordering::Acquire), 0);
         assert_eq!(media.load(Ordering::Acquire), 0);
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// 模擬失聯的服務：listener 執行緒不會結束，記錄的埠號也連不上。
+    fn install_unresponsive_server() -> (u16, mpsc::Sender<()>) {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let (release, blocked) = mpsc::channel::<()>();
+        let mut state = server_state();
+        state.generation = state.generation.wrapping_add(1);
+        state.active = Some(RunningServer {
+            generation: state.generation,
+            port,
+            stop: Arc::new(AtomicBool::new(false)),
+            server: Arc::new(Server::http("127.0.0.1:0").unwrap()),
+            listener_thread: std::thread::spawn(move || {
+                let _ = blocked.recv();
+            }),
+        });
+        (port, release)
+    }
+
+    // 共用同一份全域狀態，兩個情境放在同一個測試內依序執行。
+    #[test]
+    fn unresponsive_server_is_replaced_and_stop_is_bounded() {
+        let data_dir = std::env::temp_dir().to_string_lossy().into_owned();
+
+        let (dead_port, _release) = install_unresponsive_server();
+        let port = start(0, data_dir.clone()).expect("a new server starts");
+        assert_ne!(port, dead_port);
+        assert!(accepts_connections(port));
+        assert_eq!(start(0, data_dir), Some(port), "a healthy server is reused");
+        stop();
+        assert!(!is_running());
+
+        let (_, _release) = install_unresponsive_server();
+        let started = Instant::now();
+        stop();
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(!is_running());
     }
 }

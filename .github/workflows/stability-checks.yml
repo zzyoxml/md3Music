@@ -101,6 +101,7 @@ jobs:
         run: >-
           flutter test --reporter expanded --concurrency=1
           test/services/local_server_lifecycle_test.dart
+          test/core/services/diagnostic_logger_test.dart
           test/services/kugou_api_inflight_lifecycle_test.dart
           test/services/kugou_api/kugou_api_client_test.dart
           test/services/kugou_api/kugou_models_test.dart

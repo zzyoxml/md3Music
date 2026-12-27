@@ -3,14 +3,20 @@ import 'dart:async';
 enum LocalServerState { starting, ready, failed, stopping, stopped }
 
 /// 串行运行native启停操作；单项失败不会让后续操作失去执行机会。
+///
+/// native 呼叫無法中斷，因此以 [run] 的時限放行：逾時的操作以 [TimeoutException]
+/// 收場、結果丟棄，佇列繼續執行下一項。
 class AsyncSerialQueue {
   Future<void> _tail = Future<void>.value();
 
-  Future<T> run<T>(Future<T> Function() action) {
+  Future<T> run<T>(
+    Future<T> Function() action, {
+    required Duration timeout,
+  }) {
     final result = Completer<T>();
     _tail = _tail.then((_) async {
       try {
-        result.complete(await action());
+        result.complete(await action().timeout(timeout));
       } catch (error, stackTrace) {
         result.completeError(error, stackTrace);
       }

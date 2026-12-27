@@ -31,7 +31,7 @@ enum DiagnosticLogLevel {
 ///
 /// 滚动策略：单文件默认 512KB，备份默认 2 份（app.log.1 / app.log.2），
 /// 总量上限约 1.5MB，永不膨胀。写入为批量刷盘（有新增日志后 2 秒、或缓冲超 8KB），
-/// **空闲时不排盘、后台/熄屏时不写盘**（回到前台补刷一次），不阻塞主线程；
+/// **空闲时不排盘、后台/熄屏时最多每 30 秒写一次**（回到前台补刷一次），不阻塞主线程；
 /// 写入失败一律静默，诊断功能不得影响主流程。
 class DiagnosticLogger with WidgetsBindingObserver {
   DiagnosticLogger._();
@@ -57,18 +57,23 @@ class DiagnosticLogger with WidgetsBindingObserver {
   /// 即便一条日志都没有也每 2 秒醒一次 CPU（AGENTS.md §10.4.6）。
   static const Duration _flushDelay = Duration(seconds: 2);
 
+  /// 後台/熄屏時的刷盤延遲。同樣只在有新日誌時排單次定時器；行程在後台被系統
+  /// 回收時，最多只遺失這段時間的日誌。
+  static const Duration defaultSuspendedFlushDelay = Duration(seconds: 30);
+
   bool _initialized = false;
   Directory? _logDir;
   IOSink? _sink;
   int _currentSize = 0;
   int _maxFileSize = defaultMaxFileSize;
   int _maxFileCount = defaultMaxFileCount;
+  Duration _suspendedFlushDelay = defaultSuspendedFlushDelay;
   final StringBuffer _pending = StringBuffer();
 
   /// 待执行的延迟刷盘（单次）。非空表示"已排盘，新日志合并进同一次"。
   Timer? _flushTimer;
 
-  /// App 是否处于后台/熄屏：此时不再排盘，回到前台补刷一次。
+  /// App 是否处于后台/熄屏：此时拉长刷盘间隔，回到前台补刷一次。
   bool _appSuspended = false;
 
   Future<void>? _activeFlush;
@@ -82,16 +87,18 @@ class DiagnosticLogger with WidgetsBindingObserver {
   /// [dir] 仅测试注入用；生产默认
   /// `getApplicationSupportDirectory()/diagnostic_logs`
   /// （Android 上等价于 Kotlin 的 filesDir，原生崩溃文件同目录，见计划文档 1.4）。
-  /// [maxFileSize] / [maxFileCount] 仅测试注入小值用。
+  /// [maxFileSize] / [maxFileCount] / [suspendedFlushDelay] 仅测试注入小值用。
   Future<void> init({
     Directory? dir,
     int maxFileSize = defaultMaxFileSize,
     int maxFileCount = defaultMaxFileCount,
+    Duration suspendedFlushDelay = defaultSuspendedFlushDelay,
   }) async {
     if (_initialized) return;
     _initialized = true;
     _maxFileSize = maxFileSize;
     _maxFileCount = maxFileCount;
+    _suspendedFlushDelay = suspendedFlushDelay;
     try {
       // Web 无本地文件系统，跳过（入口侧同样有守卫）
       if (kIsWeb) return;
@@ -190,16 +197,16 @@ class DiagnosticLogger with WidgetsBindingObserver {
   }
 
   /// 排一次延迟刷盘（幂等合并）：已有待刷任务时不叠加；
-  /// 空闲时不留定时器；后台/熄屏期间不再新排（回到前台补刷一次）。
+  /// 空闲时不留定时器；后台/熄屏期间改用较长的间隔（回到前台补刷一次）。
   void _scheduleFlush() {
-    if (_flushTimer != null || _appSuspended) return;
-    _flushTimer = Timer(_flushDelay, () {
+    if (_flushTimer != null) return;
+    _flushTimer = Timer(_appSuspended ? _suspendedFlushDelay : _flushDelay, () {
       _flushTimer = null;
       unawaited(flush());
     });
   }
 
-  /// 后台/熄屏不排盘（已排的那次放它走完），回到前台补刷一次，
+  /// 后台/熄屏放慢刷盘（已排的那次放它走完），回到前台撤掉长定时器并补刷一次，
   /// 保证后台期间攒下的日志不会丢。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -207,6 +214,8 @@ class DiagnosticLogger with WidgetsBindingObserver {
     if (suspended == _appSuspended) return;
     _appSuspended = suspended;
     if (!suspended) {
+      _flushTimer?.cancel();
+      _flushTimer = null;
       unawaited(flush());
     }
   }

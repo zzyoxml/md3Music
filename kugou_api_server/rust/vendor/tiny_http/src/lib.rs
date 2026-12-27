@@ -422,12 +422,19 @@ impl Iterator for IncomingRequests<'_> {
     }
 }
 
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.close.store(true, Relaxed);
-        // Connect briefly to ourselves to unblock the accept thread
+/// Local patch: every wait in `Drop` is bounded. An unresponsive loopback must not be able to
+/// block the caller forever.
+const WAKE_ATTEMPTS: u32 = 4;
+const WAKE_CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const ACCEPT_EXIT_TIMEOUT: Duration = Duration::from_millis(250);
+
+impl Server {
+    /// Connect briefly to ourselves to unblock the accept thread.
+    fn wake_accept_thread(&self) {
         let maybe_stream = match &self.listening_addr {
-            ListenAddr::IP(addr) => TcpStream::connect(addr).map(Connection::from),
+            ListenAddr::IP(addr) => {
+                TcpStream::connect_timeout(addr, WAKE_CONNECT_TIMEOUT).map(Connection::from)
+            }
             #[cfg(unix)]
             ListenAddr::Unix(addr) => {
                 // TODO: use connect_addr when its stabilized.
@@ -438,9 +445,30 @@ impl Drop for Server {
         if let Ok(stream) = maybe_stream {
             let _ = stream.shutdown(Shutdown::Both);
         }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.close.store(true, Relaxed);
 
         if let Some(accept_thread) = self.accept_thread.take() {
-            let _ = accept_thread.join();
+            for _ in 0..WAKE_ATTEMPTS {
+                if accept_thread.is_finished() {
+                    break;
+                }
+                self.wake_accept_thread();
+                let deadline = std::time::Instant::now() + ACCEPT_EXIT_TIMEOUT;
+                while !accept_thread.is_finished() && std::time::Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if accept_thread.is_finished() {
+                let _ = accept_thread.join();
+            } else {
+                // Detach it: `close` is set, so it exits and releases the port on its next wake-up.
+                log::warn!("accept thread did not exit in time; detaching it");
+            }
         }
 
         #[cfg(unix)]
