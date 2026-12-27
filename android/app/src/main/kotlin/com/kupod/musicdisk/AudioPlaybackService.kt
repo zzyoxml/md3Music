@@ -207,6 +207,8 @@ class AudioPlaybackService : Service() {
         }
 
         private fun submitPlaybackState(context: Context, state: PlaybackState) {
+            // 必须先于服务启动：启动被系统拒绝时，被划掉的 1001 仍要能恢复并承载前台。
+            if (state.isPlaying) AudioPlayer.onPlaybackRequested()
             instance?.let {
                 pendingState = null
                 it.applyPlaybackState(state)
@@ -2905,7 +2907,6 @@ class AudioPlaybackService : Service() {
             pausedAtMs = 0L
             acquireWakeLock(this)
             PlaybackRecovery.markPlaying(this)
-            AudioPlayer.onPlaybackRequested()
         } else {
             releaseWakeLock()
             PlaybackRecovery.clear(this)
