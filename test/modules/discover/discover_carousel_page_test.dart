@@ -15,6 +15,8 @@ import 'package:kupod_musicdisk/core/glass/glass_localizations.dart';
 import 'package:kupod_musicdisk/data/models/song.dart';
 import 'package:kupod_musicdisk/modules/discover/discover_page.dart';
 import 'package:kupod_musicdisk/modules/discover/discover_sections.dart';
+import 'package:kupod_musicdisk/modules/discover/discover_skeleton.dart'
+    show DiscoverSectionPanel;
 import 'package:kupod_musicdisk/providers/car_mode_provider.dart';
 import 'package:kupod_musicdisk/providers/device_provider.dart';
 import 'package:kupod_musicdisk/providers/favorites_provider.dart';
@@ -26,6 +28,7 @@ import 'package:kupod_musicdisk/providers/tab_config_provider.dart';
 import 'package:kupod_musicdisk/providers/theme_provider.dart';
 import 'package:kupod_musicdisk/services/kugou_api/kugou_models.dart';
 import 'package:kupod_musicdisk/widgets/discover_song_card.dart';
+import 'package:kupod_musicdisk/widgets/song_list_item.dart';
 
 class _FakeKugou extends KugouProvider {
   _FakeKugou() : super(registerDeviceOnStart: false);
@@ -150,6 +153,98 @@ void main() {
     // release 静默空白），轮播在场且首区块卡片渲染
     expect(find.byType(PageView), findsWidgets);
     expect(find.byType(DiscoverSongCard), findsWidgets);
+
+    // 收尾：页面 init 会经 apiClient 发若干真实请求（假 provider 未拦住的
+    // 路径，如私人 FM / 新碟区块），每个在 LocalServerLifecycle 起 8s 等待
+    // 计时器（连接错误后还会补发）。循环泵过虚拟时间让这些计时器全部落地，
+    // 否则 _verifyInvariants 判「Timer still pending」。
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(seconds: 9));
+    }
+  });
+
+  testWidgets('整行区块点标题行空白处即可进入二级页', (tester) async {
+    tester.view.physicalSize = const Size(420, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var config = const DiscoverSectionConfig(hidden: {});
+    for (final s in [
+      DiscoverSection.personalFm,
+      DiscoverSection.daily,
+      DiscoverSection.newSongs,
+      DiscoverSection.newAlbums,
+      DiscoverSection.homeDiscover,
+    ]) {
+      config = config.withSize(s, DiscoverSectionSize.full);
+    }
+    await config.save();
+    // 自建实例便于 dispose：部分 provider 构造即起周期 Timer（如 DeviceProvider），
+    // 不 dispose 会在 _verifyInvariants 判「Timer still pending」。
+    final kugou = _FakeKugou();
+    final player = _FakePlayer();
+    final carMode = CarModeProvider();
+    final favorites = FavoritesProvider(syncOnStart: false);
+    final localFavorites = LocalFavoritesProvider();
+    final device = DeviceProvider();
+    final grid = GridColumnsProvider();
+    final theme = ThemeProvider();
+    final tabs = TabConfigProvider();
+    addTearDown(() {
+      kugou.dispose();
+      player.dispose();
+      carMode.dispose();
+      favorites.dispose();
+      localFavorites.dispose();
+      device.dispose();
+      grid.dispose();
+      theme.dispose();
+      tabs.dispose();
+    });
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider<KugouProvider>.value(value: kugou),
+          ChangeNotifierProvider<PlayerProvider>.value(value: player),
+          ChangeNotifierProvider<CarModeProvider>.value(value: carMode),
+          ChangeNotifierProvider<FavoritesProvider>.value(value: favorites),
+          ChangeNotifierProvider<LocalFavoritesProvider>.value(
+            value: localFavorites,
+          ),
+          ChangeNotifierProvider<DeviceProvider>.value(value: device),
+          ChangeNotifierProvider<GridColumnsProvider>.value(value: grid),
+          ChangeNotifierProvider<ThemeProvider>.value(value: theme),
+          ChangeNotifierProvider<TabConfigProvider>.value(value: tabs),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: const [GlassUiLocalizations.delegate],
+          home: const DiscoverPage(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // 歌曲行（按压底色的范围）左右贴齐区块外框。
+    final row = find.byType(SongListItem).first;
+    final panel = tester.getRect(find
+        .descendant(
+          of: find.ancestor(
+              of: row, matching: find.byType(DiscoverSectionPanel)),
+          matching: find.byType(Material),
+        )
+        .first);
+    final ink = tester.getRect(
+        find.descendant(of: row, matching: find.byType(InkWell)).first);
+    expect(ink.left, panel.left);
+    expect(ink.right, panel.right);
+
+    // 标题行正中：离标题文字与右侧「›」都很远，过去点这里没有反应。
+    final title = tester.getRect(find.text('每日推荐'));
+    final more = tester.getRect(find.byTooltip('查看全部每日推荐'));
+    await tester.tapAt(Offset(more.left - 40, title.center.dy));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byType(DailyRecommendDetailPage), findsOneWidget);
 
     // 收尾：页面 init 会经 apiClient 发若干真实请求（假 provider 未拦住的
     // 路径，如私人 FM / 新碟区块），每个在 LocalServerLifecycle 起 8s 等待

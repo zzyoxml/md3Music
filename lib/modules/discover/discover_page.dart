@@ -821,6 +821,11 @@ class _DiscoverPageState extends State<DiscoverPage>
           final albums = briefs.map((brief) => brief.toAlbum()).toList();
           final firstId = firstIndexById([for (final album in albums) album.id]);
           final cardUi = _sectionConfig.cardUiFor(DiscoverSection.newAlbums);
+          void openDetail() => _openSectionDetail(
+                context,
+                _newAlbumMoreKey,
+                (_) => const NewAlbumBrowsePage(),
+              );
           return DiscoverSectionFadeSwap(
               title: '新碟上架',
               loading: _loadingSections.contains(DiscoverSection.newAlbums) &&
@@ -830,16 +835,13 @@ class _DiscoverPageState extends State<DiscoverPage>
                   : const DiscoverAlbumGridSkeleton(),
               content: _SectionBlock(
                 title: '新碟上架',
+                onOpen: openDetail,
                 trailing: KeyedSubtree(
                   key: _newAlbumMoreKey,
                   child: AppIconButton(
                     // a11y: 区块「查看更多」入口缺名字。
                     tooltip: '查看全部新碟上架',
-                    onPressed: () => _openSectionDetail(
-                      context,
-                      _newAlbumMoreKey,
-                      (_) => const NewAlbumBrowsePage(),
-                    ),
+                    onPressed: openDetail,
                     icon: const Icon(Icons.chevron_right),
                   ),
                 ),
@@ -855,6 +857,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                             // 参差不齐（用户指出过）。完整列表在标题右侧「›」里。
                             maxItems: 4,
                             columns: 1,
+                            edgeToEdge: true,
                             // 行尾收藏按钮：与歌曲行的红心同规格（44 触控盒、18 图标、
                             // 已收藏用 error 色实心）。状态走本地缓存，列表不为画一颗心
                             // 去请求服务端。
@@ -1291,20 +1294,18 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 与卡片化之前的形态一致：[SongListItem] 自带正在播高亮、收藏与更多菜单；
   /// 右侧只留收藏，时长对「挑几首听」没有参考价值。
   Widget _buildSongRows(List<Song> songs, {required ValueChanged<int> onTap}) {
-    return Padding(
-      // SongListItem 自带 horizontal 10 的内边距，补 6 凑成与其他区块一致的 16dp 页边距。
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Column(
-        children: [
-          for (var i = 0; i < songs.length; i++)
-            SongListItem(
-              song: songs[i],
-              showDuration: false,
-              trailingActions: SongTrailingActions.favoriteOnly,
-              onTap: () => onTap(i),
-            ),
-        ],
-      ),
+    return Column(
+      children: [
+        for (var i = 0; i < songs.length; i++)
+          SongListItem(
+            song: songs[i],
+            showDuration: false,
+            trailingActions: SongTrailingActions.favoriteOnly,
+            // 16dp 页边距放在行内，按压底色才能左右贴齐区块外框。
+            horizontalPadding: AppSpacing.lg,
+            onTap: () => onTap(i),
+          ),
+      ],
     );
   }
 
@@ -1339,6 +1340,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 ? const SizedBox.shrink()
                 : _SectionBlock(
                     title: '每日推荐',
+                    onOpen: openDetail,
                     trailing: KeyedSubtree(
                       key: _dailyMoreKey,
                       child: cardUi
@@ -1412,6 +1414,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 ? const SizedBox.shrink()
                 : _SectionBlock(
                     title: '刷歌推荐',
+                    onOpen: openDetail,
                     trailing: KeyedSubtree(
                       key: _homeDiscoverMoreKey,
                       child: cardUi
@@ -1473,6 +1476,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 ? const SizedBox.shrink()
                 : _SectionBlock(
                     title: '新歌速递',
+                    onOpen: openDetail,
                     trailing: KeyedSubtree(
                       key: _newSongMoreKey,
                       child: cardUi
@@ -1541,6 +1545,7 @@ class _DiscoverPageState extends State<DiscoverPage>
                 ? const SizedBox.shrink()
                 : _SectionBlock(
                     title: '概念新歌速递',
+                    onOpen: openDetail,
                     trailing: KeyedSubtree(
                       key: _conceptNewSongMoreKey,
                       child: cardUi
@@ -1680,6 +1685,7 @@ class _DiscoverPageState extends State<DiscoverPage>
         );
     return _SectionBlock(
       title: card.title,
+      onOpen: openDetail,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -2917,10 +2923,14 @@ Widget _buildInlineEmpty(BuildContext context, String text) {
 
 /// 发现页区块容器：标题行 + 内容。
 /// 标题行右侧可放额外 widget（如"查看更多"按钮）。
+///
+/// 整条标题行（含内边距）都是进入二级页的热区，不必点准右侧的「›」；
+/// 行内按钮在命中测试里更靠内层，仍各自响应自己的点击。
 class _SectionBlock extends StatelessWidget {
   const _SectionBlock({
     required this.title,
     required this.child,
+    required this.onOpen,
     this.trailing,
   });
 
@@ -2928,33 +2938,46 @@ class _SectionBlock extends StatelessWidget {
   final Widget child;
   final Widget? trailing;
 
+  /// 点标题行进入该区块的二级页，与 [trailing] 的「›」同一入口。
+  final VoidCallback onOpen;
+
   @override
   Widget build(BuildContext context) {
     final tt = Theme.of(context).textTheme;
     return DiscoverSectionPanel(child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          // 区块之间的分组由 [DiscoverSectionPanel] 的底色与外边距承担，
-          // 标题内边距与骨架共用同一份。
-          padding: DiscoverSectionPanel.titlePadding,
-          child: Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-                  child: Text(
-                    title,
-                    style: tt.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+        InkWell(
+          onTap: onOpen,
+          // 「›」已是独立的焦点停点与语义按钮：这里只放大触控热区，
+          // 不给 TV 方向键和读屏多加一个重复入口。
+          canRequestFocus: false,
+          excludeFromSemantics: true,
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(discoverTileRadius(DiscoverSectionSize.full)),
+          ),
+          child: Padding(
+            // 区块之间的分组由 [DiscoverSectionPanel] 的底色与外边距承担，
+            // 标题内边距与骨架共用同一份。
+            padding: DiscoverSectionPanel.titlePadding,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                    child: Text(
+                      title,
+                      style: tt.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-              ),
-              ?trailing,
-            ],
+                ?trailing,
+              ],
+            ),
           ),
         ),
         child,

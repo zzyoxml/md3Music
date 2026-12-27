@@ -21,7 +21,11 @@ class CompactAlbumGrid extends StatelessWidget {
     this.maxItems = 6,
     this.columns,
     this.favoriteBuilder,
-  });
+    this.edgeToEdge = false,
+  }) : assert(!edgeToEdge || columns == 1, 'edgeToEdge 只用于单列');
+
+  /// 单列时让按压底色左右贴齐容器边缘；封面与文字的位置不变。
+  final bool edgeToEdge;
 
   final List<Album> albums;
   final ValueChanged<int> onTap;
@@ -77,7 +81,10 @@ class CompactAlbumGrid extends StatelessWidget {
           }
           rows.add(
             Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
+              padding: edgeToEdge
+                  ? const EdgeInsets.only(bottom: AppSpacing.sm)
+                  : const EdgeInsets.fromLTRB(
+                      AppSpacing.lg, 0, AppSpacing.lg, AppSpacing.sm),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: cells,
@@ -115,9 +122,14 @@ class CompactAlbumGrid extends StatelessWidget {
     );
     final row = InkWell(
       onTap: () => onTap(index),
-      borderRadius: AppRadius.mdAll,
+      borderRadius: edgeToEdge ? null : AppRadius.mdAll,
       child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.xs),
+        padding: edgeToEdge
+            ? const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg + AppSpacing.xs,
+                vertical: AppSpacing.xs,
+              )
+            : const EdgeInsets.all(AppSpacing.xs),
         child: Row(
           children: [
             ClipRRect(

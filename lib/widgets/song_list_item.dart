@@ -137,7 +137,12 @@ class SongListItem extends StatelessWidget {
     this.onLongPress,
     this.onSelectToggle,
     this.onContextMenuOverride,
+    this.horizontalPadding = 10,
   });
+
+  /// 行内左右边距。整行热区与按压底色包含这段边距，宿主想让底色贴齐容器边缘时
+  /// 加大它，而不是在行外再套 Padding（那样底色会跟着内缩）。
+  final double horizontalPadding;
 
   /// 菜单头信息徽章的 privilege/lite 拉取函数。
   ///
@@ -766,7 +771,10 @@ class SongListItem extends StatelessWidget {
         color: isSelectMode && isSelected
             ? colorScheme.primaryContainer.withValues(alpha: 0.3)
             : Colors.transparent,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: horizontalPadding,
+          vertical: 6,
+        ),
         child: Row(
           children: [
             // 多选模式：圆形复选框；普通模式：封面图
