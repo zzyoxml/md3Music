@@ -674,7 +674,8 @@ class AudioPlayer {
     if (pendingWatch != null) {
       _pendingCallModeWatch = null;
       // ignore: avoid_print
-      print('[AudioFocusFork] flush pending callModeWatch=$pendingWatch id=$id');
+      print(
+          '[AudioFocusFork] flush pending callModeWatch=$pendingWatch id=$id');
       // ignore: discarded_futures
       MethodChannel('com.ryanheise.just_audio.methods.$id')
           .invokeMethod('setCallModeWatch', {'enabled': pendingWatch});
@@ -694,7 +695,8 @@ class AudioPlayer {
     if (pendingSharedSession != null) {
       _pendingSharedAudioSessionId = null;
       // ignore: avoid_print
-      print('[AudioFocusFork] flush pending sharedSession=$pendingSharedSession id=$id');
+      print(
+          '[AudioFocusFork] flush pending sharedSession=$pendingSharedSession id=$id');
       // ignore: discarded_futures
       MethodChannel('com.ryanheise.just_audio.methods.$id').invokeMethod(
           'setSharedAudioSessionId', {'sessionId': pendingSharedSession});
@@ -705,13 +707,22 @@ class AudioPlayer {
     if (pendingGain != null) {
       _pendingNormalizationGainDb = null;
       // ignore: avoid_print
-      print('[NormGain] flush pending gain=${pendingGain.toStringAsFixed(2)}dB id=$id');
+      print(
+          '[NormGain] flush pending gain=${pendingGain.toStringAsFixed(2)}dB id=$id');
       // ignore: discarded_futures
       MethodChannel('com.ryanheise.just_audio.methods.$id')
           .invokeMethod('setNormalizationGain', {
         'gainDb': pendingGain,
         'rampMs': 0,
       });
+    }
+    // MD3Music fork（无缝衔接·逐轨归一）：原生曲目边界要用的下一首增益。
+    if (_pendingNextNormalizationGainSet) {
+      final nextGain = _pendingNextNormalizationGainDb;
+      _pendingNextNormalizationGainSet = false;
+      // ignore: discarded_futures
+      MethodChannel('com.ryanheise.just_audio.methods.$id')
+          .invokeMethod('setNextNormalizationGain', {'gainDb': nextGain});
     }
     // MD3Music fork（AutoMix EQ）：补发缓存的三频段 EQ 目标（同理）
     final pendingEq = _pendingAutomixEqDb;
@@ -1529,7 +1540,8 @@ class AudioPlayer {
   /// [policy] 取值同 [setFocusPolicy]；[forceWillPauseWhenDucked] 同
   /// [setForceWillPauseWhenDucked]。Dart 侧单次通道调用，原生只走一轮脏标记合并，
   /// 避免两次 setter 各触发一轮 abandon→request。仅 Android 有效。
-  Future<void> setFocusConfig(String policy, bool forceWillPauseWhenDucked) async {
+  Future<void> setFocusConfig(
+      String policy, bool forceWillPauseWhenDucked) async {
     if (_disposed) return;
     if (!_isAndroid()) return;
     // ignore: avoid_print
@@ -1626,7 +1638,8 @@ class AudioPlayer {
   Future<bool> claimRestoredSession() async {
     if (_disposed || !_isAndroid()) return false;
     // ignore: avoid_print
-    print('[AudioFocusFork] claimRestoredSession id=$_id platform=$_platformValue');
+    print(
+        '[AudioFocusFork] claimRestoredSession id=$_id platform=$_platformValue');
     if (_id == null ||
         _platformValue == null ||
         _platformValue is _IdleAudioPlayer) return false;
@@ -1708,6 +1721,11 @@ class AudioPlayer {
   /// 播放器未就绪时在这里缓存，就绪后补发（与其它 fork 补发项同机制）。
   double? _pendingNormalizationGainDb;
 
+  /// 原生无缝衔接下一首的预约增益；null（且 Set=true）表示清除。
+  double? _pendingNextNormalizationGainDb;
+  bool _pendingNextNormalizationGainSet = false;
+  int _nextNormalizationGainVersion = 0;
+
   /// MD3Music fork（AutoMix EQ）：本播放器最近一次请求的三频段过渡 EQ（dB）。
   List<double>? _pendingAutomixEqDb;
 
@@ -1743,6 +1761,35 @@ class AudioPlayer {
     } catch (e) {
       // ignore: avoid_print
       print('[NormGain] setNormalizationGain failed: $e');
+    }
+  }
+
+  /// 仅 Android：为紧接当前轨的下一首预约 PCM 归一增益（dB）。
+  ///
+  /// 只写预约值，不改变当前曲；到原生 gapless 曲目边界时首帧即按该增益缩放。
+  /// 传入 null 取消尚未消费的预约。与 [setNormalizationGain] 可独立调用。
+  Future<void> setNextNormalizationGain(double? gainDb) async {
+    if (_disposed || !_isAndroid()) return;
+    final requestVersion = ++_nextNormalizationGainVersion;
+    _pendingNextNormalizationGainDb = gainDb;
+    _pendingNextNormalizationGainSet = true;
+    if (_id == null ||
+        _platformValue == null ||
+        _platformValue is _IdleAudioPlayer) {
+      return;
+    }
+    try {
+      final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
+      await channel.invokeMethod('setNextNormalizationGain', {
+        'gainDb': gainDb,
+      });
+      // 若期间又改了预约值，必须保留更新后那次请求的补发标记。
+      if (requestVersion == _nextNormalizationGainVersion) {
+        _pendingNextNormalizationGainSet = false;
+      }
+    } catch (e) {
+      // ignore: avoid_print
+      print('[NormGain] setNextNormalizationGain failed: $e');
     }
   }
 
@@ -1798,7 +1845,8 @@ class AudioPlayer {
   }
 
   /// 读取本曲累计传输字节与播放位置（歌曲信息页实时码率用）。仅 Android 有效。
-  Future<Map<String, dynamic>?> getTransferStats() async {    if (_disposed) return null;
+  Future<Map<String, dynamic>?> getTransferStats() async {
+    if (_disposed) return null;
     if (!_isAndroid()) return null;
     try {
       final channel = MethodChannel('com.ryanheise.just_audio.methods.$_id');
@@ -5306,6 +5354,7 @@ class AndroidEqualizer extends AudioEffect with AndroidAudioEffect {
 }
 
 bool _isAndroid() => !kIsWeb && Platform.isAndroid;
+
 /// MD3Music fork：Windows 端已实现逐轨 PCM 归一增益（just_audio_windows 的
 /// AudioGraph 出口），与 Android 的 NormalizationGainAudioSink 同一套语义。
 bool _isWindows() => !kIsWeb && Platform.isWindows;
