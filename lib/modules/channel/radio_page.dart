@@ -716,7 +716,6 @@ class _FmCover extends StatelessWidget {
         : CachedNetworkImage(
             imageUrl: station.coverUrl!,
             memCacheWidth: 240,
-            memCacheHeight: 240,
             fit: BoxFit.cover,
             errorWidget: (_, _, _) => ColoredBox(
               color: cs.surfaceContainerHighest,

@@ -26,18 +26,19 @@ Widget _layout(DiscoverSectionConfig config, VoidCallback onEdit, {Widget? statu
 
 Finder _cell(DiscoverSection section) => find.byKey(ValueKey('cell-${section.name}'));
 
-/// 默认可见顺序：新碟上架/概念新歌与概念卡片 5~8 默认隐藏，其余按序显示。
+/// 默认可见顺序：新碟上架/概念新歌与概念卡片 5~8 默认隐藏，其中刷歌推荐
+/// 放在最后（上游加载较慢，避免首屏骨架）。
 const List<DiscoverSection> _defaultVisibleSections = [
   DiscoverSection.personalFm,
   DiscoverSection.daily,
   DiscoverSection.newSongs,
-  DiscoverSection.homeDiscover,
   DiscoverSection.conceptCard1,
   DiscoverSection.conceptCard2,
   DiscoverSection.conceptCard3,
   DiscoverSection.conceptCard4,
   DiscoverSection.conceptCard9,
   DiscoverSection.conceptCard10,
+  DiscoverSection.homeDiscover,
 ];
 
 void main() {
@@ -68,9 +69,9 @@ void main() {
       DiscoverSection.daily,
       DiscoverSection.newSongs,
       DiscoverSection.newAlbums,
-      DiscoverSection.homeDiscover,
       DiscoverSection.conceptNewSong,
       ...kConceptCardSections,
+      DiscoverSection.homeDiscover,
       DiscoverSection.discoveryCards,
     ]);
     await config.toggle(DiscoverSection.newSongs).save();
@@ -140,6 +141,37 @@ void main() {
     expect(config.hidden, {DiscoverSection.daily});
     await prefs.setString(DiscoverSectionConfig.preferenceKey, '{bad json');
     expect((await DiscoverSectionConfig.load()).visible, _defaultVisibleSections);
+  });
+
+  test('v5 旧默认顺序迁移：刷歌推荐移到最后，自定义顺序保持不变', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final legacyOrder = [
+      'personalFm',
+      'daily',
+      'newSongs',
+      'newAlbums',
+      'homeDiscover',
+      'conceptNewSong',
+      ...kConceptCardSections.map((s) => s.name),
+    ];
+    await prefs.setString(
+      DiscoverSectionConfig.preferenceKey,
+      jsonEncode({'v': 5, 'order': legacyOrder, 'hidden': []}),
+    );
+    final migrated = await DiscoverSectionConfig.load();
+    expect(migrated.order.last, DiscoverSection.homeDiscover);
+    expect(migrated.visible.last, DiscoverSection.homeDiscover);
+
+    final customOrder = ['homeDiscover', 'daily', 'personalFm'];
+    await prefs.setString(
+      DiscoverSectionConfig.preferenceKey,
+      jsonEncode({'v': 5, 'order': customOrder, 'hidden': []}),
+    );
+    final customized = await DiscoverSectionConfig.load();
+    expect(
+      customized.order.take(customOrder.length).map((s) => s.name).toList(),
+      customOrder,
+    );
   });
 
   test('还原所有设置清除发现页配置但保留登录状态', () async {

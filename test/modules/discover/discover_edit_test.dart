@@ -1322,6 +1322,9 @@ void main() {
     // 刷歌推荐默认整行；格宽 = (420 - 32 - 36) / 4。
     final cell = (420 - 32 - 36) / 4.0;
     final handle = find.byKey(const ValueKey('discover-resize-handle-homeDiscover'));
+    // 刷歌推荐默认排在最后，先滚到可见位置再取把手坐标。
+    await tester.ensureVisible(handle);
+    await tester.pumpAndSettle();
     final before = _slotRect(tester, DiscoverSection.homeDiscover);
     expect(before.width, closeTo(420, 0.5), reason: '整行档占满内容宽');
     // 轻点：不改变档位。

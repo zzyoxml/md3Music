@@ -197,7 +197,6 @@ class _ChannelStoryDetailPageState extends State<ChannelStoryDetailPage> {
                         child: CachedNetworkImage(
                           imageUrl: _coverUrl!,
                           memCacheWidth: 1080,
-                          memCacheHeight: 540,
                           height: 180,
                           width: double.infinity,
                           fit: BoxFit.cover,

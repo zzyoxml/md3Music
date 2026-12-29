@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:m3e_core/m3e_core.dart';
@@ -9,6 +11,7 @@ import '../../core/remote/tv_scroll_region.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/utils/app_toast.dart';
+import '../../data/repositories/channel_cache.dart';
 import '../../providers/player_provider.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
@@ -74,6 +77,7 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
 
   final ScrollController _scrollController = ScrollController();
   bool _isLoading = true;
+  bool _storiesLoading = true;
   bool _loadingMore = false;
   bool _hasMore = true;
   int _page = 1;
@@ -87,6 +91,9 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
   final ValueNotifier<bool> _headerCoverReady = ValueNotifier<bool>(false);
   String? _desc;
   bool _subscribed = true;
+
+  /// 用户在本页手动点过订阅/取消订阅后，晚到的详情响应不再覆盖订阅态。
+  bool _subscribedTouched = false;
 
   _AmwayInfo _amway = const _AmwayInfo();
   List<_ChannelStory> _stories = [];
@@ -125,57 +132,124 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
     _loadingMore = false;
   }
 
-  /// 首次加载：并行请求 detail / amway / song(第1页) / similar。
-  /// 单个接口失败（超时/上游错误）不阻塞整体，失败项降级为 null。
+  /// 首次加载：先展示本地缓存快照，再并行请求 detail / amway / song(第1页) /
+  /// similar，各接口返回后独立回填（谁先返回先显示，不等最慢接口）。
+  /// 单个接口失败（超时/上游错误）不阻塞整体，失败项保留已有数据。
   Future<void> _load({bool showLoading = true}) async {
     if (showLoading && mounted) setState(() => _isLoading = true);
     final api = KugouApiClient();
     final id = widget.channel.id;
+
+    // 先读本地缓存，避免每次进入频道详情都长时间转圈。
+    final cached = await ChannelCache.readDetail(id);
+    if (!mounted) return;
+    if (cached != null) {
+      setState(() {
+        _applyDetail(cached.detail);
+        _amway = _parseAmway(cached.amway);
+        _stories = _parseStories(cached.song);
+        _similar = _parseSimilar(cached.similar);
+        _page = 1;
+        _hasMore = _stories.length >= _pageSize;
+        _isLoading = false;
+        _storiesLoading = false;
+      });
+    } else if (showLoading && _stories.isEmpty) {
+      setState(() => _storiesLoading = true);
+    }
+
+    final detailFuture = _safe(() => api.getYouthChannelDetail(id));
+    final amwayFuture = _safe(() => api.getYouthChannelAmway(id));
+    final songFuture = _safe(
+      () => api.getYouthChannelSong(id, page: 1, pagesize: _pageSize),
+    );
+    final similarFuture = _safe(() => api.getYouthChannelSimilar(id));
+
+    // 各接口独立回填：慢接口不阻塞其它板块先出现。
+    unawaited(
+      detailFuture.then((r) {
+        if (!mounted || r == null) return;
+        setState(() => _applyDetail(r));
+      }),
+    );
+    unawaited(
+      amwayFuture.then((r) {
+        if (!mounted || r == null) return;
+        setState(() {
+          _amway = _parseAmway(r);
+          _isLoading = false;
+        });
+      }),
+    );
+    unawaited(
+      songFuture.then((r) {
+        if (!mounted || r == null) return;
+        final stories = _parseStories(r);
+        setState(() {
+          _stories = stories;
+          _page = 1;
+          _hasMore = stories.length >= _pageSize;
+          _isLoading = false;
+          _storiesLoading = false;
+        });
+      }),
+    );
+    unawaited(
+      similarFuture.then((r) {
+        if (!mounted || r == null) return;
+        setState(() {
+          _similar = _parseSimilar(r);
+          _isLoading = false;
+        });
+      }),
+    );
+
     final results = await Future.wait([
-      _safe(() => api.getYouthChannelDetail(id)),
-      _safe(() => api.getYouthChannelAmway(id)),
-      _safe(
-        () => api.getYouthChannelSong(id, page: 1, pagesize: _pageSize),
-      ),
-      _safe(() => api.getYouthChannelSimilar(id)),
+      detailFuture,
+      amwayFuture,
+      songFuture,
+      similarFuture,
     ]);
     if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _storiesLoading = false;
+    });
 
-    // 详情头部：detail 的 data 可能是 List（单元素频道对象）或 Map
-    final detail = results[0];
+    // 成功响应覆盖缓存；失败项沿用上次缓存，避免离线刷新清空已有内容。
+    final snapshot = ChannelDetailSnapshot(
+      detail: results[0] ?? cached?.detail,
+      amway: results[1] ?? cached?.amway,
+      song: results[2] ?? cached?.song,
+      similar: results[3] ?? cached?.similar,
+    );
+    unawaited(ChannelCache.saveDetail(id, snapshot));
+  }
+
+  /// 应用频道详情响应到头部字段（detail 的 data 可能是 List 或 Map）。
+  void _applyDetail(Map<String, dynamic>? detail) {
     final d = detail?['data'];
     final detailObj = d is Map<String, dynamic>
         ? d
         : (d is List && d.isNotEmpty && d.first is Map<String, dynamic>
             ? d.first as Map<String, dynamic>
             : null);
-    if (detailObj != null) {
-      final info = KugouYouthChannel.fromJson(detailObj);
-      if (info.name.isNotEmpty) _name = info.name;
-      if (info.coverUrl != null && info.coverUrl!.isNotEmpty) {
-        _coverUrl = info.coverUrl;
-      }
-      if (info.desc != null && info.desc!.isNotEmpty) _desc = info.desc;
-      // 订阅状态：字段名不确定，防御式解析
-      final sub = detailObj['is_subscribe'] ??
-          detailObj['subscribe'] ??
-          detailObj['is_sub'] ??
-          detailObj['sub_status'] ??
-          detailObj['subscribe_status'];
-      if (sub != null) {
-        _subscribed = sub is bool ? sub : sub.toString() == '1';
-      }
+    if (detailObj == null) return;
+    final info = KugouYouthChannel.fromJson(detailObj);
+    if (info.name.isNotEmpty) _name = info.name;
+    if (info.coverUrl != null && info.coverUrl!.isNotEmpty) {
+      _coverUrl = info.coverUrl;
     }
-
-    _amway = _parseAmway(results[1]);
-    _similar = _parseSimilar(results[3]);
-
-    // 音乐故事第 1 页
-    _page = 1;
-    _hasMore = true;
-    _stories = _parseStories(results[2]);
-
-    setState(() => _isLoading = false);
+    if (info.desc != null && info.desc!.isNotEmpty) _desc = info.desc;
+    // 订阅状态：字段名不确定，防御式解析
+    final sub = detailObj['is_subscribe'] ??
+        detailObj['subscribe'] ??
+        detailObj['is_sub'] ??
+        detailObj['sub_status'] ??
+        detailObj['subscribe_status'];
+    if (sub != null && !_subscribedTouched) {
+      _subscribed = sub is bool ? sub : sub.toString() == '1';
+    }
   }
 
   /// 音乐故事分页加载。
@@ -404,9 +478,15 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
         t: target ? 1 : 0,
       );
       if (!mounted) return;
-      final status = r?['status'];
-      final success = status == 1 || status == 200 || r?['error_code'] == 0;
-      setState(() => _subscribed = success ? target : _subscribed);
+      final status = _intOf(r?['status']);
+      final err = _intOf(r?['error_code']);
+      final success = status == 1 || status == 200 || err == 0;
+      setState(() {
+        if (success) {
+          _subscribed = target;
+          _subscribedTouched = true;
+        }
+      });
       showToast(
         success ? (target ? '已订阅' : '已取消订阅') : '操作失败',
         long: true,
@@ -416,6 +496,11 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
         showToast('操作失败', long: true);
       }
     }
+  }
+
+  int? _intOf(dynamic v) {
+    if (v is num) return v.toInt();
+    return int.tryParse('${v ?? ''}');
   }
 
   Future<void> _showLoginRequiredDialog() async {
@@ -513,6 +598,16 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
                   _buildHeader(context),
                   if (!_amway.isEmpty) _buildAmway(context),
                   _buildStoriesHeader(context),
+                  if (_storiesLoading && _stories.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Center(
+                        child: M3ECircularProgressIndicator(
+                          size: 24,
+                          strokeWidth: 2,
+                        ),
+                      ),
+                    ),
                   ..._stories.map(
                     (s) => _buildStoryTile(context, s)),
                   if (_loadingMore)
@@ -554,7 +649,6 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
                   ? CachedNetworkImage(
                       imageUrl: _coverUrl!,
                       memCacheWidth: 330,
-                      memCacheHeight: 330,
                       fit: BoxFit.cover,
                       // 共享元素过渡本身就是动画，两端都不要再做渐变。
                       fadeOutDuration: Duration.zero,
@@ -571,7 +665,6 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
                           image: ResizeImage(
                             provider,
                             width: 330,
-                            height: 330,
                           ),
                           fit: BoxFit.cover,
                         );
@@ -666,7 +759,6 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
                         child: CachedNetworkImage(
                           imageUrl: _amway.coverUrl!,
                           memCacheWidth: 1080,
-                          memCacheHeight: 420,
                           height: 140,
                           width: double.infinity,
                           fit: BoxFit.cover,
@@ -714,7 +806,7 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.xs),
       child: Text(
-        _stories.isEmpty ? '暂无音乐故事' : '音乐故事',
+        _stories.isEmpty && !_storiesLoading ? '暂无音乐故事' : '音乐故事',
         style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w600),
       ),
     );
@@ -731,7 +823,6 @@ class _ChannelDetailPageState extends State<ChannelDetailPage> {
             ? CachedNetworkImage(
                 imageUrl: story.coverUrl!,
                 memCacheWidth: 132,
-                memCacheHeight: 132,
                 width: 44,
                 height: 44,
                 fit: BoxFit.cover,
@@ -866,7 +957,6 @@ class _SimilarChannelCard extends StatelessWidget {
                       ? CachedNetworkImage(
                           imageUrl: channel.coverUrl!,
                           memCacheWidth: 330,
-                          memCacheHeight: 330,
                           width: 110,
                           height: 110,
                           fit: BoxFit.cover,
@@ -884,7 +974,6 @@ class _SimilarChannelCard extends StatelessWidget {
                           child: CachedNetworkImage(
                             imageUrl: channel.coverUrl!,
                             memCacheWidth: 330,
-                            memCacheHeight: 330,
                             width: 110,
                             height: 110,
                             fit: BoxFit.cover,

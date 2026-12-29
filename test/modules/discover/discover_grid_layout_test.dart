@@ -283,6 +283,8 @@ void main() {
         expect(windowsDefaults.cardUiSections, isEmpty);
         expect(windowsDefaults.shapeOf(DiscoverSection.daily),
             DiscoverCardShape.rounded);
+        // 刷歌推荐上游加载慢，Windows 便携版默认同样排最后。
+        expect(windowsDefaults.visible.last, DiscoverSection.homeDiscover);
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
@@ -302,6 +304,7 @@ void main() {
       expect(androidDefaults.sizeOf(DiscoverSection.homeDiscover),
           DiscoverSectionSize.full,
           reason: '刷歌推荐在安卓默认应为整行列表');
+      expect(androidDefaults.visible.last, DiscoverSection.homeDiscover);
       for (final section in [
         DiscoverSection.daily,
         DiscoverSection.newSongs,

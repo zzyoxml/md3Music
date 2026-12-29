@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
@@ -5,11 +7,13 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
+import '../../core/glass/glass_mode.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
+import '../../data/repositories/channel_cache.dart';
 import '../../services/kugou_api/kugou_api_client.dart';
 import '../../services/kugou_api/kugou_models.dart';
-import '../../widgets/glass/glass_dialog.dart';
+import '../../widgets/glass/glass_tab_bar.dart';
 import '../../widgets/pinchable_grid_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
@@ -18,7 +22,9 @@ import 'channel_detail_page.dart';
 
 /// 主页「频道」Tab 根页。
 ///
-/// 展示用户订阅的频道列表（/youth/channel/all），未登录时提示去登录。
+/// 顶部居中两个分页：「推荐」展示概念版发现页频道推荐卡片（card 3104），
+/// 「我的」展示用户订阅的频道列表（/youth/channel/all）。
+/// 两个列表各自先用本地缓存秒开，再独立后台刷新；任一接口慢不阻塞另一页。
 /// 点击频道进入 [ChannelDetailPage]，返回后刷新（订阅状态可能变化）。
 class ChannelPage extends StatefulWidget {
   const ChannelPage({super.key});
@@ -27,77 +33,204 @@ class ChannelPage extends StatefulWidget {
   State<ChannelPage> createState() => _ChannelPageState();
 }
 
-class _ChannelPageState extends State<ChannelPage> {
-  final ScrollController _scrollController = ScrollController();
-  bool _isLoading = true;
+class _ChannelPageState extends State<ChannelPage>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  final ScrollController _recommendScrollController = ScrollController();
+  final ScrollController _mineScrollController = ScrollController();
+  bool _recommendedLoading = true;
+  bool _recommendedLoadingMore = false;
+  bool _recommendHasMore = false;
+  int _recommendNextOffset = 0;
+  bool _mineLoading = true;
   bool _needsLogin = false;
+  int _subscribedRequestId = 0;
+  int _recommendedRequestId = 0;
   List<KugouYouthChannel> _channels = [];
-  List<KugouYouthChannel> _recommendedChannels = [];
+  List<KugouYouthChannel> _recommendedRaw = [];
 
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
+  /// 推荐列表剔除已订阅频道；订阅列表更新后过滤结果自动跟随。
+  List<KugouYouthChannel> get _recommendedChannels {
+    final subscribedIds = _channels.map((c) => c.id).toSet();
+    return _recommendedRaw.where((c) => !subscribedIds.contains(c.id)).toList();
   }
 
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: 2, vsync: this);
+    _recommendScrollController.addListener(_onRecommendScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkLoginAndLoad();
+      _init();
     });
   }
 
-  Future<void> _checkLoginAndLoad() async {
-    // /youth/channel/all 需登录：未登录直接提示去登录
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _recommendScrollController.removeListener(_onRecommendScroll);
+    _recommendScrollController.dispose();
+    _mineScrollController.dispose();
+    super.dispose();
+  }
+
+  void _onRecommendScroll() {
+    if (!mounted || !_recommendScrollController.hasClients) return;
+    final pos = _recommendScrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 240) {
+      unawaited(_loadMoreRecommended());
+    }
+  }
+
+  Future<void> _init() async {
+    final loggedIn = await KugouApiClient().isLoggedInWhenReady();
+    // 先读本地缓存立即渲染（与收藏歌单/红心收藏同口径），网络刷新随后进行。
+    final cachedMine = await ChannelCache.readSubscribed();
+    final cachedRecommend = await ChannelCache.readRecommended();
+    if (!mounted) return;
+    setState(() {
+      _needsLogin = !loggedIn;
+      if (loggedIn && cachedMine.isNotEmpty) {
+        _channels = cachedMine;
+        _mineLoading = false;
+      }
+      if (cachedRecommend.isNotEmpty) {
+        _recommendedRaw = cachedRecommend;
+        _recommendedLoading = false;
+        _recommendNextOffset = cachedRecommend.length;
+        _recommendHasMore = true;
+      }
+      if (!loggedIn) _mineLoading = false;
+    });
+    // 两个接口独立拉取，慢接口不阻塞另一分页先出内容。
+    unawaited(_loadSubscribed());
+    unawaited(_loadRecommended());
+  }
+
+  static int? _errorCodeOf(Map<String, dynamic>? json) {
+    final v = json?['error_code'];
+    if (v is num) return v.toInt();
+    return int.tryParse('${v ?? ''}');
+  }
+
+  static bool _isOkResponse(Map<String, dynamic>? json) {
+    if (json == null) return false;
+    final err = _errorCodeOf(json);
+    // 有 error_code 时以它为准（部分 youth 接口成功时 status 仍为 0）。
+    if (err != null) return err == 0;
+    final status = json['status'];
+    return status != 0 && status != false;
+  }
+
+  Future<void> _loadSubscribed() async {
+    final requestId = ++_subscribedRequestId;
     if (!KugouApiClient().isLoggedIn) {
-      if (mounted) {
+      if (mounted && requestId == _subscribedRequestId) {
         setState(() {
-          _isLoading = false;
+          _mineLoading = false;
           _needsLogin = true;
         });
       }
-      _showLoginRequiredDialog();
       return;
     }
-    await _load();
+    Map<String, dynamic>? r;
+    try {
+      r = await KugouApiClient().getYouthChannels();
+    } catch (_) {
+      r = null;
+    }
+    // 丢弃过期响应（如初次加载晚于返回后的刷新，避免把新订阅覆盖掉）。
+    if (!mounted || requestId != _subscribedRequestId) return;
+    final err = _errorCodeOf(r);
+    final loginError = err != null && err != 0 && err == 20002;
+    if (_isOkResponse(r)) {
+      final channels = _parseChannels(r);
+      setState(() {
+        _channels = channels;
+        _needsLogin = false;
+        _mineLoading = false;
+      });
+      unawaited(ChannelCache.saveSubscribed(channels));
+    } else {
+      // 请求失败保留已有缓存内容，不把页面清空。
+      setState(() {
+        _needsLogin = loginError;
+        _mineLoading = false;
+      });
+    }
   }
 
-  Future<void> _load({bool showLoading = true}) async {
-    if (showLoading && mounted) setState(() => _isLoading = true);
-    // 订阅频道与概念版发现页「频道推荐」卡片（card 3104）并行拉取；
-    // 推荐失败不影响订阅列表，保留已有推荐。
-    Future<Map<String, dynamic>?> safe(Future<Map<String, dynamic>?> f) async {
-      try {
-        return await f;
-      } catch (_) {
-        return null;
-      }
+  Future<void> _loadRecommended() async {
+    final requestId = ++_recommendedRequestId;
+    Map<String, dynamic>? r;
+    try {
+      r = await KugouApiClient().getDiscoveryCardChannel(biIndex: '0');
+    } catch (_) {
+      r = null;
     }
-
-    final api = KugouApiClient();
-    final results = await Future.wait([
-      safe(api.getYouthChannels()),
-      safe(api.getDiscoveryCardChannel(biIndex: '0')),
-    ]);
-    final r = results[0];
-    final recommendedRaw = results[1];
+    if (!mounted || requestId != _recommendedRequestId) return;
+    if (!_isOkResponse(r)) {
+      // 推荐失败不影响订阅列表，保留已有推荐/缓存。
+      setState(() {
+        _recommendedLoading = false;
+        _recommendedLoadingMore = false;
+      });
+      return;
+    }
+    final rawCount = _listOf(r).length;
     final channels = _parseChannels(r);
-    if (!mounted) return;
     setState(() {
-      _channels = channels;
-      if (recommendedRaw != null) {
-        final subscribedIds = channels.map((c) => c.id).toSet();
-        _recommendedChannels = _parseChannels(recommendedRaw)
-            .where((c) => !subscribedIds.contains(c.id))
-            .toList();
-      }
-      // 上游返回错误（status=0 且 error_code 非 0）时区分：
-      // 20002 = 未登录 → 引导登录；其他错误 → 显示空态文案
-      final err = r?['error_code'];
-      _needsLogin = err is num && err != 0 && err == 20002;
-      _isLoading = false;
+      _recommendedRaw = channels;
+      _recommendedLoading = false;
+      _recommendedLoadingMore = false;
+      _recommendNextOffset = rawCount;
+      _recommendHasMore = rawCount > 0;
     });
+    unawaited(ChannelCache.saveRecommended(channels));
+  }
+
+  /// 推荐翻页：上游 3104 返回固定窗口（默认 9 条），`bi_index` 作为窗口
+  /// 偏移量可一直向后滑动；按已拉取条数推进偏移并做跨页去重，重复/空页即到底。
+  Future<void> _loadMoreRecommended() async {
+    if (_recommendedLoading ||
+        _recommendedLoadingMore ||
+        !_recommendHasMore) {
+      return;
+    }
+    final requestId = _recommendedRequestId;
+    final offset = _recommendNextOffset;
+    setState(() => _recommendedLoadingMore = true);
+    Map<String, dynamic>? r;
+    try {
+      r = await KugouApiClient().getDiscoveryCardChannel(biIndex: '$offset');
+    } catch (_) {
+      r = null;
+    }
+    if (!mounted || requestId != _recommendedRequestId) return;
+    if (!_isOkResponse(r)) {
+      setState(() => _recommendedLoadingMore = false);
+      return;
+    }
+    final rawCount = _listOf(r).length;
+    final parsed = _parseChannels(r);
+    final existingIds = _recommendedRaw.map((c) => c.id).toSet();
+    final fresh = parsed.where((c) => existingIds.add(c.id)).toList();
+    setState(() {
+      _recommendedLoadingMore = false;
+      _recommendNextOffset = offset + rawCount;
+      if (rawCount == 0 || fresh.isEmpty) {
+        _recommendHasMore = false;
+      } else {
+        _recommendedRaw = [..._recommendedRaw, ...fresh];
+      }
+    });
+    if (fresh.isNotEmpty) {
+      unawaited(ChannelCache.saveRecommended(_recommendedRaw));
+    }
+  }
+
+  Future<void> _refreshAll() async {
+    await Future.wait([_loadSubscribed(), _loadRecommended()]);
   }
 
   List<KugouYouthChannel> _parseChannels(Map<String, dynamic>? json) {
@@ -135,65 +268,193 @@ class _ChannelPageState extends State<ChannelPage> {
     return const [];
   }
 
-  Future<void> _showLoginRequiredDialog() async {
-    final go = await showGlassConfirmDialog(
-      context: context,
-      title: '请先登录',
-      content: '频道功能需要登录账号，是否前往登录？',
-      confirmText: '去登录',
-      filled: false,
-    );
-    if (go != true || !mounted) return;
-    await Navigator.of(context,
+  Future<void> _goLogin() async {
+    await Navigator.of(
+      context,
       rootNavigator: true,
-    ).push(
-      MaterialPageRoute(builder: (_) => const LoginPage()));
-    // 登录返回后重新加载
-    if (mounted) _load();
+    ).push(MaterialPageRoute(builder: (_) => const LoginPage()));
+    if (!mounted) return;
+    await _init();
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
-    return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
-        title: '频道',
-        // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
-        opaque: true,
-        scrollController: _scrollController,
-      ),
-      body: _isLoading
-          ? const Center(child: M3ELoadingIndicator())
-          : (_channels.isEmpty && _recommendedChannels.isEmpty)
-              ? _buildEmpty(cs)
-              : Md3PullToRefresh(
-                  onRefresh: () => _load(showLoading: false),
-                  // tv: 频道网格补区域语义（此前零 TV 接线，网格内无从遍历）。
-                  child: TvScrollRegion(
-                    memoryKey: 'tv/channel-grid',
-                    horizontalEdge: DpadEdgeBehavior.leave,
-                    child: ListView(
-                      controller: _scrollController,
-                      // 液态玻璃：显式 padding 关掉自动补白，补顶栏 / 底栏让位。
-                      padding: EdgeInsets.only(
-                        top: glassTopContentInset(context),
-                        bottom: glassBottomContentInset(context, min: 16),
-                      ),
-                      children: [
-                        if (_channels.isNotEmpty)
-                          _buildChannelGrid(_channels),
-                        if (_recommendedChannels.isNotEmpty)
-                          _buildRecommendedSection(cs, tt),
-                      ],
-                    ),
-                  ),
-                ),
+    // 液态玻璃开关翻转时本页必须自己重建（高度/内衬/顶栏形态随之切换）。
+    return ListenableBuilder(
+      listenable: kLiquidGlassEnabled,
+      builder: (context, _) => _buildScaffold(context),
     );
   }
 
-  /// 订阅频道网格（随页面整体滚动，Pad 双指捏合列数仍生效）。
+  Widget _buildScaffold(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final bool glass = glassAppBarFloats();
+    final bool floats = glass || frostAppBarFloats(context);
+    final double tabBarHeight = glass
+        ? GlassTabBar.glassHeight
+        : kTextTabBarHeight;
+    final tabBar = GlassTabBar(
+      labels: const ['推荐', '我的'],
+      selectedIndex: _tabController.index,
+      indexAnimation: _tabController.animation,
+      indexOf: () => _tabController.index,
+      onSelect: (index) => _tabController.animateTo(index),
+      materialBuilder: () => TabBar(
+        controller: _tabController,
+        isScrollable: true,
+        tabAlignment: TabAlignment.center,
+        dividerColor: Colors.transparent,
+        labelStyle: tt.titleSmall,
+        unselectedLabelStyle: tt.titleSmall,
+        tabs: const [
+          Tab(text: '推荐'),
+          Tab(text: '我的'),
+        ],
+      ),
+    );
+    return Scaffold(
+      extendBodyBehindAppBar: floats,
+      appBar: glassAppBar(
+        context,
+        centerTitle: true,
+        title: Text(
+          '频道',
+          style: tt.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        maskHeight: glass ? glassAppBarMaskHeight(context) : null,
+        bottom: tabBar,
+      ),
+      body: TabBarView(
+        controller: _tabController,
+        // 一级页面禁止左右横滑切换，只允许点顶部页签。
+        physics: const NeverScrollableScrollPhysics(),
+        children: [
+          _buildRecommendedTab(context, cs, floats, tabBarHeight),
+          _buildMineTab(context, cs, floats, tabBarHeight),
+        ],
+      ),
+    );
+  }
+
+  EdgeInsets _listPadding(
+    BuildContext context,
+    bool floats,
+    double tabBarHeight,
+  ) {
+    return EdgeInsets.only(
+      top: floats
+          ? glassTopContentInsetWithMask(
+              context,
+              bottomBarHeight: tabBarHeight,
+            )
+          : 0,
+      bottom: glassBottomContentInset(context, min: 16),
+    );
+  }
+
+  Widget _buildRecommendedTab(
+    BuildContext context,
+    ColorScheme cs,
+    bool floats,
+    double tabBarHeight,
+  ) {
+    final channels = _recommendedChannels;
+    if (_recommendedLoading && channels.isEmpty) {
+      return const Center(child: M3ELoadingIndicator());
+    }
+    // 已订阅频道全被过滤掉但还有后续页可拉时，仍展示「加载更多」入口。
+    if (channels.isEmpty && !_recommendHasMore) {
+      return _buildEmpty(cs, message: '暂无推荐频道');
+    }
+    return _buildGridTab(
+      channels: channels,
+      controller: _recommendScrollController,
+      memoryKey: 'tv/channel-recommend-grid',
+      padding: _listPadding(context, floats, tabBarHeight),
+      footer: _buildRecommendFooter(context, cs),
+    );
+  }
+
+  Widget _buildRecommendFooter(BuildContext context, ColorScheme cs) {
+    if (_recommendHasMore) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16),
+        child: Center(
+          child: _recommendedLoadingMore
+              ? const M3ECircularProgressIndicator(size: 24, strokeWidth: 2)
+              : OutlinedButton.icon(
+                  onPressed: _loadMoreRecommended,
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('加载更多'),
+                ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Center(
+        child: Text(
+          '没有更多了',
+          style: Theme.of(
+            context,
+          ).textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMineTab(
+    BuildContext context,
+    ColorScheme cs,
+    bool floats,
+    double tabBarHeight,
+  ) {
+    if (_mineLoading && _channels.isEmpty) {
+      return const Center(child: M3ELoadingIndicator());
+    }
+    if (_channels.isEmpty) {
+      return _buildEmpty(
+        cs,
+        message: _needsLogin ? '登录后可查看订阅的频道' : '暂无订阅频道',
+        needsLogin: _needsLogin,
+      );
+    }
+    return _buildGridTab(
+      channels: _channels,
+      controller: _mineScrollController,
+      memoryKey: 'tv/channel-grid',
+      padding: _listPadding(context, floats, tabBarHeight),
+    );
+  }
+
+  Widget _buildGridTab({
+    required List<KugouYouthChannel> channels,
+    required ScrollController controller,
+    required String memoryKey,
+    required EdgeInsets padding,
+    Widget? footer,
+  }) {
+    return Md3PullToRefresh(
+      onRefresh: _refreshAll,
+      // tv: 频道网格补区域语义，网格内可遥控遍历。
+      child: TvScrollRegion(
+        memoryKey: memoryKey,
+        horizontalEdge: DpadEdgeBehavior.leave,
+        child: ListView(
+          controller: controller,
+          // 液态玻璃：显式 padding 关掉自动补白，补顶栏/页签/底栏让位。
+          padding: padding,
+          children: [
+            _buildChannelGrid(channels),
+            ?footer,
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 频道网格（随页面整体滚动，Pad 双指捏合列数仍生效）。
   Widget _buildChannelGrid(List<KugouYouthChannel> channels) {
     final heroFirstIndex = firstIndexById(channels.map((c) => c.id));
     return PinchableGridView(
@@ -212,44 +473,6 @@ class _ChannelPageState extends State<ChannelPage> {
     );
   }
 
-  /// 底部「推荐频道」区：概念版发现页频道推荐卡片（card 3104）。
-  /// 已剔除当前订阅频道与重复项，卡片样式与跳转复用订阅网格同一套。
-  Widget _buildRecommendedSection(ColorScheme cs, TextTheme tt) {
-    final heroFirstIndex = firstIndexById(
-      _recommendedChannels.map((c) => c.id),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            _channels.isEmpty ? 16 : 24,
-            16,
-            8,
-          ),
-          child: Text(
-            '推荐频道',
-            style: tt.titleMedium?.copyWith(fontWeight: FontWeight.w600),
-          ),
-        ),
-        PinchableGridView(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: _recommendedChannels.length,
-          childAspectRatio: 0.72,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          itemBuilder: (context, i) => _buildChannelCard(
-            _recommendedChannels[i],
-            heroTag: heroFirstIndex[_recommendedChannels[i].id] == i
-                ? channelCoverHeroTag(_recommendedChannels[i].id)
-                : null,
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildChannelCard(KugouYouthChannel channel, {String? heroTag}) {
     return _ChannelCard(
       channel: channel,
@@ -260,12 +483,16 @@ class _ChannelPageState extends State<ChannelPage> {
           (_) => ChannelDetailPage(channel: channel),
         );
         // 返回后刷新（订阅状态可能变化）
-        if (mounted) _load();
+        if (mounted) unawaited(_refreshAll());
       },
     );
   }
 
-  Widget _buildEmpty(ColorScheme cs) {
+  Widget _buildEmpty(
+    ColorScheme cs, {
+    required String message,
+    bool needsLogin = false,
+  }) {
     return Center(
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -277,21 +504,15 @@ class _ChannelPageState extends State<ChannelPage> {
           ),
           const SizedBox(height: 12),
           Text(
-            _needsLogin ? '登录后可查看订阅的频道' : '暂无频道数据',
+            message,
             style: Theme.of(
               context,
             ).textTheme.titleMedium?.copyWith(color: cs.onSurfaceVariant),
           ),
-          if (_needsLogin) ...[
+          if (needsLogin) ...[
             const SizedBox(height: 12),
             FilledButton.tonalIcon(
-              onPressed: () async {
-                await Navigator.of(context,
-                  rootNavigator: true,
-                ).push(
-                  MaterialPageRoute(builder: (_) => const LoginPage()));
-                if (mounted) _load();
-              },
+              onPressed: _goLogin,
               icon: const Icon(Icons.login),
               label: const Text('去登录'),
             ),
@@ -323,8 +544,8 @@ class _ChannelCard extends StatelessWidget {
     final cover = channel.coverUrl != null
         ? CachedNetworkImage(
             imageUrl: channel.coverUrl!,
+            // 只给宽度，解码时按原图比例缩放，避免同时指定宽高被拉伸。
             memCacheWidth: 540,
-            memCacheHeight: 540,
             fit: BoxFit.cover,
             errorWidget: (_, _, _) => ColoredBox(
               color: Colors.transparent,
