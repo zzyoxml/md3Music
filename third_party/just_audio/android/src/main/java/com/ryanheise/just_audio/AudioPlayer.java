@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import androidx.media3.common.C;
 import androidx.media3.decoder.alac.AlacAudioRenderer;
 import androidx.media3.decoder.alac.AlacLibrary;
@@ -111,6 +112,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private final BetterEventChannel callModeEventChannel;
     // MD3Music fork（无缝衔接·边缘静音）：实际跳过时长通知通道。
     private final BetterEventChannel gaplessEventChannel;
+    // 同一份跳过记录也可按序号拉取。部分机型/生命周期里 EventChannel 的瞬时事件会丢失，
+    // Dart 轮询这份单调递增的记录作为可靠兜底；序号同时用于两路去重。
+    private long edgeSilenceNoticeSerial = 0;
+    private long edgeSilenceNoticeSkippedMs = 0;
+    private long edgeSilenceNoticePostedAtMs = 0;
     // MD3Music fork: 焦点事件监听引用（dispose 时按同一引用注销）
     private AudioFocusManager.AudioFocusEventListener focusEventListener;
     // MD3Music fork（D8）：API 31+ 音频模式监听引用（dispose 时注销）。
@@ -152,6 +158,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     /// sink 在 buildAudioSink 时才创建，Dart 侧可能先到；建好后在这里补发。
     private volatile double pendingNormalizationGainDb = 0.0;
     private volatile int pendingNormalizationRampMs = 0;
+    /// 无缝衔接下一首在原生曲目边界启用的增益；null 表示未预约。
+    private volatile Double pendingNextNormalizationGainDb = null;
 
     /// MD3Music fork（AutoMix EQ）：本实例的三频段过渡 EQ 处理器与待下发目标（dB）。
     /// 处理器在 buildAudioSink 时创建（每个 AudioPlayer 独立），Dart 侧先到时在这里补发。
@@ -842,6 +850,26 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 result.success(new HashMap<String, Object>());
                 break;
             }
+            case "setNextNormalizationGain": {
+                // 仅预约给无缝衔接的下一首；null 取消预约，不影响当前轨。
+                Object rawGain = call.argument("gainDb");
+                if (rawGain instanceof Number) {
+                    setNextNormalizationGain(((Number) rawGain).doubleValue());
+                } else {
+                    clearNextNormalizationGain();
+                }
+                result.success(new HashMap<String, Object>());
+                break;
+            }
+            case "getGaplessSilenceNotice": {
+                Map<String, Object> notice = new HashMap<>();
+                notice.put("serial", edgeSilenceNoticeSerial);
+                notice.put("skippedMs", edgeSilenceNoticeSkippedMs);
+                notice.put("ageMs", edgeSilenceNoticeSerial == 0 ? -1L
+                        : Math.max(0L, SystemClock.elapsedRealtime() - edgeSilenceNoticePostedAtMs));
+                result.success(notice);
+                break;
+            }
             case "setAutomixEq": {
                 // MD3Music fork（AutoMix EQ）：三频段过渡 EQ（dB），逐播放器下发。
                 Object rawLow = call.argument("low");
@@ -1426,11 +1454,18 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     NormalizationGainAudioSink normSink = NormalizationGainAudioSink.wrap(
                             UsbAudioSinkController.wrapUsbOnly(defaultSink, ctx));
                     normSink.setNormalizationGainDb(pendingNormalizationGainDb, 0);
+                    Double nextGainDb = pendingNextNormalizationGainDb;
+                    if (nextGainDb != null) normSink.setNextNormalizationGainDb(nextGainDb);
                     normalizationSink = normSink;
                     DirectPcmSink directPcmSink = new DirectPcmSink(normSink);
                     // ExoPlayer 的 gapless 换曲不 flush sink，只通知 handleDiscontinuity。
                     // 把该时机交给静音处理器，才能在上一首末尾完成收尾而不剪曲中停顿。
-                    directPcmSink.setOnDiscontinuity(edgeSilence::onTrackBoundary);
+                    directPcmSink.setOnDiscontinuity(() -> {
+                        // 先让归一化装饰器在边界切到预约增益，下一首首个 buffer
+                        // 进入处理链时即已缩放；静音处理器的收尾紧随其后。
+                        normSink.onTrackBoundary();
+                        edgeSilence.onTrackBoundary();
+                    });
                     return directPcmSink;
                 }
 
@@ -3870,6 +3905,20 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         }
     }
 
+    /** 为原生无缝衔接的下一首预约归一增益（dB）；在曲目边界前不改当前轨。 */
+    public void setNextNormalizationGain(final double gainDb) {
+        pendingNextNormalizationGainDb = gainDb;
+        final NormalizationGainAudioSink sink = normalizationSink;
+        if (sink != null) sink.setNextNormalizationGainDb(gainDb);
+    }
+
+    /** 取消尚未消费的下一首增益预约。 */
+    public void clearNextNormalizationGain() {
+        pendingNextNormalizationGainDb = null;
+        final NormalizationGainAudioSink sink = normalizationSink;
+        if (sink != null) sink.clearNextNormalizationGainDb();
+    }
+
     /**
      * MD3Music fork（AutoMix EQ）：设置本播放器的三频段过渡 EQ 增益（dB）。
      *
@@ -3901,7 +3950,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final long skippedMs = Math.round(skippedFrames * 1000.0 / sampleRate);
         if (skippedMs <= 0) return;
         handler.post(() -> {
+            edgeSilenceNoticeSerial++;
+            edgeSilenceNoticeSkippedMs = skippedMs;
+            edgeSilenceNoticePostedAtMs = SystemClock.elapsedRealtime();
             Map<String, Object> event = new HashMap<>();
+            event.put("serial", edgeSilenceNoticeSerial);
             event.put("skippedMs", skippedMs);
             gaplessEventChannel.success(event);
         });

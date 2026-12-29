@@ -60,6 +60,15 @@ public final class NormalizationGainAudioSink extends ForwardingAudioSink {
     /** 本次切换的斜坡时长（毫秒）。0 = 立即生效（起播前设定目标增益时用）。 */
     private volatile int rampMs = 0;
 
+    /**
+     * 下一首的增益（在曲目边界启用）。普通 setNormalizationGainDb 只改当前轨；
+     * 无缝衔接时 ExoPlayer 会在原生渲染线程直接换轨，等 Dart 收到状态再写增益已经太晚。
+     */
+    private volatile float nextTargetGain = Float.NaN;
+
+    /** 曲目边界要求下一段 PCM 从目标增益起算，且不能复用上一轨的 scratch。 */
+    private volatile boolean snapToTargetOnNextBuffer = false;
+
     /** 当前解码输出编码（passthrough 时不会是 PCM，缩放会跳过）。 */
     private volatile int pcmEncoding = C.ENCODING_INVALID;
 
@@ -114,10 +123,48 @@ public final class NormalizationGainAudioSink extends ForwardingAudioSink {
         double clamped = Math.min(MAX_GAIN_DB, Math.max(MIN_GAIN_DB, gainDb));
         float linear = (float) Math.pow(10.0, clamped / 20.0);
         this.rampMs = Math.max(0, rampMs);
+        snapToTargetOnNextBuffer = false;
         // 先写斜坡时长再写目标：渲染线程读到新 target 时必然已读到配套的 ramp。
         this.targetGain = linear;
         Log.i(TAG, "setNormalizationGainDb=" + clamped + "dB linear=" + linear
                 + " rampMs=" + rampMs);
+    }
+
+    /**
+     * 为紧随当前轨的下一首预约增益。只更新预约值，不改变正在播放的这一首；
+     * 下一次 {@link #onTrackBoundary()} 会消费它。重新预约会覆盖旧值。
+     */
+    public void setNextNormalizationGainDb(double gainDb) {
+        double clamped = Math.min(MAX_GAIN_DB, Math.max(MIN_GAIN_DB, gainDb));
+        float linear = (float) Math.pow(10.0, clamped / 20.0);
+        nextTargetGain = linear;
+        Log.i(TAG, "setNextNormalizationGainDb=" + clamped + "dB linear=" + linear);
+    }
+
+    /** 不再衔接已预约的下一首时清除它；不影响已经越过边界并生效的增益。 */
+    public void clearNextNormalizationGainDb() {
+        if (!Float.isNaN(nextTargetGain)) {
+            nextTargetGain = Float.NaN;
+            Log.i(TAG, "clearNextNormalizationGainDb");
+        }
+    }
+
+    /**
+     * DirectPcmSink 在 ExoPlayer 的曲目边界调用（早于下一首首个 buffer 进入处理链）。
+     * 在此原子地切到预约增益，让下一首第一个可听样本已经归一化。
+     */
+    public void onTrackBoundary() {
+        // 新轨可能从相同 pts / 相同 buffer 长度重新开始；旧缓存绝不能跨过曲目边界复用。
+        lastPtsUs = Long.MIN_VALUE;
+        lastBytes = -1;
+        float next = nextTargetGain;
+        if (!Float.isNaN(next)) {
+            nextTargetGain = Float.NaN;
+            rampMs = 0;
+            targetGain = next;
+            snapToTargetOnNextBuffer = true;
+            Log.i(TAG, "onTrackBoundary: next linear=" + next);
+        }
     }
 
     /** 当前目标线性增益（诊断/测试用）。 */
@@ -151,6 +198,7 @@ public final class NormalizationGainAudioSink extends ForwardingAudioSink {
         // 换源/重配后重新对齐当前增益：新曲不应继承上一首的斜坡中间值。
         currentGain = targetGain;
         rampRemainingSamples = 0;
+        snapToTargetOnNextBuffer = false;
         // 新流的时间戳会重新开始，旧的 pts 不能用来判断「同 buffer 重试」。
         lastPtsUs = Long.MIN_VALUE;
         lastBytes = -1;
@@ -160,6 +208,13 @@ public final class NormalizationGainAudioSink extends ForwardingAudioSink {
     public boolean handleBuffer(
             ByteBuffer buffer, long presentationTimeUs, int encodedAccessUnitCount)
             throws InitializationException, WriteException {
+        if (snapToTargetOnNextBuffer) {
+            currentGain = targetGain;
+            rampRemainingSamples = 0;
+            lastPtsUs = Long.MIN_VALUE;
+            lastBytes = -1;
+            snapToTargetOnNextBuffer = false;
+        }
         final int encoding = pcmEncoding;
         final float target = targetGain;
         final boolean needRamp = target != currentGain;
