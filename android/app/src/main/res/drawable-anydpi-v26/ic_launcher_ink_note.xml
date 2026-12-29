@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 深色音符图标（ink_note）：给 .LauncherInkNoteIcon alias 补 anydpi-v26 自适应层组合。
+     层规范与 ic_launcher_minimal_red_note.xml 一致：
+     background 深墨渐变满版；foreground 浅色「音符 + 波形条」剪影；
+     monochrome 纯黑剪影（foreground 与 monochrome 的 alpha 逐像素一致），
+     供 Android 13+ 主题图标着色。
+     API 24/25 回退仍走 drawable-nodpi 下的同名 webp（已烘焙圆角与渐变）。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_ink_note_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_ink_note_foreground"/>
+    <monochrome android:drawable="@drawable/ic_launcher_ink_note_monochrome"/>
+</adaptive-icon>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 红底音符图标（zzzhhe999 投稿）：给 .LauncherMinimalRedNoteIcon
+     alias 的 ic_launcher_minimal_red_note 补 anydpi-v26 自适应层组合。
+     三层素材按投稿规范：background 垂直渐变纯色；foreground 纯白音符剪影；
+     monochrome 纯黑剪影（foreground 与 monochrome 的 alpha 逐像素一致）。
+     API 24/25 回退仍走 drawable-nodpi 下的同名 PNG。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_minimal_red_note_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_minimal_red_note_foreground"/>
+    <monochrome android:drawable="@drawable/ic_launcher_minimal_red_note_monochrome"/>
+</adaptive-icon>

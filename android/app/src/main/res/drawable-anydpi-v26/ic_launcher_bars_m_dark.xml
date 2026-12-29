@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 竖条 M 图标（bars_m_dark，vzaoui 投稿）：给对应 launcher alias 补 anydpi-v26 自适应层组合。
+     层规范：background 纯色满版；foreground 矢量竖条 M；monochrome 同路径纯黑剪影，
+     供 Android 13+ 主题图标着色。
+     API 24/25 回退走 drawable-nodpi 下的同名 png（原稿已烘焙圆角）。 -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_bars_m_dark_background"/>
+    <foreground android:drawable="@drawable/ic_launcher_bars_m_dark_foreground"/>
+    <monochrome android:drawable="@drawable/ic_launcher_bars_m_dark_monochrome"/>
+</adaptive-icon>
