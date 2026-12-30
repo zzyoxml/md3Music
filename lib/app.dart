@@ -66,6 +66,7 @@ import 'core/theme/ios_motion.dart';
 import 'core/theme/motion_constants.dart';
 import 'core/utils/artwork_color_extractor.dart';
 import 'core/utils/app_toast.dart';
+import 'core/utils/windows_smooth_wheel.dart';
 import 'core/widgets/animated_nav_icon.dart';
 import 'core/widgets/app_background.dart';
 import 'core/widgets/desktop_input_layer.dart';
@@ -1131,24 +1132,28 @@ class _AppViewState extends State<_AppView> {
           // 同一作用域内，开关打开时其顶栏同样走毛玻璃浮顶栏形态。紧凑布局内层
           // ResponsiveScaffold 还有一层 active=frost 的 Scope 覆盖（沉浸 / 横屏
           // rail / 常驻条形态以它为准），进入二级页时只看这层全局口径。
-          return ListenableBuilder(
-            listenable: Listenable.merge([
-              kLiquidGlassEnabled,
-              kGlassTier,
-              kGlassStyleOverrides,
-              kBottomChromeBlurEnabled,
-              kSecondaryPlayerEnabled,
-              kDesktopModeEnabled,
-            ]),
-            builder: (context, child) => BottomChromeFrostScope(
-              active: bottomChromeBlurActive,
-              child: GlassLayer(
-                enabled: kLiquidGlassEnabled.value,
-                tier: kGlassTier.value,
-                child: child!,
+          // Windows 便携版鼠标滚轮平滑滚动：在应用外层接管标准列表的滚轮增量，
+          // 非 Windows 平台组件内部原样返回 child，行为不变。
+          return WindowsSmoothWheelScope(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([
+                kLiquidGlassEnabled,
+                kGlassTier,
+                kGlassStyleOverrides,
+                kBottomChromeBlurEnabled,
+                kSecondaryPlayerEnabled,
+                kDesktopModeEnabled,
+              ]),
+              builder: (context, child) => BottomChromeFrostScope(
+                active: bottomChromeBlurActive,
+                child: GlassLayer(
+                  enabled: kLiquidGlassEnabled.value,
+                  tier: kGlassTier.value,
+                  child: child!,
+                ),
               ),
+              child: content,
             ),
-            child: content,
           );
         },
         navigatorKey: appNavigatorKey,
