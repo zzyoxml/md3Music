@@ -118,6 +118,37 @@ void main() {
       expect(controller.isCarrying, isFalse);
     });
 
+    test('右键模式：右键拿起/放下，左键在拿起态被消费、未拿起态放行', () {
+      final _Log log = _Log();
+      final controller = TvReorderController(
+        itemCount: () => 3,
+        onReorder: log.reorder,
+        labelOf: (i) => '歌曲$i',
+        onToast: log.toast,
+        pickDirection: TraversalDirection.right,
+      );
+      addTearDown(controller.dispose);
+
+      expect(controller.handleDirection(1, TraversalDirection.left), isFalse);
+      expect(controller.handleDirection(1, TraversalDirection.right), isTrue);
+      expect(controller.isCarrying, isTrue);
+      expect(controller.carriedIndex, 1);
+      expect(log.toasts.single, contains('右键'));
+
+      expect(controller.handleDirection(1, TraversalDirection.down), isTrue);
+      expect(log.reorders.single, (1, 3));
+      expect(controller.carriedIndex, 2);
+      expect(
+        controller.handleDirection(2, TraversalDirection.left),
+        isTrue,
+        reason: '拿起期间左键被消费，避免焦点离开列表',
+      );
+      expect(controller.carriedIndex, 2);
+      expect(controller.handleDirection(2, TraversalDirection.right), isTrue);
+      expect(controller.isCarrying, isFalse);
+      expect(log.toasts.last, contains('放下'));
+    });
+
     test('索引越界保护：itemCount 收缩后不抛', () {
       int count = 3;
       final _Log log = _Log();

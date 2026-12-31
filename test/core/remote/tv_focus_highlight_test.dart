@@ -553,6 +553,54 @@ void main() {
       reason: '红框必须落到 1.5 档设计空间的中心矩形',
     );
   });
+
+  testWidgets('TvOwnFocusRing 控件只保留自绘内圈，不叠全局外圈', (tester) async {
+    final plain = FocusNode();
+    final ownRing = FocusNode();
+    addTearDown(plain.dispose);
+    addTearDown(ownRing.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Stack(
+          children: [
+            Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Focus(
+                    focusNode: plain,
+                    autofocus: true,
+                    child: const SizedBox(width: 60, height: 32),
+                  ),
+                  const SizedBox(width: 24),
+                  TvOwnFocusRing(
+                    child: Focus(
+                      focusNode: ownRing,
+                      child: const SizedBox(width: 60, height: 32),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Positioned.fill(child: TvFocusHighlight()),
+          ],
+        ),
+      ),
+    );
+    await pumpFrames(tester, 5);
+    expect(_framePainters(tester), hasLength(1), reason: '普通焦点节点画全局外框');
+
+    ownRing.requestFocus();
+    await pumpFrames(tester, 5);
+    expect(_framePainters(tester), isEmpty,
+        reason: '焦点落在自绘内圈的控件上时全局外框必须隐藏');
+
+    plain.requestFocus();
+    await pumpFrames(tester, 5);
+    expect(_framePainters(tester), hasLength(1),
+        reason: '离开自绘内圈控件后全局外框恢复');
+  });
 }
 
 /// 当前红框绘制的矩形（无框时测试失败）。

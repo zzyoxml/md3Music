@@ -30,6 +30,26 @@ class ByteSizeLruCacheTest {
     }
 
     @Test
+    fun trimToEvictsLeastRecentlyUsedEntriesToBudget() {
+        val cache = ByteSizeLruCache<String, Value>(12) { it.bytes }
+        val first = Value("first", 4)
+        val second = Value("second", 4)
+        val third = Value("third", 4)
+        cache.put("first", first)
+        cache.put("second", second)
+        cache.put("third", third)
+        // 访问 first 使其成为 MRU，LRU 顺序变为 second → third → first。
+        assertSame(first, cache.get("first"))
+
+        cache.trimTo(4)
+
+        assertEquals(4L, cache.sizeBytes)
+        assertSame(first, cache.get("first"))
+        assertNull(cache.get("second"))
+        assertNull(cache.get("third"))
+    }
+
+    @Test
     fun replacementUpdatesByteAccountingAndOversizedEntryIsNotCached() {
         val cache = ByteSizeLruCache<String, Value>(10) { it.bytes }
         val original = Value("original", 7)

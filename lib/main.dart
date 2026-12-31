@@ -15,9 +15,11 @@ import 'core/remote/tv_focus_debug.dart';
 import 'core/layout/bottom_chrome_frost.dart';
 import 'core/layout/responsive_layout.dart';
 import 'core/utils/app_haptics.dart';
+import 'core/utils/image_cache_policy.dart';
 import 'core/services/accompany/accompany_source.dart';
 import 'core/services/car_with_service.dart';
 import 'core/services/desktop_lyric_service.dart';
+import 'core/services/device_memory_info.dart';
 import 'core/services/diagnostic_logger.dart';
 import 'core/services/wallpaper_video.dart';
 import 'core/services/windows_default_font.dart';
@@ -111,6 +113,10 @@ Future<void> _main() async {
 /// 主题模式为 null 时表示从未持久化，由 ThemeProvider 保持初值 ThemeMode.system。
 Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // tv: 低内存设备先收紧 Flutter 图片缓存（非 TV 为空操作）。
+  applyImageCachePolicy();
+  // 低内存设备判定（总 RAM < 2GB 档位）：后续封面画质默认值等偏好读取依赖它，先就绪。
+  await initDeviceMemoryInfo();
   final windowsFontFuture = WindowsDefaultFont.load();
   if (Platform.isWindows) {
     _windowsTrayChannel.setMethodCallHandler((call) async {
@@ -233,7 +239,8 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
     TvFocusDebug.install();
   }
   // 启动 USB 独占输出状态轮询（设置页/歌曲信息页共用实时状态）
-  if (!kIsWeb && Platform.isAndroid) {
+  // TV 版未注册 usb_audio 原生通道，跳过。
+  if (!kIsWeb && Platform.isAndroid && !kTvBuild) {
     UsbAudioService.instance.init();
   }
 
@@ -363,14 +370,13 @@ Future<(bool, bool, bool, bool, ThemeMode?)> runBootstrap() async {
     kDesktopModeEnabled.value =
         prefs.getBool(SettingsRepository.desktopModeEnabledPreferenceKey) ??
             false;
-    // 双栏开关三端通用：非 Windows（含 TV）默认 true，宽屏双栏行为不回退；
-    // Windows 默认关（上游 2026-10-24 起的口径）。与 SettingsRepository
+    // 双栏开关三端通用：非 Windows（含 Android 平板）默认 true，宽屏双栏行为
+    // 不回退；Windows 默认关（上游 2026-10-24 起的口径）。与 SettingsRepository
     // .getWindowsTwoPaneEnabled 的回退值保持一致。
-    // TV 构建强制 true（不回写 prefs）：TV 焦点体系以双栏 master-detail 为
-    // 前提，单栏下焦点无法进入列表；切回手机版不丢用户设置。
-    // 同 kSecondaryPlayerEnabled 的 TV 门控播种模式（见上方注释）。
+    // TV 构建全局禁用双栏（固定单栏）：不回写 prefs，切回手机版不丢用户设置。
+    // 与 kSecondaryPlayerEnabled 的 TV 门控播种模式相同。
     kWindowsTwoPaneEnabled.value = kTvBuild
-        ? true
+        ? false
         : prefs.getBool(
               SettingsRepository.windowsTwoPaneEnabledPreferenceKey,
             ) ??

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -3623,6 +3624,23 @@ class AudioPlaybackService : Service() {
         mediaId.isNotEmpty() &&
             mediaId == originalMediaId &&
             generation == metadataGeneration
+
+    /**
+     * 系统内存回收回调（低内存 32 位 TV 设备内存治理）：
+     * 按级别收缩在线封面内存缓存（默认上限 16 MiB）。只移出缓存引用、不 recycle——
+     * 通知 / MediaSession 可能仍引用同一张 Bitmap（见 coverMemoryCache 注释）；
+     * 缓存 accessOrder=true，当前播放封面是最近访问项，会优先保留。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val budgetBytes = when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> 2L * 1024 * 1024
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 4L * 1024 * 1024
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 8L * 1024 * 1024
+            else -> return
+        }
+        coverMemoryCache.trimTo(budgetBytes)
+    }
 
     override fun onDestroy() {
         if (activeInstance === this) activeInstance = null

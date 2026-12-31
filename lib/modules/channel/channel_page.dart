@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:m3e_core/m3e_core.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
+import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
@@ -313,9 +314,18 @@ class _ChannelPageState extends State<ChannelPage>
         ],
       ),
     );
+    final Widget channelTabView = TabBarView(
+      controller: _tabController,
+      // 一级页面禁止左右横滑切换，只允许点顶部页签。
+      physics: const NeverScrollableScrollPhysics(),
+      children: [
+        _buildRecommendedTab(context, cs, floats, tabBarHeight),
+        _buildMineTab(context, cs, floats, tabBarHeight),
+      ],
+    );
     return Scaffold(
-      extendBodyBehindAppBar: floats,
-      appBar: glassAppBar(
+      extendBodyBehindAppBar: !kTvBuild && floats,
+      appBar: kTvBuild ? null : glassAppBar(
         context,
         centerTitle: true,
         title: Text(
@@ -325,15 +335,15 @@ class _ChannelPageState extends State<ChannelPage>
         maskHeight: glass ? glassAppBarMaskHeight(context) : null,
         bottom: tabBar,
       ),
-      body: TabBarView(
-        controller: _tabController,
-        // 一级页面禁止左右横滑切换，只允许点顶部页签。
-        physics: const NeverScrollableScrollPhysics(),
-        children: [
-          _buildRecommendedTab(context, cs, floats, tabBarHeight),
-          _buildMineTab(context, cs, floats, tabBarHeight),
-        ],
-      ),
+      // TV 去掉「频道」大字行，推荐/我的分段页签直接放到正文顶部。
+      body: kTvBuild
+          ? Column(
+              children: [
+                tabBar,
+                Expanded(child: channelTabView),
+              ],
+            )
+          : channelTabView,
     );
   }
 
@@ -344,10 +354,12 @@ class _ChannelPageState extends State<ChannelPage>
   ) {
     return EdgeInsets.only(
       top: floats
-          ? glassTopContentInsetWithMask(
-              context,
-              bottomBarHeight: tabBarHeight,
-            )
+          ? (kTvBuild
+              ? 0
+              : glassTopContentInsetWithMask(
+                  context,
+                  bottomBarHeight: tabBarHeight,
+                ))
           : 0,
       bottom: glassBottomContentInset(context, min: 16),
     );

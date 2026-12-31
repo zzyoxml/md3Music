@@ -7,8 +7,10 @@ import '../../providers/tab_config_provider.dart';
 import '../build_flags.dart';
 import '../navigation/back_target_registry.dart';
 import '../platform_capabilities.dart';
+import '../remote/tv_card_focus.dart';
 import '../remote/tv_edge_nested_handoff.dart';
 import '../remote/tv_focus_debug.dart';
+import '../remote/tv_route_focus_guard.dart';
 import '../remote/tv_top_chrome_scope.dart';
 import '../utils/tab_snap_physics.dart';
 import 'adaptive_navigator.dart';
@@ -132,18 +134,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
   /// master，等价于二级；真双栏（master 仍在场）不算。
   final Map<String, bool> _detailExclusive = {};
 
-  /// tv: 详情面板 Navigator 的观察者（**每个 tab 一个实例**）——只在路由变化后
-  /// 触发一次焦点校正。
-  ///
-  /// 必须按 tab 分别创建：`IndexedStack` 保活让 favorites / library 两个双列 tab
-  /// 同时挂着 `DesktopTwoPane`，若共用一个实例，同一个 `NavigatorObserver` 会被
-  /// 挂到两个 Navigator 上，触发 Flutter 断言
-  /// `'observer.navigator == null': is not true`（navigator.dart:3835），
-  /// 页面整块被兜底错误组件替换（2026-10-04 实测，日志见 AGENTS 排查手法）。
-  final Map<String, _TvFocusRecheckObserver> _tvFocusRecheckObservers = {};
-
-  /// tv: 各 tab 内容区的 DpadRegion key，用于读它的 lastFocused 回原位。
-  final Map<String, GlobalKey<DpadRegionState>> _tvTabRegionKeys = {};
+    final Map<String, GlobalKey<DpadRegionState>> _tvTabRegionKeys = {};
 
   /// tv: 焦点校正去抖标记（短时间内的多次校正请求合并成一次）。
   bool _focusHandoffDebounce = false;
@@ -323,6 +314,18 @@ class ResponsiveShellState extends State<ResponsiveShell> {
       _scheduleDepthReport();
     }
     if (oldWidget.selectedIndex != widget.selectedIndex && kTvBuild) {
+      // TV LaunchPad 槽位里 push 的二级子页不会出现在顶部 tab 名上：切去别的 tab
+      // 再回来时若仍停在子页，顶栏高亮「LaunchPad」与画面不一致。离开 LaunchPad
+      // 时把它的内层栈退回根主页（postFrame 弹栈，避开父级 build 期同步改栈）。
+      if (oldWidget.selectedIndex >= 0 &&
+          oldWidget.selectedIndex < oldWidget.visibleTabs.length &&
+          oldWidget.visibleTabs[oldWidget.selectedIndex].id == 'launchpad') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final nav = _navKeys['launchpad']?.currentState;
+          if (!mounted || nav == null || !nav.canPop()) return;
+          nav.popUntil((route) => route.isFirst);
+        });
+      }
       // 只在「切换前焦点确实在顶栏导航项上」时归还：页面内切 tab（LaunchPad
       // 等）焦点本来就在内容里，不该被拉回顶栏。
       final FocusNode? navFocus = FocusManager.instance.primaryFocus;
@@ -522,25 +525,68 @@ class ResponsiveShellState extends State<ResponsiveShell> {
     });
   }
 
+  /// tv: 嵌套滚动区域（货架等）的 `leave` 边缘在同 scope 内找不到候选、
+  /// 也无法继续滚动时，dpad 不会把失败冒泡给外层 tab 区域，按键会被直接
+  /// 吞掉（发现页顶部货架按上键回不到 navbar 即此原因）。此处补上外层
+  /// tab 区域原本在 `onEdge` 里做的桥接：上键交还当前 tab，下键交还 FAB。
+  static void onTvBlockedMove(TraversalDirection direction) {
+    if (!kTvBuild) return;
+    final node = FocusManager.instance.primaryFocus;
+    final ctx = node?.context;
+    if (node == null || ctx == null || !ctx.mounted) return;
+    final region = DpadRegion.ofNode(node);
+    if (region == null ||
+        region.edgeBehaviorFor(direction) != DpadEdgeBehavior.leave) {
+      return;
+    }
+    ctx
+        .findAncestorStateOfType<ResponsiveShellState>()
+        ?._handleTvNestedLeaveBlocked(direction, node);
+  }
+
+  void _handleTvNestedLeaveBlocked(
+    TraversalDirection direction,
+    FocusNode node,
+  ) {
+    if (!mounted || widget.visibleTabs.isEmpty) return;
+    final index = widget.selectedIndex.clamp(0, widget.visibleTabs.length - 1);
+    final id = widget.visibleTabs[index].id;
+    if (!_isInActiveTab(node, id)) return;
+    final nodeContext = node.context;
+    if (nodeContext != null && ModalRoute.of(nodeContext) is PopupRoute) return;
+    if (activeTabTopRoute is PopupRoute || activeDetailTopRoute is PopupRoute) {
+      return;
+    }
+    if (direction == TraversalDirection.up) {
+      TvNavFocusBridge.instance.focusNavItem(index);
+    } else if (direction == TraversalDirection.down) {
+      TvFabFocusBridge.instance.focusFab();
+    }
+  }
+
   /// tv: 把焦点交还给当前 tab 的内容区——第二层 tab 栏的下边缘事件调用
   /// （见 `tv_shell.dart`：从 navbar 按下方向键进入页面）。
   ///
-  /// 优先回该 tab 上次聚焦的项（DpadRegion.lastFocused，restore 语义），
+  /// 优先回该 tab 上次聚焦的项（DpadRegion.lastFocused，restore 语义；传
+  /// `restore: false` 则跳过记忆直接取首项，供内容区页尾循环落点使用），
   /// 退化到中央栈里第一个可聚焦项。**不设 kTvBuild 门控**：非 TV 构建下
   /// `_tvTabRegionKeys` 为空，走退化分支同样成立，普通 flutter test 可覆盖。
-  bool focusActiveTabContent() {
+  bool focusActiveTabContent({bool restore = true}) {
     if (widget.visibleTabs.isEmpty) return false;
     final index = widget.selectedIndex.clamp(
       0,
       widget.visibleTabs.length - 1,
     );
     final activeId = widget.visibleTabs[index].id;
-    final remembered = _tvTabRegionKeys[activeId]?.currentState?.lastFocused;
-    if (remembered != null &&
-        remembered is! FocusScopeNode &&
-        remembered.canRequestFocus) {
-      remembered.requestFocus();
-      return true;
+    if (restore) {
+      final remembered =
+          _tvTabRegionKeys[activeId]?.currentState?.lastFocused;
+      if (remembered != null &&
+          remembered is! FocusScopeNode &&
+          remembered.canRequestFocus) {
+        remembered.requestFocus();
+        return true;
+      }
     }
     final candidates = _focusablesIn(
       _navKeys[activeId]?.currentState?.focusNode,
@@ -937,7 +983,8 @@ class ResponsiveShellState extends State<ResponsiveShell> {
   /// 3. **有实际渲染尺寸**——离屏（Offstage/未活动路由）子树里的节点拿不到焦点。
   List<FocusNode> _focusablesIn(FocusNode? scope, {int limit = 8}) {
     if (scope == null) return const [];
-    final result = <FocusNode>[];
+    final entries = <FocusNode>[];
+    final rest = <FocusNode>[];
     for (final node in scope.descendants) {
       if (node is FocusScopeNode) continue;
       if (!node.canRequestFocus || node.skipTraversal) continue;
@@ -945,54 +992,16 @@ class ResponsiveShellState extends State<ResponsiveShell> {
       if (ctx == null || !ctx.mounted) continue;
       final box = ctx.findRenderObject();
       if (box is! RenderBox || !box.hasSize || box.size.isEmpty) continue;
-      result.add(node);
-      if (result.length >= limit) break;
+      // 入口项（TvFocusEntry 包裹的货架首卡）优先，避免顶栏 ↓ 先落进 FM
+      // 卡片等非货架控件后被 dpad 同区域优先规则困住。
+      if (ctx.findAncestorWidgetOfExactType<TvFocusEntry>() != null) {
+        entries.add(node);
+        if (entries.length >= limit) break;
+      } else if (rest.length < limit) {
+        rest.add(node);
+      }
     }
-    return result;
-  }
-
-  /// tv: TV 构建下双栏 tab 的宽视口（≥ [kTwoPaneForcedMinWidth]）分支。
-  ///
-  /// 与非 TV 的 DesktopTwoPane 组装差异只有两处：
-  /// 1. 详情面板额外挂 [_TvFocusRecheckObserver]——详情面板的 Navigator 与
-  ///    中央栈平级，中央观察者看不见它的 push/pop；不单独挂一个就无法在
-  ///    「点进歌单详情 → 返回」后校正焦点（2026-10-04 实测症状）。该观察者
-  ///    只触发焦点校正，不参与 _depths 的二级判定（中央栈专用语义）。
-  ///    TV 无键鼠前进历史消费方，history 不挂。
-  /// 2. 外包一层主题底色——详情面板被 ContentWidth 按 twoPaneDetailMaxWidth
-  ///    居中限宽，master/detail 分隔带与详情两侧留白都不铺底色，桌面壳层有
-  ///    自家背板而 TV 顶栏壳层没有，露出的就是纯黑（真机截图的「黑边」，
-  ///    (detailWidth-720)/2 ≈ 82dp 两条竖带）。
-  /// 窄视口分支见 [_buildTab] 内的 LayoutBuilder（绕过双栏走中央栈整屏）。
-  Widget _buildTvTwoPane(
-    BuildContext context,
-    String id,
-    Widget page,
-    Widget? persistentBar,
-  ) {
-    final detailObservers = <NavigatorObserver>[
-      _tvFocusRecheckObservers.putIfAbsent(
-        id,
-        () => _TvFocusRecheckObserver(_ensureFocusNotStuck),
-      ),
-      _detailStackObservers.putIfAbsent(id, RouteStackObserver.new),
-    ];
-    return ColoredBox(
-      // 壁纸模式沿用透明 Scaffold 底色，不能再用 surface 挡住主列表与详情。
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: DesktopTwoPane(
-        responsive: true,
-        detailKey: _detailKeys.putIfAbsent(
-          id,
-          () => GlobalKey<NavigatorState>(),
-        ),
-        detailObservers: detailObservers,
-        masterFooter: persistentBar,
-        onDetailFullscreenChanged: (exclusive) =>
-            _onDetailExclusive(id, exclusive),
-        master: page,
-      ),
-    );
+    return <FocusNode>[...entries, ...rest].take(limit).toList();
   }
 
   Widget _buildTab(String id, {int? fixedActivationToken}) {
@@ -1007,6 +1016,7 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           ),
         ),
         _tabStackObservers.putIfAbsent(id, RouteStackObserver.new),
+        if (kTvBuild) TvRouteFocusGuardObserver(),
       ],
       onGenerateRoute: (settings) => MaterialPageRoute<void>(
         settings: settings,
@@ -1039,26 +1049,12 @@ class ResponsiveShellState extends State<ResponsiveShell> {
           // null，不会出现每 tab 一条 MiniPlayer 与顶栏重复。
           final persistentBar = widget.persistentBarBuilder?.call(id);
           if (kTwoPaneTabs.contains(id)) {
-            // tv: 窄视口（< [kTwoPaneForcedMinWidth]，低密度/高 dpr 电视可能
-            // 出现，如 1920/dpr2.5≈768）绕过双栏脚手架，与 A 类 tab 同构：
-            // 无 DetailPaneScope → AdaptiveNav.openDetail 自动落中央栈整屏
-            // 详情（手机同路径），焦点由 _TabRouteDepthObserver →
-            // _ensureFocusNotStuck 既有链路校正。同 TwoPanePage 的 TV 先例
-            // （kTvBuild 原样返回 child）。不包 ContentWidth（favorites 等
-            // 不在 kConstrainedTabs）。宽视口仍走下方双栏（≥812 由
-            // DesktopTwoPane 的 forceTwoPane 恒双栏，不存在"单栏
-            // DesktopTwoPane"中间态）。跨越阈值的 wm size/旋转会重建本 tab
-            // 子树（滚动位置丢失）——TV 分辨率运行时变化罕见，可接受。
-            if (kTvBuild) {
-              return LayoutBuilder(
-                builder: (context, constraints) =>
-                    constraints.maxWidth < kTwoPaneForcedMinWidth
-                    ? page
-                    : _buildTvTwoPane(
-                        context, id, page, persistentBar,
-                      ),
-              );
-            }
+            // tv: TV 全局禁用双栏——无论宽度多少都直接使用中央栈单栏页面，
+            // 不包 DesktopTwoPane / DetailPaneScope；二级页经 AdaptiveNav.openDetail
+            // 落中央栈整屏推入，焦点由 _TabRouteDepthObserver →
+            // _ensureFocusNotStuck 既有链路校正。不包 ContentWidth（favorites 等
+            // 不在 kConstrainedTabs），也不改变非 TV 的双栏路径。
+            if (kTvBuild) return page;
             // 桌面端（Windows 键鼠）给详情面板挂上前进历史观察者：侧键「前进」
             // 与 Alt+→ 要能重建刚「后退」掉的详情页（与 DesktopShell 同一条
             // ForwardHistory 机制）。TV / Android 不挂——记录了没有消费方，
@@ -1167,10 +1163,14 @@ class ResponsiveShellState extends State<ResponsiveShell> {
             return;
           }
           if (direction == TraversalDirection.down) {
-            // 下边缘只剩 FAB：MiniPlayer 已移到顶部第一层（tv_shell.dart），
-            // 不再从底部移交。页内常驻条（PrimaryPagePersistentBar）在本 scope
-            // 内，dpad 会自然落到它上面，不会走到这里。
+            // 下边缘优先落 FAB。TV 底部没有常驻播放条（MiniPlayer 在顶部第一层），
+            // 无 FAB 时若空 return，dpad 的 stop 分支照样 return true 吞键，
+            // 页尾按「下」就会永远卡在最后一行（LaunchPad / 刷刷实测踩坑）。
+            // 不能交回顶栏 tab：顶栏 onEdge(down) 会恢复 lastFocused（正是当前
+            // 页内二级 Tab），连发下形成「二级 Tab ↔ 顶栏」对抛振荡；这里直接
+            // 在内容区内循环回首项（不恢复 lastFocused），不与顶栏互相抢焦。
             if (TvFabFocusBridge.instance.focusFab()) return;
+            focusActiveTabContent(restore: false);
             return;
           }
           // 左/右边缘不再移交导航栏（导航栏已移到顶部）。左键在可排序列表里
@@ -1184,34 +1184,6 @@ class ResponsiveShellState extends State<ResponsiveShell> {
   }
 }
 
-/// tv: 详情面板 Navigator 的轻量观察者——路由 push/pop/替换后触发一次回调。
-///
-/// 与 [_TabRouteDepthObserver] 的区别：不记录任何状态、不参与二级页判定，
-/// 只做"路由变了 → 校正一次焦点"。双栏 tab 的详情挂在独立 Navigator 上，
-/// 中央观察者看不到它的路由事件（2026-10-04 实测：点进歌单详情后返回丢焦点）。
-class _TvFocusRecheckObserver extends NavigatorObserver {
-  _TvFocusRecheckObserver(this._onChanged);
-
-  final VoidCallback _onChanged;
-
-  @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _onChanged();
-
-  @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _onChanged();
-
-  @override
-  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
-      _onChanged();
-
-  @override
-  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
-      _onChanged();
-}
-
-/// 记录一个 tab 内层 Navigator 上「当前在场」的路由，用于上报栈深度事实。
 ///
 /// 「在场」只统计页面路由：遮罩弹层（`PopupRoute`，含托盘/对话框）不算离开栈底
 /// （见 `hasPushedRoute`）。

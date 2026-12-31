@@ -419,8 +419,8 @@ class _BrushPageState extends State<BrushPage> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '刷刷',
         opaque: true,
         scrollController: _scrollController,
@@ -451,7 +451,7 @@ class _BrushPageState extends State<BrushPage> {
                         physics: const AlwaysScrollableScrollPhysics(),
                         // 液态玻璃：显式 padding 关掉自动补白，补顶栏 / 底栏让位。
                         padding: EdgeInsets.only(
-                          top: glassTopContentInset(context),
+                          top: kTvBuild ? 12 : glassTopContentInset(context),
                           bottom: glassBottomContentInset(context, min: 8),
                         ),
                         itemCount: _cards.length + 1,

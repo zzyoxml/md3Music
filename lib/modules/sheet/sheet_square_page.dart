@@ -275,13 +275,25 @@ class _SheetSquarePageState extends State<SheetSquarePage>
     // 背景层（TopBarFrostLayer），页签条 / 筛选栏沿用浮层布局。
     final bool frost = !glass && frostAppBarFloats(context);
     final bool floats = glass || frost;
+    final sheetTabBar = GlassTabBar(
+      labels: const ['广场', '排行榜'],
+      selectedIndex: _tabController.index,
+      // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
+      indexAnimation: _tabController.animation,
+      indexOf: () => _tabController.index,
+      onSelect: (index) => _tabController.animateTo(index),
+      materialBuilder: () => TabBar(
+        controller: _tabController,
+        tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
+      ),
+    );
     return Scaffold(
       // 玻璃 / 毛玻璃态 body 延伸到顶栏之下：页签与下拉字段才有背后内容可透。
-      extendBodyBehindAppBar: floats,
+      extendBodyBehindAppBar: !kTvBuild && floats,
       // 手写五件套外套一层 [GlassChromeAppBar]：停在列表顶部时隐去遮罩与顶栏
       // 按钮的玻璃底，开始滚动后淡入（见 glass_chrome.dart）。非玻璃 / 非毛玻璃态
       // `enabled: false` 时它原样返回内层 AppBar，逐像素等于改造前。
-      appBar: GlassChromeAppBar(
+      appBar: kTvBuild ? null : GlassChromeAppBar(
         // 显隐驱动器只服务液态玻璃；毛玻璃顶栏是常驻衬底，不经 Host。
         enabled: glass,
         appBar: AppBar(
@@ -303,24 +315,21 @@ class _SheetSquarePageState extends State<SheetSquarePage>
               : frost
               ? const TopBarFrostLayer()
               : null,
-          bottom: GlassTabBar(
-            labels: const ['广场', '排行榜'],
-            selectedIndex: _tabController.index,
-            // 横滑时父页不一定重绘，指示器交给组件自己跟 controller 走。
-            indexAnimation: _tabController.animation,
-            indexOf: () => _tabController.index,
-            onSelect: (index) => _tabController.animateTo(index),
-            materialBuilder: () => TabBar(
-              controller: _tabController,
-              tabs: const [Tab(text: '广场'), Tab(text: '排行榜')],
-            ),
-          ),
+          bottom: sheetTabBar,
         ),
       ),
       // 玻璃态：列表铺满整个 body（从 y=0 起），内容才能滚到浮顶栏/页签
       // 背后被玻璃采样；筛选栏浮在列表上方，列表让出它的**实测**高度
       // （[GlassFloatingHeader] 负责测量与让位，不再写死常量）。
-      body: floats
+      body: kTvBuild
+          // TV 去掉「曲谱」大字行，广场/排行榜页签放到正文顶部。
+          ? Column(
+              children: [
+                sheetTabBar,
+                Expanded(child: _buildPages(context)),
+              ],
+            )
+          : floats
           ? GlassFloatingHeader(
               // 本页顶栏有页签条（AppBar.bottom），内衬必须把它算进去；
               // 且必须在**页面 context** 求值 —— body 内 viewPadding.top 是 0。

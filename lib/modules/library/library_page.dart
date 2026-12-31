@@ -167,11 +167,16 @@ class _LibraryPageState extends State<LibraryPage>
   }
 
   /// 功能操作不应保留输入焦点；在新路由记忆旧焦点前同步清除。
-  void _dismissSearchFocus() {
+  ///
+  /// [preservePrimaryFocus] 用于滚动折叠 header：只撤搜索框焦点，不能把正在
+  /// 浏览的列表行一起 unfocus 回外层 Scope（否则焦点掉回首行把列表拉回顶部，
+  /// 再次展开 header 又滚过阈值折叠，形成上下振荡）。
+  void _dismissSearchFocus({bool preservePrimaryFocus = false}) {
     _searchFocusNode.unfocus();
     if (_searchInputEnabled) {
       setState(() => _searchInputEnabled = false);
     }
+    if (preservePrimaryFocus) return;
     FocusManager.instance.primaryFocus?.unfocus();
     FocusManager.instance.applyFocusChangesIfNeeded();
   }
@@ -235,51 +240,59 @@ class _LibraryPageState extends State<LibraryPage>
         ? MediaQuery.viewPaddingOf(context).top + kToolbarHeight
         : 0;
 
+    final appBarActions = <Widget>[
+      // 折叠态的搜索入口：搜索图标与随机/定位/排序/Folders 按钮排在同一行。
+      // 非 TV 点击展开搜索框并请求焦点；TV 下复用分类行首的图标，避免重复。
+      if (_headerCollapsed &&
+          headerVisible &&
+          (!kTvBuild || _searchInputEnabled))
+        _buildCollapsedSearchIcon(colorScheme),
+      // 曲目页的随机播放 / 定位 / 排序上提到顶栏同一行（仅「曲目」页显示，
+      // 其余页签没有这些操作）。玻璃开时三枚按钮是正圆玻璃。
+      // 桌面端窗口恒为横屏方向，但宽度充足，不随手机横屏一起隐藏。
+      if ((!isLandscape || isDesktopPlatform) &&
+          hasMusic &&
+          _tabController.index == 0)
+        SongsToolbarActions(controller: _songsToolbar),
+      // 文件夹页的多选 / 全选 / 移除同理上提到顶栏：留在列表上方会被
+      // 玻璃浮顶栏盖住且点不动（见 [FoldersToolbarActions] 的说明）。
+      if (hasMusic &&
+          libraryProvider.folders.isNotEmpty &&
+          _tabController.index == 3)
+        FoldersToolbarActions(controller: _foldersToolbar),
+      // 收藏页的随机/定位/排序同理上提到顶栏（列表上方那一行会被同一个
+      // 透明浮顶栏吞掉）。空态（没有收藏 / 搜索无匹配）由 SongsPage
+      // 回填 hasSongs，不挂这组按钮。
+      if ((!isLandscape || isDesktopPlatform) &&
+          hasMusic &&
+          _tabController.index == 4 &&
+          _favoritesToolbar.hasSongs)
+        SongsToolbarActions(controller: _favoritesToolbar),
+      if (isLandscape && !hasMusic && !isScanning)
+        Padding(
+          padding: EdgeInsets.only(right: sideGutter + AppSpacing.lg),
+          child: _buildScanToolbarAction(colorScheme),
+        ),
+    ];
+    // TV 主壳已有顶栏 tab 显示页名：去掉大字标题；无必要 actions 时整条顶栏不挂，
+    // 有 actions（如文件夹多选）时保留一条 44px 紧凑顶栏。
+    final hasTvAppBar = !kTvBuild || appBarActions.isNotEmpty;
+
     return Scaffold(
-      extendBodyBehindAppBar: floats,
+      extendBodyBehindAppBar: floats && hasTvAppBar,
       // 五件套走 [glassAppBar]。本页顶栏没有 bottom（分类区已改为 body 内
       // 可折叠 header），遮罩铺满整条栏；原先手写时漏了 scrolledUnderElevation
       // 与 surfaceTintColor —— M3 滚动会持续给栏体叠色，越滚越不透明。
-      appBar: glassAppBar(
+      appBar: !hasTvAppBar
+          ? null
+          : glassAppBar(
         context,
-        leading: glassBackLeading(context),
+        leading: kTvBuild ? null : glassBackLeading(context),
         centerTitle: centerPageTitle(context, tabId: 'library'),
-        titleSpacing: sideGutter + AppSpacing.lg,
-        title: _buildPageTitle(textTheme),
-        actions: [
-          // 折叠态的搜索入口：搜索图标与随机/定位/排序/Folders 按钮排在同一行。
-          // 非 TV 点击展开搜索框并请求焦点；TV 下复用分类行首的图标，避免重复。
-          if (_headerCollapsed &&
-              headerVisible &&
-              (!kTvBuild || _searchInputEnabled))
-            _buildCollapsedSearchIcon(colorScheme),
-          // 曲目页的随机播放 / 定位 / 排序上提到顶栏同一行（仅「曲目」页显示，
-          // 其余页签没有这些操作）。玻璃开时三枚按钮是正圆玻璃。
-          // 桌面端窗口恒为横屏方向，但宽度充足，不随手机横屏一起隐藏。
-          if ((!isLandscape || isDesktopPlatform) &&
-              hasMusic &&
-              _tabController.index == 0)
-            SongsToolbarActions(controller: _songsToolbar),
-          // 文件夹页的多选 / 全选 / 移除同理上提到顶栏：留在列表上方会被
-          // 玻璃浮顶栏盖住且点不动（见 [FoldersToolbarActions] 的说明）。
-          if (hasMusic &&
-              libraryProvider.folders.isNotEmpty &&
-              _tabController.index == 3)
-            FoldersToolbarActions(controller: _foldersToolbar),
-          // 收藏页的随机/定位/排序同理上提到顶栏（列表上方那一行会被同一个
-          // 透明浮顶栏吞掉）。空态（没有收藏 / 搜索无匹配）由 SongsPage
-          // 回填 hasSongs，不挂这组按钮。
-          if ((!isLandscape || isDesktopPlatform) &&
-              hasMusic &&
-              _tabController.index == 4 &&
-              _favoritesToolbar.hasSongs)
-            SongsToolbarActions(controller: _favoritesToolbar),
-          if (isLandscape && !hasMusic && !isScanning)
-            Padding(
-              padding: EdgeInsets.only(right: sideGutter + AppSpacing.lg),
-              child: _buildScanToolbarAction(colorScheme),
-            ),
-        ],
+        titleSpacing: kTvBuild ? 8 : sideGutter + AppSpacing.lg,
+        toolbarHeight: kTvBuild ? 44 : null,
+        title: kTvBuild ? const SizedBox.shrink() : _buildPageTitle(textTheme),
+        actions: appBarActions,
       ),
       body: Stack(
         children: [
@@ -292,8 +305,8 @@ class _LibraryPageState extends State<LibraryPage>
             hasMusic: hasMusic,
             isLandscape: isLandscape,
             compactHeader: compactHeader,
-            glass: floats,
-            appBarTotalHeight: appBarTotalHeight,
+            glass: floats && hasTvAppBar,
+            appBarTotalHeight: hasTvAppBar ? appBarTotalHeight : 0,
           ),
           // 文件夹多选态：底部 Vibrant 悬浮工具栏（非 TV；区域固定、不随内容
           // 滚动，宽屏按 480 居中）。顶栏那排多选动作同时收起（见
@@ -715,8 +728,9 @@ class _LibraryPageState extends State<LibraryPage>
     if (notification.metrics.axis != Axis.vertical) return false;
     final double pixels = notification.metrics.pixels;
     if (!_headerCollapsed && pixels > 120) {
-      // 折叠前先撤掉输入焦点，避免输入法悬空、失焦回调与折叠态打架。
-      _dismissSearchFocus();
+      // 折叠前先撤掉输入焦点，避免输入法悬空、失焦回调与折叠态打架；
+      // 但保留列表浏览焦点，避免焦点被撤回 Scope 后跳回首行引发振荡。
+      _dismissSearchFocus(preservePrimaryFocus: true);
       setState(() => _headerCollapsed = true);
     } else if (_headerCollapsed && pixels < 20) {
       setState(() => _headerCollapsed = false);

@@ -620,9 +620,10 @@ class _SongRecognitionPageState extends State<SongRecognitionPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
+          extendBodyBehindAppBar:
+              !kTvBuild && (glass || frostAppBarFloats(context)),
           // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
-          appBar: ScrollAwareAppBar(
+          appBar: kTvBuild ? null : ScrollAwareAppBar(
             title: '听歌识曲',
             opaque: true,
           ),

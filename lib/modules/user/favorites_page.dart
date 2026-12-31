@@ -1129,6 +1129,9 @@ class _FavoritesPageState extends State<FavoritesPage>
     final bool glass = glassAppBarFloats();
     final bool frost = !glass && frostAppBarFloats(context);
     final bool floats = glass || frost;
+    // TV 主壳顶栏 tab 已标明「收藏」，非批量管理模式下去掉「我的收藏」大字行，
+    // 保留下方歌单/专辑/歌手分段条（直接走非浮层 body 结构，不留顶部空白）。
+    final suppressTvAppBar = kTvBuild && !_isManaging;
     // 批量管理模式下拦截系统返回：退出管理模式而非退出 App
     return PopScope(
       canPop: !_isManaging,
@@ -1139,18 +1142,24 @@ class _FavoritesPageState extends State<FavoritesPage>
       child: Scaffold(
         // 玻璃 / 毛玻璃模式：body 延伸到顶栏下，页签后面的列表内容才能透出
         // 玻璃 / 被毛玻璃栏采样。
-        extendBodyBehindAppBar: floats,
+        extendBodyBehindAppBar: !suppressTvAppBar && floats,
         // 五件套统一走 [glassAppBar]。
-        appBar: glassAppBar(
+        appBar: suppressTvAppBar
+            ? null
+            : glassAppBar(
           context,
-          leading: glassBackLeading(context),
+          leading: kTvBuild ? null : glassBackLeading(context),
           maskHeight: glass ? glassAppBarMaskHeight(context) : null,
           // 统一对齐规则：作为底部导航栏一级页面时左对齐，被 push 成二级页面时居中
           centerTitle: centerPageTitle(context, tabId: 'favorites'),
-          title: Text(
-            '我的收藏',
-            style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-          ),
+          toolbarHeight: kTvBuild ? 44 : null,
+          title: kTvBuild
+              ? const SizedBox.shrink()
+              : Text(
+                  '我的收藏',
+                  style:
+                      textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                ),
           // 毛玻璃态页签条进顶栏（AppBar.bottom），整条页签连指示器一起坐在
           // 顶栏的模糊背景上——不再像液态玻璃那样把透明页签浮在列表上方。
           bottom: frost
@@ -1178,7 +1187,9 @@ class _FavoritesPageState extends State<FavoritesPage>
           onNotification: _onVerticalScroll,
           // 液态玻璃态：可折叠页签与离线横幅做浮层头部；毛玻璃态：页签已进
           // 顶栏，浮层只留离线横幅；其余态保持原「占位头部 + Expanded 列表」。
-          child: glass
+          child: suppressTvAppBar
+              ? _buildMaterialBody(textTheme)
+              : glass
               ? _buildGlassBody(textTheme)
               : frost
               ? _buildFrostBody(textTheme)

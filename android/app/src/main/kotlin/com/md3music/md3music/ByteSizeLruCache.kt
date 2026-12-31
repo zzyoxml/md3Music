@@ -47,6 +47,17 @@ internal class ByteSizeLruCache<K : Any, V : Any>(
         currentSizeBytes = 0
     }
 
+    /** 主动收缩到 [maxBytes]：按 LRU 顺序移除最旧条目，只移除缓存引用不回收值。 */
+    @Synchronized
+    fun trimTo(maxBytes: Long) {
+        val iterator = entries.entries.iterator()
+        while (currentSizeBytes > maxBytes && iterator.hasNext()) {
+            val eldest = iterator.next()
+            currentSizeBytes -= eldest.value.sizeBytes
+            iterator.remove()
+        }
+    }
+
     @get:Synchronized
     val sizeBytes: Long
         get() = currentSizeBytes

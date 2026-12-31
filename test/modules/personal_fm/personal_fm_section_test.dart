@@ -856,6 +856,25 @@ void main() {
     await drainProviderStartup(tester);
   });
 
+  testWidgets('档位抽屉收起时频道分段控件退出焦点遍历', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final kugou = _FakeKugou(_songs);
+    final player = _FakePlayer();
+    await pumpSection(tester, kugou: kugou, player: player);
+
+    ExcludeFocus drawerFocus() => tester.widget<ExcludeFocus>(
+      find.byKey(const ValueKey('fm-station-drawer-focus')),
+    );
+    expect(drawerFocus().excluding, isTrue, reason: '未展开档位抽屉时不可落入焦点');
+
+    await tester.tap(find.byTooltip('电台档位：红心'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(drawerFocus().excluding, isFalse, reason: '展开后档位分段控件恢复可聚焦');
+
+    await drainProviderStartup(tester);
+  });
+
   // ===== 行为回报（红心双写 / 档位契约 / FmRefill 的 play 回报） =====
 
   testWidgets('收藏按钮双写：先写本地收藏，再带 curMark 上报红心/取消红心', (tester) async {

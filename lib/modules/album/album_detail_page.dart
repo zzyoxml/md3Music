@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/glass/glass_mode.dart';
+import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/utils/app_text_context_menu.dart';
 import '../../core/utils/app_toast.dart';
@@ -27,6 +28,7 @@ import '../../widgets/playlist_comments_view.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
+import '../../widgets/tv_detail_hero_rail.dart';
 import '../player/secondary_mini_player.dart';
 
 class AlbumDetailPage extends StatefulWidget {
@@ -68,6 +70,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
 
   // 专辑介绍展开/折叠
   bool _isDescriptionExpanded = false;
+
+  /// TV 进页首焦落在左栏「播放全部」，不让返回钮抢首焦。
+  final FocusNode _tvPlayAllFocusNode =
+      FocusNode(debugLabel: 'album-play-all');
+  bool _tvInitialFocusPending = kTvBuild;
 
   // 收藏状态
   bool _isCollected = false;
@@ -180,6 +187,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     _scrollController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _tvPlayAllFocusNode.dispose();
     _headerCoverReady.dispose();
     super.dispose();
   }
@@ -260,6 +268,35 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     setState(() {
       _isLoading = false;
     });
+    _scheduleTvInitialFocusIfPending();
+  }
+
+  void _scheduleTvInitialFocusIfPending() {
+    if (!kTvBuild || !_tvInitialFocusPending) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_tvInitialFocusPending) return;
+      if (_isLoading || _error != null) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      if (_tvPlayAllFocusNode.context == null) return;
+      _tvInitialFocusPending = false;
+      _tvPlayAllFocusNode.requestFocus();
+    });
+  }
+
+  void _playAll() {
+    final songs = _displaySongs;
+    if (songs.isNotEmpty) {
+      context.read<PlayerProvider>().playOnlinePlaylist(songs, 0);
+    }
+  }
+
+  void _playShuffle() {
+    final songs = _displaySongs;
+    if (songs.isNotEmpty) {
+      final shuffled = List<Song>.from(songs)..shuffle();
+      context.read<PlayerProvider>().playOnlinePlaylist(shuffled, 0);
+    }
   }
 
   // ==================== 收藏 ====================
@@ -487,6 +524,15 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
             : apiAlbum)
         : widget.album;
     final description = _albumDetail?.description;
+
+    if (kTvBuild) {
+      return _buildTvContent(
+        context,
+        colorScheme,
+        displayAlbum,
+        description,
+      );
+    }
 
     return Scaffold(
       body: SecondaryMiniPlayerHost(
@@ -1042,6 +1088,280 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     );
   }
 
+  Widget _buildTvContent(
+    BuildContext context,
+    ColorScheme cs,
+    Album displayAlbum,
+    String? description,
+  ) {
+    final count = _songs.isNotEmpty ? _songs.length : displayAlbum.songCount;
+    final metaParts = <String>[
+      if (displayAlbum.artist.isNotEmpty) displayAlbum.artist,
+      if (count > 0) '$count 首歌曲',
+    ];
+    return Scaffold(
+      body: SecondaryMiniPlayerHost(
+        child: TvDetailSplitLayout(
+          rail: TvDetailHeroRail(
+            keyPrefix: 'tv-album',
+            title: displayAlbum.name,
+            kicker: '专辑 · Album',
+            metadata: metaParts.join(' · '),
+            artworkUri: displayAlbum.artworkUri,
+            songArtworkUris: [
+              for (final song in _songs.take(3)) song.artworkUri,
+            ],
+            description: description,
+            descriptionLabel: '专辑介绍',
+            descriptionDebugLabel: 'tv-album-description',
+            details: _buildTvAlbumDetails(context),
+            toolbar: _buildTvRailToolbar(context),
+            actions: _buildTvRailActions(),
+            onBack: () => Navigator.of(context).maybePop(),
+          ),
+          child: _error != null
+              ? _buildError(context, cs)
+              : _buildTvRightContent(context, cs),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTvRailToolbar(BuildContext context) {
+    final hasSongs = _songs.isNotEmpty;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (hasSongs)
+          TvDetailIconButton(
+            icon: _isSearching ? Icons.close : Icons.search,
+            tooltip: _isSearching ? '退出搜索' : '搜索',
+            debugLabel: 'tv-album-search',
+            onSelect: _toggleSearch,
+          ),
+        if (hasSongs)
+          TvDetailIconButton(
+            icon: Icons.comment_outlined,
+            tooltip: '评论',
+            debugLabel: 'tv-album-comments',
+            onSelect: () => _showCommentsSheet(context),
+          ),
+        if (hasSongs)
+          TvDetailIconButton(
+            icon: Icons.my_location,
+            tooltip: '定位正在播放',
+            debugLabel: 'tv-album-locate',
+            onSelect: _scrollToPlayingSong,
+          ),
+        if (hasSongs)
+          M3ESortButton<_SortBy>(
+            glass: false,
+            tvToolbarStyle: true,
+            tooltip: '排序',
+            panelWidth: 220,
+            icon: _sortAscending
+                ? Icons.arrow_upward_rounded
+                : Icons.arrow_downward_rounded,
+            current: _sortBy,
+            options: const [
+              (value: _SortBy.time, label: '专辑顺序'),
+              (value: _SortBy.title, label: '歌曲名称'),
+              (value: _SortBy.duration, label: '时长'),
+            ],
+            onPicked: (value) {
+              setState(() {
+                _sortBy = value;
+                _sortAscending = true;
+                _invalidateDisplaySongs();
+              });
+            },
+            ascending: _sortAscending,
+            onDirectionChanged: (ascending) {
+              setState(() {
+                _sortAscending = ascending;
+                _invalidateDisplaySongs();
+              });
+            },
+          ),
+        if (!_isLoading && _error == null)
+          TvDetailIconButton(
+            icon: _isCollected ? Icons.favorite : Icons.favorite_border,
+            tooltip: _isCollected ? '取消收藏' : '收藏',
+            selected: _isCollected,
+            debugLabel: 'tv-album-collect',
+            onSelect: _isCollected ? _uncollectAlbum : _collectAlbum,
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTvRailActions() {
+    final enabled = !_isLoading && _error == null && _songs.isNotEmpty;
+    return Column(
+      children: [
+        TvDetailActionButton(
+          icon: Icons.play_arrow,
+          label: '播放全部',
+          focusNode: _tvPlayAllFocusNode,
+          debugLabel: 'tv-album-play-all',
+          onSelect: enabled ? _playAll : null,
+        ),
+        const SizedBox(height: 8),
+        TvDetailActionButton(
+          icon: Icons.shuffle,
+          label: '随机播放',
+          primary: false,
+          debugLabel: 'tv-album-shuffle',
+          onSelect: enabled ? _playShuffle : null,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTvRightContent(
+    BuildContext context,
+    ColorScheme cs,
+  ) {
+    return CustomScrollView(
+      controller: _scrollController,
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.sm)),
+        if (_isSearching)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.sm,
+                AppSpacing.lg,
+                0,
+              ),
+              child: TextField(
+                controller: _searchController,
+                focusNode: _searchFocusNode,
+                contextMenuBuilder: buildAppTextContextMenu,
+                decoration: InputDecoration(
+                  hintText: '搜索专辑内的歌曲...',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.clear),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() {
+                              _searchQuery = '';
+                              _invalidateDisplaySongs();
+                            });
+                          },
+                        )
+                      : null,
+                  filled: true,
+                  fillColor: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+                  border: OutlineInputBorder(
+                    borderRadius: AppRadius.xlAll,
+                    borderSide: BorderSide.none,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg,
+                    vertical: AppSpacing.md,
+                  ),
+                ),
+                onChanged: (value) {
+                  setState(() {
+                    _searchQuery = value;
+                    _invalidateDisplaySongs();
+                  });
+                },
+              ),
+            ),
+          ),
+        if (_isLoading)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: 48),
+              child: Center(child: M3ELoadingIndicator()),
+            ),
+          )
+        else
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, index) {
+                  final song = _displaySongs[index];
+                  final isHighlighted = _highlightSongId == song.id;
+                  return AnimatedContainer(
+                    duration: const Duration(milliseconds: 300),
+                    color: isHighlighted
+                        ? cs.primaryContainer.withValues(alpha: 0.5)
+                        : Colors.transparent,
+                    child: SongListItem(
+                      song: song,
+                      onTap: () {
+                        context
+                            .read<PlayerProvider>()
+                            .playOnlinePlaylist(_displaySongs, index);
+                      },
+                      onMoreTap: () {},
+                    ),
+                  );
+                },
+                childCount: _displaySongs.length,
+              ),
+            ),
+          ),
+        if (_isSearching && _displaySongs.isEmpty && _songs.isNotEmpty)
+          SliverToBoxAdapter(
+            child: AppEmptyState.inline(
+              icon: Icons.search_off,
+              title: '没有找到「$_searchQuery」相关的歌曲',
+            ),
+          ),
+        SliverToBoxAdapter(
+          child: SizedBox(height: MediaQuery.paddingOf(context).bottom),
+        ),
+      ],
+    );
+  }
+
+  /// TV：专辑发行时间 / 语言等元数据放在左栏主视觉面板内，右栏只保留歌曲列表。
+  Widget? _buildTvAlbumDetails(BuildContext context) {
+    final publishDate = _albumDetail?.publishDate;
+    final language = _albumDetail?.language;
+    final hasPublishDate = publishDate != null && publishDate.isNotEmpty;
+    final hasLanguage = language != null && language.isNotEmpty;
+    if (!hasPublishDate && !hasLanguage) return null;
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (hasPublishDate)
+            _buildAlbumMetaRow(
+              context,
+              icon: Icons.event_outlined,
+              label: '发行时间',
+              value: publishDate,
+            ),
+          if (hasPublishDate && hasLanguage) const Gap(AppSpacing.sm),
+          if (hasLanguage)
+            _buildAlbumMetaRow(
+              context,
+              icon: Icons.translate_outlined,
+              label: '语言',
+              value: language,
+            ),
+        ],
+      ),
+    );
+  }
+
   /// 专辑元数据一行（标签 + 值），用于发行时间 / 语言等详情展示。
   /// 样式与「专辑介绍」卡片内的标签行保持一致（labelLarge + onSurfaceVariant）。
   Widget _buildAlbumMetaRow(
@@ -1055,10 +1375,14 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       children: [
         Icon(icon, size: 16, color: colorScheme.onSurfaceVariant),
         const Gap(AppSpacing.sm),
-        Text(
-          '$label：$value',
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: colorScheme.onSurfaceVariant,
+        Flexible(
+          child: Text(
+            '$label：$value',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+            ),
           ),
         ),
       ],

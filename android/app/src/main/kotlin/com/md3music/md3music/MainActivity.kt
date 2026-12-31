@@ -243,6 +243,7 @@ class MainActivity : FlutterActivity() {
             }
             ExternalEditorPlugin(context).register(engine)
             DiagnosticLogPlugin(context.applicationContext).register(engine)
+            DeviceMemoryPlugin(context.applicationContext).register(engine)
             AutomixAnalysisPlugin().register(engine)
         }
 
@@ -751,18 +752,21 @@ class MainActivity : FlutterActivity() {
         // 用反射注册保持 MainActivity 对两个 flavor 通用；找不到类时静默跳过。
         // 注意：DepthCoverPlugin 是 Kotlin object，register 是实例方法——
         // 必须先取 INSTANCE 再反射，直接在 Class 上 getDeclaredMethod 会 NoSuchMethodException。
-        runCatching {
-            val pluginClass = Class.forName("com.md3music.md3music.DepthCoverPlugin")
-            val pluginInstance = pluginClass.getDeclaredField("INSTANCE").get(null)
-            pluginInstance.javaClass
-                .getMethod(
-                    "register",
-                    android.app.Activity::class.java,
-                    io.flutter.plugin.common.BinaryMessenger::class.java,
-                )
-                .invoke(pluginInstance, this, flutterEngine.dartExecutor.binaryMessenger)
-        }.onFailure {
-            android.util.Log.w("DepthCover", "depth3d 插件注册失败：$it")
+        // tv 包不含 depth3d / stemsep 源集，直接编译期门控，避免每次启动白跑 ClassNotFoundException。
+        if (!BuildConfig.FEATURE_TV) {
+            runCatching {
+                val pluginClass = Class.forName("com.md3music.md3music.DepthCoverPlugin")
+                val pluginInstance = pluginClass.getDeclaredField("INSTANCE").get(null)
+                pluginInstance.javaClass
+                    .getMethod(
+                        "register",
+                        android.app.Activity::class.java,
+                        io.flutter.plugin.common.BinaryMessenger::class.java,
+                    )
+                    .invoke(pluginInstance, this, flutterEngine.dartExecutor.binaryMessenger)
+            }.onFailure {
+                android.util.Log.w("DepthCover", "depth3d 插件注册失败：$it")
+            }
         }
 
         // 端侧人声/伴奏分离（MSS tflite）仅存在于 standard / depth3d flavor：
@@ -770,18 +774,20 @@ class MainActivity : FlutterActivity() {
         //   - tv flavor 不含该源集（类不存在），反射注册失败后静默跳过；
         //   - 公开树导出时资产被剔除，插件自报 available=false，入口自动隐藏。
         // 与 DepthCoverPlugin 同一模式（Kotlin object → 先取 INSTANCE 再反射）。
-        runCatching {
-            val pluginClass = Class.forName("com.md3music.md3music.stem.StemSeparationPlugin")
-            val pluginInstance = pluginClass.getDeclaredField("INSTANCE").get(null)
-            pluginInstance.javaClass
-                .getMethod(
-                    "register",
-                    android.content.Context::class.java,
-                    io.flutter.plugin.common.BinaryMessenger::class.java,
-                )
-                .invoke(pluginInstance, this, flutterEngine.dartExecutor.binaryMessenger)
-        }.onFailure {
-            android.util.Log.w("StemSep", "端侧分离插件不可用（flavor 不含或注册失败）：$it")
+        if (!BuildConfig.FEATURE_TV) {
+            runCatching {
+                val pluginClass = Class.forName("com.md3music.md3music.stem.StemSeparationPlugin")
+                val pluginInstance = pluginClass.getDeclaredField("INSTANCE").get(null)
+                pluginInstance.javaClass
+                    .getMethod(
+                        "register",
+                        android.content.Context::class.java,
+                        io.flutter.plugin.common.BinaryMessenger::class.java,
+                    )
+                    .invoke(pluginInstance, this, flutterEngine.dartExecutor.binaryMessenger)
+            }.onFailure {
+                android.util.Log.w("StemSep", "端侧分离插件不可用（flavor 不含或注册失败）：$it")
+            }
         }
 
         // MD3Music fork（方向1）：前台 UI 引擎恢复启用媒体3会话（headless 引擎曾关闭），

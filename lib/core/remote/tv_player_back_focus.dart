@@ -59,6 +59,28 @@ class TvPlayerChromeScope extends InheritedWidget {
   }
 }
 
+/// tv: 播放页最底部控制行（上一首 / 播放 / 下一首及左右按钮组）作用域标记。
+///
+/// 它与 [TvPlayerChromeScope] 区分，是因为下键在 MD 播放页会因无下方停点而
+/// 被 dpad 回绕到歌词行，导致下缘手势永远等不到「焦点未变」。底部控制行
+/// 在按下键时直接交给 [TvPlayerEdgeGestures] 打开播放列表，不再尝试向下遍历。
+/// 进度尺位于本作用域之外：从进度尺按 ↓ 仍先进入底部按钮行。
+class TvPlayerBottomRowScope extends InheritedWidget {
+  const TvPlayerBottomRowScope({super.key, required super.child});
+
+  @override
+  bool updateShouldNotify(TvPlayerBottomRowScope oldWidget) => false;
+
+  /// [node] 是否位于底部控制行内。
+  static bool contains(FocusNode node) {
+    final BuildContext? context = node.context;
+    if (context == null) return false;
+    return context
+            .getElementForInheritedWidgetOfExactType<TvPlayerBottomRowScope>() !=
+        null;
+  }
+}
+
 /// tv: 播放页返回键的**全局兜底处理器**（在 `Dpad` 层咨询）。
 ///
 /// ## 为什么还需要这一层

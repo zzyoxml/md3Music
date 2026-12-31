@@ -15,7 +15,8 @@
     - flavor full：全功能包 —— 3D 深度封面（onnxruntime so + Depth Anything V2 模型）
                    + 端侧分离（tensorflow-lite 运行时 + MSS 模型），需 --dart-define=MD3_FULL=true，
                    仅 arm64-v8a（ORT AAR 只含该 ABI）
-    - flavor tv：TV 包（遥控导航 + 排除 3D/USB/歌词推送，仅 arm64-v8a）
+    - flavor tv：TV 包（遥控导航 + 排除 3D/USB/歌词推送），支持 arm64-v8a（默认）与
+                   armeabi-v7a（-Abi armeabi-v7a，32 位 TV 盒 / 投影仪）
     - Apple Music 兼容包（app-apple-music-arm64-v8a-*.apk）：Vivo 原子随身听按包名识别合作应用，
                    故基于 lite flavor 再出一份 applicationId=com.apple.android.music 的 arm64 包
                    （lite flavor 且 ABI 含 arm64 时自动产出，-NoAppleMusic 可跳过）
@@ -38,7 +39,7 @@
 .PARAMETER Flavor
   lite（默认）/ both / full / tv。日常 3D 或分离迭代用 -Flavor full 只出全功能包。
   lite 为默认/对外公开口径：不含 3D 与端侧分离。
-  tv（TV 版独立包体：遥控导航 + 排除 3D/USB/歌词推送，仅 arm64-v8a）
+  tv（TV 版独立包体：遥控导航 + 排除 3D/USB/歌词推送；默认 arm64-v8a，-Abi armeabi-v7a 出 32 位）
 
 .PARAMETER Abi
   all（默认：arm64-v8a + armeabi-v7a + x86_64）/ 单个 ABI。
@@ -303,8 +304,21 @@ $wantAppleMusic = (-not $NoAppleMusic) -and $wantLite -and ($abiTargets -contain
 if ($wantFull -and $Abi -notin @('all', 'arm64-v8a')) {
     Write-Warn "full flavor 只有 arm64-v8a（ORT AAR 仅含该 ABI）：-Abi $Abi 只影响 lite 包"
 }
+$tvTargetPlatform = $null
+$tvAbi = $null
 if ($wantTv) {
-    Write-Note 'tv 包恒为 arm64-v8a，与 -Abi 无关（TV 版仅此 ABI）'
+    # tv 支持两个 ABI：-Abi all / 未指定沿用 arm64-v8a（与既有发布口径一致）；
+    # 32 位设备（如 MT5862 投影仪）传 -Abi armeabi-v7a；x86_64 不支持。
+    if ($Abi -eq 'all') {
+        $tvTargetPlatform = 'android-arm64'; $tvAbi = 'arm64-v8a'
+        Write-Note 'tv 未指定 -Abi：默认只出 arm64-v8a；32 位请传 -Abi armeabi-v7a'
+    } elseif ($Abi -eq 'arm64-v8a') {
+        $tvTargetPlatform = 'android-arm64'; $tvAbi = 'arm64-v8a'
+    } elseif ($Abi -eq 'armeabi-v7a') {
+        $tvTargetPlatform = 'android-arm'; $tvAbi = 'armeabi-v7a'
+    } else {
+        throw "tv flavor 只支持 arm64-v8a / armeabi-v7a，不支持 -Abi $Abi"
+    }
 }
 if ($NoAppleMusic -and $wantLite -and ($abiTargets -contains 'android-arm64')) {
     Write-Note '已按要求跳过 Apple Music 兼容包（-NoAppleMusic）'
@@ -419,7 +433,7 @@ try {
     # Dart 侧由 kTvBuild（lib/core/build_flags.dart）树摇：正常包剔除 TV 代码，
     # TV 包剔除 USB 独占/歌词推送。
     if ($wantTv) {
-        Invoke-Native { flutter build apk $typeFlag --flavor tv --dart-define=MD3_TV=true --split-per-abi --target-platform android-arm64 -t $target 2>&1 | Convert-NativeStream }
+        Invoke-Native { flutter build apk $typeFlag --flavor tv --dart-define=MD3_TV=true --split-per-abi --target-platform $tvTargetPlatform -t $target 2>&1 | Convert-NativeStream }
     }
     # Apple Music（Vivo 原子随身听）兼容包：只覆盖 applicationId，namespace / Kotlin 包路径
     # / MethodChannel 名均不变（见 build.gradle.kts 的 md3ApplicationId 读取）。
@@ -449,7 +463,7 @@ if (Test-Path -LiteralPath $amBackupDir) { Remove-ItemBypass $amBackupDir }
 $expectNames = @()
 if ($wantLite)       { foreach ($t in $abiTargets) { $expectNames += "app-$($abiOf[$t])-lite-$suffix.apk" } }
 if ($wantFull)       { $expectNames += "app-arm64-v8a-full-$suffix.apk" }
-if ($wantTv)         { $expectNames += "app-arm64-v8a-tv-$suffix.apk" }
+if ($wantTv)         { $expectNames += "app-$tvAbi-tv-$suffix.apk" }
 if ($wantAppleMusic) { $expectNames += "app-apple-music-arm64-v8a-$suffix.apk" }
 
 # ---------- 6. 产物自检：flavor 与包内容必须匹配 ----------
@@ -483,11 +497,11 @@ function Get-ApkEntries([string]$Path) {
 # `_DpadFocusableState@<hash>` 元数据，于是**每个正常的 lite/full 包都会误报**。
 # 且因 dpad 是普通依赖，该符号在 TV 包里同样存在，连 TV 侧正向判定也不成立。
 function Test-ApkDartSymbol {
-    param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Symbol, [Parameter(Mandatory)][bool]$ExpectPresent)
+    param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Symbol, [Parameter(Mandatory)][bool]$ExpectPresent, [string]$Abi = 'arm64-v8a')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead($Apk)
     try {
-        $entry = $zip.GetEntry('lib/arm64-v8a/libapp.so')
+        $entry = $zip.GetEntry("lib/$Abi/libapp.so")
         if (-not $entry) { return (-not $ExpectPresent) }
         $ms = New-Object System.IO.MemoryStream
         $entry.Open().CopyTo($ms)
@@ -556,7 +570,7 @@ if (-not $Aapt2) { Write-Warn '未找到 aapt2：已跳过包名校验（内容�
 # TV 包：无 USB 驱动 so、无 ONNX/tflite so、Dart 含 TV 焦点符号、不含被排除功能符号
 $problems = @()
 if ($wantTv) {
-    $tvApk = Get-ChildItem "$outDir\app-*-tv-$($BuildType).apk" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $tvApk = Get-ChildItem "$outDir\app-*-tv-$($BuildType).apk" -ErrorAction SilentlyContinue | Where-Object { $expectNames -contains $_.Name } | Select-Object -First 1
     if ($tvApk) {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($tvApk.FullName)
         $names = $zip.Entries.FullName; $zip.Dispose()
@@ -564,10 +578,10 @@ if ($wantTv) {
         if ($names -match 'onnxruntime')         { $problems += 'TV 包混入 onnxruntime so（3D 未排除）' }
         if ($names -match 'libtensorflowlite')   { $problems += 'TV 包混入 tflite so（端侧分离未排除）' }
         if ($names -match '^assets/stem/')       { $problems += 'TV 包混入分离模型（端侧分离未排除）' }
-        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMainShell' -ExpectPresent $true))        { $problems += 'TV 包缺少 TV 专属外壳符号 TvMainShell（MD3_TV 旗标未生效）' }
-        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $true)) { $problems += 'TV 包缺少遥控菜单键符号 TvMenuKeyShortcuts（MD3_TV 旗标未生效）' }
-        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'UsbExclusiveSection' -ExpectPresent $false)) { $problems += 'TV 包混入 USB 独占设置 UI（kTvBuild 门控缺失）' }
-        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol '_buildLyricPushSubpage' -ExpectPresent $false)) { $problems += 'TV 包混入歌词推送设置子页（kTvBuild 门控缺失）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMainShell' -ExpectPresent $true -Abi $tvAbi))        { $problems += 'TV 包缺少 TV 专属外壳符号 TvMainShell（MD3_TV 旗标未生效）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $true -Abi $tvAbi)) { $problems += 'TV 包缺少遥控菜单键符号 TvMenuKeyShortcuts（MD3_TV 旗标未生效）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol 'UsbExclusiveSection' -ExpectPresent $false -Abi $tvAbi)) { $problems += 'TV 包混入 USB 独占设置 UI（kTvBuild 门控缺失）' }
+        if (-not (Test-ApkDartSymbol -Apk $tvApk.FullName -Symbol '_buildLyricPushSubpage' -ExpectPresent $false -Abi $tvAbi)) { $problems += 'TV 包混入歌词推送设置子页（kTvBuild 门控缺失）' }
     }
 }
 # 正常包：不得含 TV 专属符号。
@@ -577,8 +591,9 @@ if ($wantTv) {
 # Test-ApkDartSymbol 的实测表与历史教训）。
 if ($wantLite -or $wantFull) {
     foreach ($apk in Get-ChildItem "$outDir\app-*-lite-$($BuildType).apk", "$outDir\app-*-full-$($BuildType).apk" -ErrorAction SilentlyContinue) {
-        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMainShell' -ExpectPresent $false)) { $problems += "正常包混入 TV 专属外壳 TvMainShell：$($apk.Name)" }
-        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $false)) { $problems += "正常包混入遥控菜单键 TvMenuKeyShortcuts：$($apk.Name)" }
+        $symbolAbi = if ($apk.Name -match '-(arm64-v8a|armeabi-v7a|x86_64)-') { $Matches[1] } else { 'arm64-v8a' }
+        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMainShell' -ExpectPresent $false -Abi $symbolAbi)) { $problems += "正常包混入 TV 专属外壳 TvMainShell：$($apk.Name)" }
+        if (-not (Test-ApkDartSymbol -Apk $apk.FullName -Symbol 'TvMenuKeyShortcuts' -ExpectPresent $false -Abi $symbolAbi)) { $problems += "正常包混入遥控菜单键 TvMenuKeyShortcuts：$($apk.Name)" }
     }
 }
 if ($problems.Count) { $checkFailed = $true; Write-Fail "TV/符号自检：$($problems -join '；')" }

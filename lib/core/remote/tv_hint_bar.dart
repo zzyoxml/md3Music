@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// tv: 遥控键位提示条——当前焦点控件支持哪些按键，显示在画面底部一行。
+/// tv: 遥控键位提示条——当前焦点控件支持哪些按键，显示在画面顶部一行。
 ///
 /// ## 为什么需要
 ///
@@ -32,7 +32,7 @@ class TvHintBarScope {
   }
 }
 
-/// 提示条的绘制壳：订阅 [TvHintBarScope.current]，按需在下沿画一条胶囊。
+/// 提示条的绘制壳：订阅 [TvHintBarScope.current]，按需在上沿画一条胶囊。
 class TvHintBar extends StatelessWidget {
   const TvHintBar({super.key});
 
@@ -44,9 +44,10 @@ class TvHintBar extends StatelessWidget {
         if (text.isEmpty) return const SizedBox.shrink();
         final cs = Theme.of(context).colorScheme;
         return Align(
-          alignment: Alignment.bottomCenter,
+          // 顶部居中：底部居中会叠住播放/切歌等控制按钮。
+          alignment: Alignment.topCenter,
           child: SafeArea(
-            minimum: const EdgeInsets.only(bottom: 12),
+            minimum: const EdgeInsets.only(top: 12),
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: cs.surfaceContainerHighest.withValues(alpha: 0.92),

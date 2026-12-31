@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -363,12 +364,30 @@ public final class AudioDecoderCapabilities {
             for (MediaCodecInfo info : infos) {
                 // 平台 MediaCodecInfo 只有 isEncoder()（isDecoder 是 media3 包装类的 API）。
                 if (info == null || info.isEncoder()) continue;
-                final boolean hardware = Build.VERSION.SDK_INT >= 29
-                        ? info.isHardwareAccelerated()
-                        : !info.isSoftwareOnly();
-                final boolean softwareOnly = Build.VERSION.SDK_INT >= 29
-                        ? info.isSoftwareOnly()
-                        : !hardware;
+                final boolean hardware;
+                final boolean softwareOnly;
+                try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        hardware = info.isHardwareAccelerated();
+                        softwareOnly = info.isSoftwareOnly();
+                    } else {
+                        // isHardwareAccelerated()/isSoftwareOnly() 都是 API 29 方法，低版本直接调用
+                        // 会让整次枚举 NoSuchMethodError（codecs=0）。按编码器名近似，口径对齐
+                        // media3 MediaCodecUtil.isSoftwareOnly 的 ≤28 兜底分支。
+                        final String codecName =
+                                String.valueOf(info.getName()).toLowerCase(Locale.US);
+                        softwareOnly = codecName.startsWith("omx.google.")
+                                || codecName.startsWith("omx.ffmpeg.")
+                                || (codecName.startsWith("omx.sec.") && codecName.contains(".sw."))
+                                || codecName.equals("omx.qcom.video.decoder.hevcswvdec")
+                                || codecName.startsWith("c2.android.")
+                                || codecName.startsWith("c2.google.")
+                                || (!codecName.startsWith("omx.") && !codecName.startsWith("c2."));
+                        hardware = !softwareOnly;
+                    }
+                } catch (Throwable t) {
+                    continue;
+                }
                 String[] types;
                 try {
                     types = info.getSupportedTypes();

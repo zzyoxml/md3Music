@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/build_flags.dart';
 import '../../core/theme/app_dimens.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/theme/motion_constants.dart';
@@ -32,8 +33,9 @@ class _OnboardingPageState extends State<OnboardingPage>
   int _currentPage = 0;
   late final AnimationController _pageAnimController;
 
-  /// 播放器风格选择：false = MD3Music，true = AppleMusic（默认）。
-  bool _useAmStylePlayer = true;
+  /// 播放器风格选择：false = MD3Music，true = AppleMusic
+  /// （TV 默认 false，其它端默认 true）。
+  bool _useAmStylePlayer = !kTvBuild;
 
   @override
   void initState() {

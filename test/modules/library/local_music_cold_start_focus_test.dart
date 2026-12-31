@@ -74,24 +74,25 @@ class _MainShellHostState extends State<_MainShellHost> {
 /// 预置扫描缓存：冷启动时 `LibraryProvider` 先是空的，
 /// [LibraryProvider.loadSavedSongs] 在首帧后才把歌曲回填，
 /// 搜索框随之从「不构建」翻到「构建」——这正是缺陷的触发路径。
-Future<List<Song>> _seedCachedSongs() async {
+Future<List<Song>> _seedCachedSongs({int count = 1}) async {
   final repository = LocalMusicRepository();
   final songs = [
-    Song(
-      id: 'cold-start-1',
-      title: '冷启动回归',
-      artist: '歌手',
-      album: '专辑',
-      duration: const Duration(seconds: 200),
-      localPath: '/Music/A/a.mp3',
-    ),
+    for (var i = 0; i < count; i++)
+      Song(
+        id: 'cold-start-$i',
+        title: count == 1 ? '冷启动回归' : '曲目 $i',
+        artist: '歌手',
+        album: '专辑',
+        duration: const Duration(seconds: 200),
+        localPath: '/Music/A/a$i.mp3',
+      ),
   ];
   await repository.saveSongs(songs);
   return songs;
 }
 
-Future<void> _pumpShell(WidgetTester tester) async {
-  await _seedCachedSongs();
+Future<void> _pumpShell(WidgetTester tester, {int songCount = 1}) async {
+  await _seedCachedSongs(count: songCount);
   final library = LibraryProvider();
   final player = _IdlePlayer();
   addTearDown(library.dispose);
@@ -170,6 +171,33 @@ void main() {
     final focus = tester.widget<TextField>(find.byType(TextField)).focusNode!;
     expect(focus.hasFocus, isFalse);
     expect(tester.testTextInput.hasAnyClients, isFalse);
+  });
+
+  testWidgets('列表滚动折叠顶栏只撤搜索框焦点，保留浏览行焦点不回落 Scope', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 600);
+    addTearDown(tester.view.reset);
+    await _pumpShell(tester, songCount: 30);
+    await tester.tap(find.text('本地音乐'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget, reason: '前提：顶栏处于展开态');
+
+    // 真实列表行内的焦点节点（TV 下是 DpadFocusable 的行节点，非搜索框）。
+    final rowContext = tester.element(find.text('曲目 1'));
+    final rowNode = Focus.of(rowContext);
+    rowNode.requestFocus();
+    await tester.pumpAndSettle();
+    expect(rowNode.hasFocus, isTrue, reason: '前提：列表行持有焦点');
+
+    // 向下滚动超过折叠阈值 120px。
+    await tester.drag(find.byType(ListView).first, const Offset(0, -320));
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.byType(TextField), findsNothing, reason: '前提：滚动已触发 header 折叠');
+    expect(rowNode.hasFocus, isTrue,
+        reason: '折叠顶栏不得 unfocus 当前列表行焦点，否则焦点回落 Scope 被拉回第 1 行再展开形成振荡');
+    expect(tester.takeException(), isNull);
   });
 }
 

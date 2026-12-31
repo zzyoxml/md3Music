@@ -33,6 +33,7 @@ import '../../core/services/artwork_quality_gate.dart';
 import '../../core/services/audio_service_io.dart';
 import '../../core/services/audio_offload_service.dart';
 import '../../core/services/background_reliability_service.dart';
+import '../../core/services/device_memory_info.dart';
 import '../../core/services/volume_normalization_service.dart';
 import '../../core/services/background_image_loader.dart';
 import '../../core/services/wallpaper_video.dart';
@@ -4885,20 +4886,16 @@ ListenableBuilder(
         ),
         // ⑥ 双栏布局：三端通用开关（安卓端常驻显示，TV 亦显示）
         // search: 双栏 单栏 分栏 左右各半 50% 布局
-        // TV 构建置灰恒开：main.dart 播种强制 true，notifier 读数恒为开；
-        // 不写持久化也不写 notifier（同悬浮迷你播放器的 TV 门控模式），
-        // 切回手机版不丢用户设置。TV 宽屏（≥812dp）焦点体系以双栏为前提
-        // （单栏 DesktopTwoPane 下焦点无法进入列表），不允许关闭；更窄的
-        // 视口由壳层自动绕过双栏走中央栈整屏详情（焦点可用），见
-        // ResponsiveShell._buildTab。
+        // TV 构建全局禁用双栏并固定单栏：设置项显示为关闭且不可操作，
+        // 不写持久化也不写 notifier，切回手机版不丢用户设置。
         ValueListenableBuilder<bool>(
           valueListenable: kWindowsTwoPaneEnabled,
           builder: (context, enabled, _) => AppSwitchTile(
             title: const Text('启用双栏布局'),
             subtitle: kTvBuild
-                ? const Text('TV 宽屏恒为双栏')
+                ? const Text('TV 版固定为单栏')
                 : const Text('宽窗口左右各占一半'),
-            value: enabled,
+            value: kTvBuild ? false : enabled,
             onChanged: kTvBuild
                 ? null
                 : (value) async {
@@ -5885,7 +5882,9 @@ ListenableBuilder(
           builder: (context, value, _) {
             return AppSwitchTile(
               title: const Text('降低封面画质为400x400'),
-              subtitle: const Text('默认 1440×1440'),
+              subtitle: Text(
+                isLowMemoryDevice ? '低内存设备默认开启' : '默认 1440×1440',
+              ),
               value: value,
               onChanged: (enabled) {
                 // ignore: discarded_futures

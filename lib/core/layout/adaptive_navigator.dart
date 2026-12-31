@@ -12,6 +12,7 @@ import '../../widgets/playlist_cover_flight_bus.dart';
 import '../../widgets/resizable_splitter.dart';
 import '../theme/app_dimens.dart';
 import '../navigation/back_coordinator.dart';
+import '../remote/tv_route_focus_guard.dart';
 import '../navigation/back_target_registry.dart';
 import '../navigation/predictive_back_transition_builder.dart';
 import 'page_layout.dart';
@@ -446,12 +447,8 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
 
   // Windows 的分隔条仍可拖动；首次进入忽略旧版偏右的比例，左右各占可用区一半。
   //
-  // TV 构建强制双栏（不随分辨率/DPI 自适应退化单栏）：TV 焦点体系（两层顶栏、
-  // TvNavFocusBridge、挂在详情面板 Navigator 上的 _TvFocusRecheckObserver）
-  // 全部以双栏 master-detail 为前提，单栏路径下焦点无法进入列表（真机实测：
-  // 我的收藏页焦点移不到歌单上）。宽度 ≥ [kTwoPaneForcedMinWidth] 才强制；
-  // 更窄的视口由壳层（ResponsiveShell._buildTab）绕过本组件改走中央栈
-  // 整屏详情，不会进到这里的窄分支。
+  // TV 构建全局禁用双栏：单栏几何直接走中央栈整屏详情，不存在 master-detail
+  // 双栏陷阱；旧版为解决单栏焦点问题而强制的 forceTwoPane 已移除。
   ({double masterLeft, double masterWidth, double detailLeft,
     double detailWidth, bool twoPane}) _geometry(
     double width, {
@@ -463,11 +460,10 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
     masterFraction: _isWindows && width > 16
         ? _masterFraction * (width - 16) / width
         : _masterFraction,
-    // 双栏开关三端通用（历史名 kWindowsTwoPaneEnabled 保留）：非 Windows
-    // 由 main.dart 播种默认 true，宽屏双栏行为不回退；关掉后宽屏退单栏。
-    // TV 下开关被强制 true 且设置页置灰（见 main.dart 播种），不参与判定。
+    // 双栏开关三端通用（历史名 kWindowsTwoPaneEnabled 保留）：Windows 默认关，
+    // 非 Windows 由 main.dart 播种默认 true；关掉后宽屏退单栏。TV 不参与双栏
+    // 判定（TV 固定单栏，见 build 顶部回退 master）。
     twoPaneEnabled: kWindowsTwoPaneEnabled.value,
-    forceTwoPane: kTvBuild && width >= kTwoPaneForcedMinWidth,
     verticalObstructions: obstructions,
   );
   static const double _kMinMaster = 280.0;
@@ -680,6 +676,11 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
 
   @override
   Widget build(BuildContext context) {
+    // TV 全局禁用双栏：无论宽度多少都退化为 master 单栏，不创建 DetailPaneScope，
+    // AdaptiveNav.openDetail 自动落中央栈整屏路由，焦点链路由单栏路径统一处理。
+    if (kTvBuild) {
+      return _withMasterFooter(widget.master);
+    }
     // 双栏开关三端通用：订阅 notifier，开关翻转时双栏↔单栏即时重建
     // （详情栈不销毁，与 Windows 同一行为）。
     return ValueListenableBuilder<bool>(
@@ -794,6 +795,7 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
                             key: _detailKey,
                             observers: [
                               _responsiveObserver,
+                              if (kTvBuild) TvRouteFocusGuardObserver(),
                               ...widget.detailObservers,
                             ],
                             onGenerateRoute: (s) =>
@@ -840,7 +842,10 @@ class _DesktopTwoPaneState extends State<DesktopTwoPane> {
               Expanded(
                 child: Navigator(
                   key: _detailKey,
-                  observers: widget.detailObservers,
+                  observers: [
+                    if (kTvBuild) TvRouteFocusGuardObserver(),
+                    ...widget.detailObservers,
+                  ],
                   onGenerateRoute: (s) => _DetailBaseRoute<void>(
                     settings: s,
                     // tv: 同响应式分支（见上方 onGenerateRoute 的说明）——

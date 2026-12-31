@@ -63,37 +63,18 @@ void main() {
     });
   });
 
-  group('resolvePaneGeometry.forceTwoPane（TV 恒双栏的纯函数契约）', () {
-    test('force 绕过 1000dp 断点：960dp 也出双栏', () {
-      final g = resolvePaneGeometry(
-        width: 960,
-        masterFraction: .34,
-        twoPaneEnabled: false,
-        forceTwoPane: true,
-      );
-      expect(g.twoPane, isTrue, reason: 'TV 构建不随分辨率/DPI 退化单栏');
-      expect(g.masterWidth, greaterThanOrEqualTo(300));
-      expect(g.detailWidth, greaterThanOrEqualTo(496 - 16));
-    });
-
-    test('force 不理会开关：twoPaneEnabled=false 仍双栏', () {
-      final g = resolvePaneGeometry(
-        width: 1280,
-        masterFraction: .34,
-        twoPaneEnabled: false,
-        forceTwoPane: true,
-      );
-      expect(g.twoPane, isTrue);
-    });
-
-    test('不 force 时行为不变：960dp + 开关关 = 单栏（回归）', () {
-      final g = resolvePaneGeometry(
-        width: 960,
-        masterFraction: .34,
-        twoPaneEnabled: false,
-      );
-      expect(g.twoPane, isFalse);
-      expect(g.masterWidth, 960, reason: '非 TV 构建零变化');
+  group('resolvePaneGeometry 关闭开关时始终单栏', () {
+    test('960dp / 1280dp 关开关均为单栏（非 TV 行为不变）', () {
+      for (final width in [960.0, 1280.0]) {
+        final g = resolvePaneGeometry(
+          width: width,
+          masterFraction: .34,
+          twoPaneEnabled: false,
+        );
+        expect(g.twoPane, isFalse);
+        expect(g.masterWidth, width);
+        expect(g.detailWidth, width);
+      }
     });
   });
 

@@ -13,13 +13,23 @@ import 'responsive_shell.dart';
 import 'tv_nav_focus_bridge.dart';
 import 'tv_player_bar_focus_bridge.dart';
 
+/// tv: 主壳层可见 tab 过滤：左上角账号胶囊已经承担「我的」入口，顶部 tab 栏
+/// 不再重复显示「我的」页签（其余平台保持 TabConfigProvider 原位）。
+List<TabItem> tvMainShellVisibleTabs(List<TabItem> tabs) {
+  if (!kTvBuild) return tabs;
+  return tabs
+      .where((TabItem tab) => tab.id != 'user')
+      .toList(growable: false);
+}
+
 /// tv: TV 版主壳层——顶部双层导航 + 内容区。
 ///
 /// ## 结构（需求：navbar 全部移到屏幕顶部，分两层）
 ///
 /// 1. **第一层（最上）**：账号头像+昵称胶囊（左）/ MiniPlayer（中，原组件）/
-///    搜索按钮（右）。整层一个 DpadRegion：左右在三者间移动，下到第二层。
-/// 2. **第二层**：原主导航（tab 栏），横向 ListView 可滚动。聚焦后左右方向键
+///    搜索与设置按钮（右，设置位于最右上角）。整层一个 DpadRegion：
+///    左右在几者间移动，下到第二层。
+/// 2. **第二层**：原主导航（tab 栏），水平居中、超宽时横向 ListView 可滚动。聚焦后左右方向键
 ///    直接切 tab（焦点切换即选中，无需 OK）；tab 名称与图标同行、仅当前 tab
 ///    显示；下键进入页面内容，上键回第一层。
 ///
@@ -72,10 +82,11 @@ class _TvMainShellState extends State<TvMainShell> {
   /// tv: 首屏 autofocus 一次性门控（只允许第一帧生效，防重挂载抢焦点）。
   bool _autofocusDone = false;
 
-  /// 第一层头像胶囊与搜索按钮的焦点节点（MiniPlayer 的滑动区节点由
+  /// 第一层头像胶囊、搜索与设置按钮的焦点节点（MiniPlayer 的滑动区节点由
   /// MiniPlayer 自持并登记到 TvPlayerBarFocusBridge）。
   final FocusNode _accountNode = FocusNode(debugLabel: 'tv/top-account');
   final FocusNode _searchNode = FocusNode(debugLabel: 'tv/top-search');
+  final FocusNode _settingsNode = FocusNode(debugLabel: 'tv/top-settings');
 
   @override
   void initState() {
@@ -95,6 +106,7 @@ class _TvMainShellState extends State<TvMainShell> {
     _tabNodes.clear();
     _accountNode.dispose();
     _searchNode.dispose();
+    _settingsNode.dispose();
     super.dispose();
   }
 
@@ -159,6 +171,8 @@ class _TvMainShellState extends State<TvMainShell> {
               ),
               const SizedBox(width: 12),
               _buildSearchButton(colorScheme),
+              const SizedBox(width: 4),
+              _buildSettingsButton(colorScheme),
             ],
           ),
         ),
@@ -240,6 +254,26 @@ class _TvMainShellState extends State<TvMainShell> {
     Navigator.of(context, rootNavigator: true).pushNamed('/search');
   }
 
+  /// 设置：固定放在第一层最右上角，直接进入设置页。
+  Widget _buildSettingsButton(ColorScheme colorScheme) {
+    return DpadFocusable(
+      focusNode: _settingsNode,
+      tapToSelect: false,
+      onSelect: _openSettings,
+      child: IconButton(
+        visualDensity: const VisualDensity(horizontal: -3, vertical: -2),
+        constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+        icon: const Icon(Icons.settings_outlined),
+        tooltip: '设置',
+        onPressed: _openSettings,
+      ),
+    );
+  }
+
+  void _openSettings() {
+    Navigator.of(context, rootNavigator: true).pushNamed('/settings');
+  }
+
   // ── 第二层 ────────────────────────────────────────────────
 
   Widget _buildTabLayer(ColorScheme colorScheme) {
@@ -258,8 +292,9 @@ class _TvMainShellState extends State<TvMainShell> {
           case TraversalDirection.up:
             // 上边缘 = 第一层。短按上键从内容区上来时落当前 tab；持续按住时
             // 连发层会把焦点继续推到第一层 MiniPlayer（需求：页面内长按上
-            // 方向键返回顶栏，焦点落 MiniPlayer）。
-            TvPlayerBarFocusBridge.instance.focusMiniPlayer();
+            // 方向键返回顶栏，焦点落 MiniPlayer）。没有 MiniPlayer（未在播放）
+            // 时落到第一层最近的头像 / 搜索 / 设置按钮，左右仍可在三者间移动。
+            _focusTopLayerFromNav();
           case TraversalDirection.down:
             // 下边缘 = 页面内容（需求：从 navbar 按下方向键进入页面）。
             widget.shellKey.currentState?.focusActiveTabContent();
@@ -271,16 +306,59 @@ class _TvMainShellState extends State<TvMainShell> {
         color: useBackgroundImage
             ? Colors.transparent
             : colorScheme.surfaceContainer,
-        height: 56,
-        child: ListView.builder(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          itemCount: widget.visibleTabs.length,
-          itemBuilder: (context, index) =>
-              _buildTabItem(colorScheme, index),
+        height: 44,
+        // 整排 tab 在顶部水平居中；内容超宽时 shrinkWrap 自动退化为满宽可横滑。
+        child: Center(
+          child: ListView.builder(
+            scrollDirection: Axis.horizontal,
+            shrinkWrap: true,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            itemCount: widget.visibleTabs.length,
+            itemBuilder: (context, index) =>
+                _buildTabItem(colorScheme, index),
+          ),
         ),
       ),
     );
+  }
+
+  bool _focusTopLayerFromNav() {
+    if (TvPlayerBarFocusBridge.instance.focusMiniPlayer()) return true;
+    // 无正在播放音乐（或车机模式隐藏 MiniPlayer）时，MiniPlayer 的节点未挂载，
+    // 改落第一层现有控件中横向距离当前 tab 最近的一个，随后左右键可到头像 /
+    // 搜索 / 设置。
+    final fromRect = _tvFocusRect(FocusManager.instance.primaryFocus);
+    FocusNode? best;
+    double bestDistance = double.infinity;
+    for (final FocusNode node in <FocusNode>[
+      _accountNode,
+      _searchNode,
+      _settingsNode,
+    ]) {
+      if (!TvPlayerBarFocusBridge.isNodeFocusable(node)) continue;
+      final rect = _tvFocusRect(node);
+      if (rect == null) continue;
+      final distance = fromRect == null
+          ? 0.0
+          : (rect.center.dx - fromRect.center.dx).abs();
+      if (best == null || distance < bestDistance) {
+        best = node;
+        bestDistance = distance;
+      }
+    }
+    if (best == null) return false;
+    best.requestFocus();
+    return true;
+  }
+
+  Rect? _tvFocusRect(FocusNode? node) {
+    final ctx = node?.context;
+    if (ctx == null || !ctx.mounted) return null;
+    final box = ctx.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize || box.size.isEmpty) {
+      return null;
+    }
+    return box.localToGlobal(Offset.zero) & box.size;
   }
 
   Widget _buildTabItem(ColorScheme colorScheme, int index) {
@@ -359,8 +437,9 @@ class TvTabBarItem extends StatelessWidget {
       },
       onSelect: onSelect,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             IconTheme(
               data: IconThemeData(

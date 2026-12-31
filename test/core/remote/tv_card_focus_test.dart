@@ -106,6 +106,40 @@ void main() {
       expect(taps[0], 0, reason: '不得误触发相邻卡的动作');
     });
 
+    testWidgets('连按两次 OK（双击）触发 onDoubleSelect，单击只触发 onSelect', (tester) async {
+      final node = FocusNode(debugLabel: 'double-card');
+      addTearDown(node.dispose);
+      var single = 0;
+      var doubleTap = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: Dpad.wrap(theme: const DpadThemeData()),
+          home: Scaffold(
+            body: TvCardFocus(
+              focusNode: node,
+              onSelect: () => single++,
+              onDoubleSelect: () => doubleTap++,
+              child: const SizedBox(width: 120, height: 80),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      node.requestFocus();
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(single, 1);
+      expect(doubleTap, 0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(single, 1, reason: '双击的第二按不再重复走单击动作');
+      expect(doubleTap, 1, reason: '窗口内第二按触发二级动作');
+    });
+
     testWidgets('内层 InkWell 不产生第二个停点（excludeChildFocus 默认 true）',
         (tester) async {
       final first = FocusNode(debugLabel: 'first');

@@ -4,6 +4,8 @@ import 'package:dpad/dpad.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'tv_edge_nested_handoff.dart';
+
 /// tv: 方向键连发层（TV 构建专用，由 `app.dart` 在 kTvBuild 分支接线）。
 ///
 /// ## 为什么需要它
@@ -52,10 +54,15 @@ class _TvKeyRepeatLayerState extends State<TvKeyRepeatLayer> {
   Timer? _tick;
   TraversalDirection? _direction;
 
+  /// 纵向移动后的「卡死检查」定时器（在途只保留一个）。
+  Timer? _stallTimer;
+
   @override
   void dispose() {
     _tick?.cancel();
     _tick = null;
+    _stallTimer?.cancel();
+    _stallTimer = null;
     super.dispose();
   }
 
@@ -116,13 +123,63 @@ class _TvKeyRepeatLayerState extends State<TvKeyRepeatLayer> {
     if (!mounted) return;
     // 双保险：焦点在计时期间移进输入框时收手（正常情况 _handleKeyEvent 的
     // 放行检查已拦住；这里防焦点在延迟窗口内转移的竞态）。
-    final FocusNode? primary = FocusManager.instance.primaryFocus;
-    final BuildContext? focusContext = primary?.context;
-    if (focusContext != null &&
-        focusContext.findAncestorStateOfType<EditableTextState>() != null) {
-      return;
+    if (_inEditable()) return;
+    final before = FocusManager.instance.primaryFocus;
+    double? pixelsBefore;
+    final beforeCtx = before?.context;
+    if (beforeCtx != null) {
+      final pos = _nearestVerticalPosition(beforeCtx);
+      if (pos != null && pos.hasPixels) pixelsBefore = pos.pixels;
     }
     Dpad.maybeOf(context)?.move(direction);
+    // 真机实测（发现页页尾「编辑」上键卡死）：dpad 区域遍历在嵌套带外找不到本区
+    // 候选时走 `_scrollForMore` 提前 return true，其 160ms animateTo 重试与连续
+    // 按键叠加时会互相取消（像素钉死不动、焦点不变、stop 的 onEdge 也不触发），
+    // 只有移走焦点打断它的 hasPrimaryFocus 重试条件才能脱困。
+    if (direction == TraversalDirection.up || direction == TraversalDirection.down) {
+      _scheduleStallCheck(before, direction, pixelsBefore);
+    }
+  }
+
+  /// 最近的**纵向**滚动位置（横向卡片带里的节点须找外层纵向列表，
+  /// 不能拿横向带的 position 去判断上下移动时的滚动推进）。
+  ScrollPosition? _nearestVerticalPosition(BuildContext context) {
+    ScrollPosition? found;
+    context.visitAncestorElements((element) {
+      if (element is StatefulElement && element.state is ScrollableState) {
+        final s = element.state as ScrollableState;
+        if (s.axisDirection == AxisDirection.down ||
+            s.axisDirection == AxisDirection.up) {
+          found = s.position;
+          return false;
+        }
+      }
+      return true;
+    });
+    return found;
+  }
+
+  void _scheduleStallCheck(
+    FocusNode? from,
+    TraversalDirection direction,
+    double? pixelsBefore,
+  ) {
+    if (from == null || (_stallTimer?.isActive ?? false)) return;
+    _stallTimer = Timer(const Duration(milliseconds: 280), () {
+      _stallTimer = null;
+      if (!mounted || !from.hasPrimaryFocus || _inEditable()) return;
+      final ctx = from.context;
+      if (ctx == null || !ctx.mounted) return;
+      final pos = _nearestVerticalPosition(ctx);
+      final pixelsAfter = (pos != null && pos.hasPixels) ? pos.pixels : null;
+      // 不在纵向列表内的节点（顶栏 MiniPlayer / tab 栏等）没有纵向滚动位置，
+      // 到顶按上、到底按下停边属正常边缘行为，不能按「滚动卡死」兜底抢焦——
+      // 否则按住方向键时会被兜底反复拽离原节点，形成上下来回振荡。
+      if (pixelsBefore == null || pixelsAfter == null) return;
+      // 滚动像素仍在推进属于正常的滚屏找下一项，不插手打断 dpad 重试。
+      if ((pixelsAfter - pixelsBefore).abs() >= 1.0) return;
+      focusVisibleTargetInDirection(from, direction);
+    });
   }
 
   @override

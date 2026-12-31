@@ -8,7 +8,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/core/layout/tv_shell.dart';
+import 'package:md3music/providers/tab_config_provider.dart';
 
 void main() {
   testWidgets('聚焦即回调 onFocused（切 tab），OK 是兼容入口', (tester) async {
@@ -51,6 +53,20 @@ void main() {
     expect(events, ['focused', 'focused-2']);
     expect(events.where((e) => e.startsWith('select')), isEmpty,
         reason: '切换 tab 不需要 OK');
+  });
+
+  test('TV 主壳层可见 tab 过滤「我的」（左上角账号胶囊承担入口）', () {
+    const tabs = <TabItem>[
+      TabItem(id: 'discover', label: '发现'),
+      TabItem(id: 'favorites', label: '收藏'),
+      TabItem(id: 'user', label: '我的'),
+    ];
+    final ids = tvMainShellVisibleTabs(tabs).map((t) => t.id).toList();
+    if (kTvBuild) {
+      expect(ids, <String>['discover', 'favorites']);
+    } else {
+      expect(ids, contains('user'));
+    }
   });
 
   testWidgets('名称仅当前 tab 显示', (tester) async {

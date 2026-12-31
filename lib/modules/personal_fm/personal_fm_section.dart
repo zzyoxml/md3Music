@@ -496,25 +496,36 @@ class _PersonalFmSectionState extends State<PersonalFmSection> {
   /// （[Opacity] 在 alpha 为 0 时不下发）。用 `heightFactor` 而不是
   /// [AnimatedCrossFade]，内容才会钉在顶边不动、只有容器高度在长。
   Widget _buildStationDrawer(ColorScheme cs, TextTheme textTheme) {
-    return ClipRect(
-      child: AnimatedAlign(
-        alignment: Alignment.topLeft,
-        heightFactor: _isStationDrawerOpen ? 1.0 : 0.0,
-        duration: _kDrawerDuration,
-        curve: _kDrawerCurve,
-        child: AnimatedOpacity(
-          opacity: _isStationDrawerOpen ? 1.0 : 0.0,
-          duration: _kDrawerDuration,
-          curve: Curves.easeInOut,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildStationGroup(),
-                const SizedBox(height: 8),
-                _buildStationDescription(cs, textTheme),
-              ],
+    // 收起时高度为 0，但节点仍在树里；TV 遥控焦点不会受 Opacity/裁剪影响，
+    // 不排除的话顶栏 ↓ / 页尾 ↑ 会落到看不见的档位分段控件上（屏幕外漏出
+    // 聚焦描边），用户还没点右下角档位按钮就被抢走焦点。用 ExcludeFocus
+    // 让收起态彻底退出焦点遍历，展开后再恢复。
+    return ExcludeFocus(
+      key: const ValueKey('fm-station-drawer-focus'),
+      excluding: !_isStationDrawerOpen,
+      child: IgnorePointer(
+        ignoring: !_isStationDrawerOpen,
+        child: ClipRect(
+          child: AnimatedAlign(
+            alignment: Alignment.topLeft,
+            heightFactor: _isStationDrawerOpen ? 1.0 : 0.0,
+            duration: _kDrawerDuration,
+            curve: _kDrawerCurve,
+            child: AnimatedOpacity(
+              opacity: _isStationDrawerOpen ? 1.0 : 0.0,
+              duration: _kDrawerDuration,
+              curve: Curves.easeInOut,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildStationGroup(),
+                    const SizedBox(height: 8),
+                    _buildStationDescription(cs, textTheme),
+                  ],
+                ),
+              ),
             ),
           ),
         ),

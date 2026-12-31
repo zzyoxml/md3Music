@@ -62,6 +62,11 @@ class M3ESortButton<T> extends StatefulWidget {
   /// 默认 false，非顶栏场景（本地音乐页工具栏等）保持原样。
   final bool glass;
 
+  /// TV 下是否使用圆角方形按钮底（与 `TvDetailIconButton` 同规格）：
+  /// 歌单详情左栏工具栏里的排序入口需要圆角矩形包裹；默认 false 保持
+  /// 播放列表顶栏等既有裸图标按钮外观。
+  final bool tvToolbarStyle;
+
   const M3ESortButton({
     super.key,
     this.tooltip = '排序',
@@ -73,6 +78,7 @@ class M3ESortButton<T> extends StatefulWidget {
     required this.onPicked,
     this.onDirectionChanged,
     this.glass = false,
+    this.tvToolbarStyle = false,
   });
 
   @override
@@ -234,6 +240,29 @@ class _M3ESortButtonState<T> extends State<M3ESortButton<T>> {
     // tv: 触屏的下拉在遥控下会吞掉方向键（见 [_openTvSortPicker] 的说明），
     // 这里换成同外观的图标按钮 + 可聚焦弹层。
     if (kTvBuild) {
+      if (widget.tvToolbarStyle) {
+        final cs = Theme.of(context).colorScheme;
+        return DpadFocusable(
+          debugLabel: 'sort_button',
+          semanticLabel: widget.tooltip,
+          onSelect: _openTvSortPicker,
+          builder: (context, state, child) => AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHighest.withValues(alpha: 0.72),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: state.focused ? cs.primary : Colors.transparent,
+                width: 2,
+              ),
+            ),
+            child: Icon(widget.icon, size: 20, color: _iconColor(context)),
+          ),
+          child: const SizedBox.shrink(),
+        );
+      }
       return DpadFocusable(
         debugLabel: 'sort_button',
         onSelect: _openTvSortPicker,

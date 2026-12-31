@@ -77,6 +77,54 @@ bool focusNestedRegionBeyond(FocusNode from, TraversalDirection direction) {
   return Dpad.of(context).requestFocus(best);
 }
 
+/// 连发层兜底移交：不限区域，在 [from] 所在 scope 内找方向 [direction] 上
+/// 几何最近的可见可聚焦项并把焦点交给它。
+///
+/// 用于 dpad 内部懒滚动重试（`_scrollForMore`）被连续 `animateTo` 互相取消、
+/// 既不滚列表也不走 `stop` onEdge、还返回 `true` 把按键吃掉时脱困：
+/// 一旦焦点真正离开原节点，dpad 重试里的 `!node.hasPrimaryFocus` 检查会让旧链自停，
+/// 而 `Dpad.requestFocus` 同时会 `invalidateRewinds` 作废进行中的滚动重试 epoch。
+bool focusVisibleTargetInDirection(FocusNode from, TraversalDirection direction) {
+  final scope = from.nearestScope;
+  final context = from.context;
+  if (scope == null || context == null || !context.mounted) return false;
+  final fromRect = _rectOf(from);
+  if (fromRect == null) return false;
+  final screenSize = MediaQuery.sizeOf(context);
+
+  FocusNode? best;
+  bool bestInBeam = false;
+  double bestScore = double.infinity;
+  for (final node in scope.traversalDescendants) {
+    if (identical(node, from) || node.hasFocus) continue;
+    if (node is FocusScopeNode) continue;
+    if (node.skipTraversal || !node.canRequestFocus) continue;
+    final rect = _rectOf(node);
+    if (rect == null) continue;
+    // 只落屏幕内/擦边的节点，不往缓存区屏幕外跳（跳出去反而看起来像卡死）。
+    if (rect.bottom <= 0 || rect.top >= screenSize.height) continue;
+    if (rect.right <= 0 || rect.left >= screenSize.width) continue;
+    if (!_isCandidate(fromRect, rect, direction)) continue;
+
+    final inBeam = _inBeam(fromRect, rect, direction);
+    final score = _weightedDistance(
+      _majorDistance(fromRect, rect, direction),
+      _minorDistance(fromRect, rect, direction),
+    );
+    if (best == null ||
+        (inBeam && !bestInBeam) ||
+        (inBeam == bestInBeam && score < bestScore)) {
+      best = node;
+      bestInBeam = inBeam;
+      bestScore = score;
+    }
+  }
+  if (best == null) return false;
+  final ok = Dpad.of(context).requestFocus(best);
+  if (ok) Dpad.of(context).ensureVisible(node: best);
+  return ok;
+}
+
 /// 候选是否仍在 [region] 的子树内（[region] 为 null 时不额外限制）。
 ///
 /// 用 Element 身份比对（dpad 自己在 `_scrollForMore` 的 boundary 也是这么做的）：

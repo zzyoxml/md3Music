@@ -5,6 +5,7 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/widgets/apple_lyrics/layout/lyric_preferences.dart';
 import 'package:md3music/widgets/md3_lyric_preferences.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -20,7 +21,7 @@ void main() {
     await Md3LyricPreferences.instance.reset();
   });
 
-  test('首次加载时 AM 播放页效果及 AM 平衡换行默认开启，MD 换行仍默认关闭', () async {
+  test('AM 效果默认值按构建区分：模糊/辉光 TV 默认关闭、其它端开启，缩放/柔边默认关', () async {
     SharedPreferences.setMockInitialValues({});
     await LyricPreferences.instance.load();
     await Md3LyricPreferences.instance.load();
@@ -29,9 +30,12 @@ void main() {
     expect(LyricPreferences.instance.useDynamicLyricColor, isTrue);
     expect(LyricPreferences.instance.fillStyle, LyricFillStyle.lineUniform);
     expect(LyricPreferences.instance.useAboveLinesPlayedColor, isTrue);
-    expect(LyricPreferences.instance.useGaussianBlur, isTrue);
-    expect(LyricPreferences.instance.useGlowEffect, isTrue);
+    expect(LyricPreferences.instance.useGaussianBlur, !kTvBuild);
+    expect(LyricPreferences.instance.useGlowEffect, !kTvBuild);
     expect(LyricPreferences.instance.useGlowCharScale, isFalse);
+    expect(LyricPreferences.instance.softEdgeAntiAlias, isFalse);
+    expect(LyricPreferences.defaultUseGaussianBlur, !kTvBuild);
+    expect(LyricPreferences.defaultUseGlowEffect, !kTvBuild);
     expect(LyricPreferences.instance.lineBalance, isTrue);
     expect(LyricPreferences.instance.earlyLineSwitch, isTrue);
     expect(LyricPreferences.instance.staggerFromCurrentLine, isTrue);

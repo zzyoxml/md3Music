@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 
 import '../core/build_flags.dart';
 import '../core/platform_capabilities.dart' show isWindowsDesktop;
+import '../core/remote/tv_double_select.dart';
 import '../core/remote/tv_menu_key_shortcuts.dart';
 import '../core/services/lyrico_editor.dart';
 import '../core/services/local_tag_refresh_service.dart';
@@ -860,28 +861,37 @@ class SongListItem extends StatelessWidget {
     // OK=播放/切换选中/当前播放行进 FullPlayer，OK 长按=上下文菜单
     // （页面可经 onContextMenuOverride 重定向）。
     if (kTvBuild) {
+      final VoidCallback? tvSelect = tapHandler == null
+          ? null
+          : () {
+              AppHaptics.click(HapticCategory.listItem);
+              // tv: 焦点在「正在播放的歌」行上时，OK 直接进入
+              // FullPlayer 而不是重播该行（[openFullPlayer] 自带
+              // 防重复入栈与车机守卫）；多选模式保持切换选中语义。
+              if (!isSelectMode && isCurrentSong) {
+                openFullPlayer(context);
+                return;
+              }
+              tapHandler();
+            };
       // tv: 遥控菜单键=直接开本行「更多菜单」（与行尾三个点同源
       // [_showMoreMenu]），不走 _tvContextAction 优先级链——那是 OK 长按的
       // 语义（歌单/云盘页重定向进多选）。没有更多菜单的行（每日推荐/
       // 多选模式）onMenu 传 null，TvMenuKeyShortcuts 等价于裸 child。
-      return TvMenuKeyShortcuts(
-        onMenu: _hasMoreMenu ? () => _showMoreMenu(context) : null,
-        child: DpadFocusable(
-          onSelect: tapHandler == null
-              ? null
-              : () {
-                  AppHaptics.click(HapticCategory.listItem);
-                  // tv: 焦点在「正在播放的歌」行上时，OK 直接进入
-                  // FullPlayer 而不是重播该行（[openFullPlayer] 自带
-                  // 防重复入栈与车机守卫）；多选模式保持切换选中语义。
-                  if (!isSelectMode && isCurrentSong) {
-                    openFullPlayer(context);
-                    return;
-                  }
-                  tapHandler();
-                },
-          onLongSelect: _tvContextAction(context),
-          child: row,
+      // tv: 普通歌曲行支持连按两次 OK / 双击直接进入播放器；多选模式
+      // 保持切换选中语义，不接双击。
+      return TvDoubleSelectDetector(
+        onSingle: tvSelect,
+        onDouble: (!isSelectMode && tvSelect != null)
+            ? () => openFullPlayer(context)
+            : null,
+        builder: (rowContext, onSelect) => TvMenuKeyShortcuts(
+          onMenu: _hasMoreMenu ? () => _showMoreMenu(rowContext) : null,
+          child: DpadFocusable(
+            onSelect: onSelect,
+            onLongSelect: _tvContextAction(rowContext),
+            child: row,
+          ),
         ),
       );
     }

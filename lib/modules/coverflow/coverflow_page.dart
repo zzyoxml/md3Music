@@ -265,7 +265,7 @@ class _CoverFlowPageState extends State<CoverFlowPage> {
                 return Column(
                   children: [
                     Expanded(
-                      child: _CoverFlowView(
+                      child: CoverFlowView(
                         // 源切换必然换歌单列表：用 source 作 key 强制重建视图，
                         // 内部 _pageNotifier / _lastReported 等状态随之归零，
                         // 避免旧 page 越过新列表边界。
@@ -396,7 +396,7 @@ class _CoverFlowPageState extends State<CoverFlowPage> {
 /// - **超界消失**：外层 Stack 以视口为界裁剪，卡片部分滑出视口时仅被视口
 ///   自然裁切，完全移出视口（中心偏移 + 半径 > 半视口）才不构建，
 ///   实现「等完全超出再消失」，而非 PageView 页边界的硬切。
-class _CoverFlowView extends StatefulWidget {
+class CoverFlowView extends StatefulWidget {
   final List<KugouSongDetail> songs;
   final int initialIndex;
   final ValueChanged<int> onPageChanged;
@@ -404,19 +404,43 @@ class _CoverFlowView extends StatefulWidget {
   /// 首/尾越界拖拽触发的下拉刷新（自绘手势无 Scrollable，替代 RefreshIndicator）。
   final Future<void> Function() onRefresh;
 
-  const _CoverFlowView({
+  /// 是否渲染底部信息条（播放列表整页复用时由外层接管元信息）。
+  final bool showInfoBar;
+
+  /// TV OK / 点击居中卡回调：非空时替代默认「起播并进入全屏播放页」。
+  final ValueChanged<int>? onTvCenterSelect;
+
+  /// TV 菜单键回调：非空时替代默认的沉浸模式切换（播放列表页打开操作面板）。
+  final VoidCallback? onTvMenu;
+
+  /// 可选「当前播放」角标：
+  final int? playingIndex;
+
+  /// 可选外部焦点节点（播放列表页从子页返回后显式恢复焦点）。
+  final FocusNode? focusNode;
+
+  /// 是否自动聚焦封面流焦点停点；默认仅 TV 构建开启。
+  final bool? autofocus;
+
+  const CoverFlowView({
     super.key,
     required this.songs,
     required this.initialIndex,
     required this.onPageChanged,
     required this.onRefresh,
+    this.showInfoBar = true,
+    this.onTvCenterSelect,
+    this.onTvMenu,
+    this.playingIndex,
+    this.focusNode,
+    this.autofocus,
   });
 
   @override
-  State<_CoverFlowView> createState() => _CoverFlowViewState();
+  State<CoverFlowView> createState() => _CoverFlowViewState();
 }
 
-class _CoverFlowViewState extends State<_CoverFlowView>
+class _CoverFlowViewState extends State<CoverFlowView>
     with TickerProviderStateMixin {
   /// 当前滚动位置（页索引，double；整数部分 = 居中的歌曲下标）。
   ///
@@ -461,6 +485,29 @@ class _CoverFlowViewState extends State<_CoverFlowView>
   double _slot = 0; // 页槽（惯性吸附换算用）
   double _near = 0; // 相邻卡中心距
   double _far = 0; // 更远卡递进距离
+
+  @override
+  void didUpdateWidget(covariant CoverFlowView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_sameSongIds(widget.songs, oldWidget.songs)) return;
+    final maxPage = widget.songs.isEmpty
+        ? 0.0
+        : (widget.songs.length - 1).toDouble();
+    final next = widget.initialIndex.toDouble().clamp(0.0, maxPage);
+    _snap?.stop();
+    _resetWheelTarget();
+    _pageNotifier.value = next;
+    _lastReported = next.round();
+    _lastPageValue = next;
+  }
+
+  bool _sameSongIds(List<KugouSongDetail> a, List<KugouSongDetail> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].hash != b[i].hash) return false;
+    }
+    return true;
+  }
 
   @override
   void dispose() {
@@ -627,8 +674,9 @@ class _CoverFlowViewState extends State<_CoverFlowView>
     final isPortrait = MediaQuery.orientationOf(context) == Orientation.portrait;
     final colorScheme = Theme.of(context).colorScheme;
     return Focus(
+      focusNode: widget.focusNode,
       // TV：封面流单焦点停点（autofocus 仅 TV 构建开启，进页即可方向键翻页）
-      autofocus: kTvBuild,
+      autofocus: widget.autofocus ?? kTvBuild,
       onKeyEvent: _handleTvKey,
       child: Stack(
         children: [
@@ -687,13 +735,15 @@ class _CoverFlowViewState extends State<_CoverFlowView>
                         onHorizontalDragUpdate: _isPortrait ? null : _onDragUpdate,
                         onHorizontalDragEnd: _isPortrait ? null : _onDragEnd,
                         // 横屏长按：切换封面流沉浸（隐藏/恢复 tab 栏），返回键可恢复
-                        onLongPress: () {
-                          if (MediaQuery.orientationOf(context) ==
-                              Orientation.landscape) {
-                            kCoverFlowImmersive.value =
-                                !kCoverFlowImmersive.value;
-                          }
-                        },
+                        onLongPress: widget.onTvMenu != null
+                            ? null
+                            : () {
+                                if (MediaQuery.orientationOf(context) ==
+                                    Orientation.landscape) {
+                                  kCoverFlowImmersive.value =
+                                      !kCoverFlowImmersive.value;
+                                }
+                              },
                         child: Stack(
                           // 以视口为界裁剪：部分滑出仅切掉界外部分，而非页边界硬切
                           clipBehavior: Clip.hardEdge,
@@ -726,7 +776,7 @@ class _CoverFlowViewState extends State<_CoverFlowView>
           // 中层：竖屏底部大范围渐变（介于专辑卡片与文字之间），
           // 覆盖文字条并向上延伸到封面区，提升文字可读性；
           // IgnorePointer 保证不拦截卡片的手势/点击。
-          if (isPortrait)
+          if (widget.showInfoBar && isPortrait)
             Positioned(
               left: 0,
               right: 0,
@@ -754,12 +804,13 @@ class _CoverFlowViewState extends State<_CoverFlowView>
           // 否则文字被压在胶囊下（与本地音乐加号同一份连续抬升口径，含收起过渡）。
           // 门控与胶囊存在性对齐：悬浮形态开关关闭或沉浸（无 Dock/无胶囊）时
           // resolveGlassDockRaise 恒返回 0，逐像素回落到旧行为。
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: _glassDockRaiseForInfoBar(context),
-            child: _buildSongInfoBar(),
-          ),
+          if (widget.showInfoBar)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: _glassDockRaiseForInfoBar(context),
+              child: _buildSongInfoBar(),
+            ),
         ],
       ),
     );
@@ -789,8 +840,12 @@ class _CoverFlowViewState extends State<_CoverFlowView>
       // 2026-10-04 修正：原先只调 _playFromIndex、漏了 openFullPlayer，
       // 表现为「按 OK 起播了但不自动进播放页」。
       if ((_page - center).abs() < 0.35) {
-        _playFromIndex(center);
-        openFullPlayer(context);
+        if (widget.onTvCenterSelect != null) {
+          widget.onTvCenterSelect!(center);
+        } else {
+          _playFromIndex(center);
+          openFullPlayer(context);
+        }
       } else {
         _resetWheelTarget(); // 按键接管聚焦：滚轮基址作废
         _animateTo(center.toDouble());
@@ -798,6 +853,10 @@ class _CoverFlowViewState extends State<_CoverFlowView>
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.contextMenu) {
+      if (widget.onTvMenu != null) {
+        widget.onTvMenu!();
+        return KeyEventResult.handled;
+      }
       // 遥控菜单键 ↔ 触屏长按等效：切换沉浸模式（返回键可恢复）
       kCoverFlowImmersive.value = !kCoverFlowImmersive.value;
       return KeyEventResult.handled;
@@ -867,7 +926,11 @@ class _CoverFlowViewState extends State<_CoverFlowView>
     return ValueListenableBuilder<double>(
       valueListenable: _pageNotifier,
       // 封面子树静态复用：不随 page 变化重建
-      child: _buildArtwork(song, _cardWidth),
+      child: _buildArtwork(
+        song,
+        _cardWidth,
+        isPlaying: widget.playingIndex == index,
+      ),
       builder: (context, page, artwork) {
         final d = index - page;
         final pos = _cardPos(d);
@@ -912,9 +975,16 @@ class _CoverFlowViewState extends State<_CoverFlowView>
                 onTap: () {
                   // 点击：中央专辑播放并进入播放器；两侧专辑自动滚动聚焦到中心
                   if (isCenter) {
-                    _playFromIndex(index);
-                    // 过场波的起点就是这张封面：从它扩散，把整屏换成播放页。
-                    openFullPlayer(context, waveSource: _cardRectOf(context));
+                    if (widget.onTvCenterSelect != null) {
+                      widget.onTvCenterSelect!(index);
+                    } else {
+                      _playFromIndex(index);
+                      // 过场波的起点就是这张封面：从它扩散，把整屏换成播放页。
+                      openFullPlayer(
+                        context,
+                        waveSource: _cardRectOf(context),
+                      );
+                    }
                   } else {
                     _resetWheelTarget(); // 点击接管聚焦：滚轮基址作废
                     _animateTo(index.toDouble());
@@ -1074,7 +1144,11 @@ class _CoverFlowViewState extends State<_CoverFlowView>
   }
 
   /// 圆角封面内容（圆角与阴影/点击包装在 [_buildCard] 的 builder 内）。
-  Widget _buildArtwork(KugouSongDetail song, double cardWidth) {
+  Widget _buildArtwork(
+    KugouSongDetail song,
+    double cardWidth, {
+    bool isPlaying = false,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
     final artwork = song.artworkUri != null && song.artworkUri!.isNotEmpty
         ? CachedNetworkImage(
@@ -1088,7 +1162,48 @@ class _CoverFlowViewState extends State<_CoverFlowView>
             errorWidget: (_, _, _) => _buildArtworkPlaceholder(cardWidth, colorScheme),
           )
         : _buildArtworkPlaceholder(cardWidth, colorScheme);
-    return artwork;
+    if (!isPlaying) return artwork;
+    return SizedBox.square(
+      dimension: cardWidth,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          artwork,
+          Positioned(
+            left: 10,
+            top: 10,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colorScheme.primary,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.graphic_eq,
+                      size: 12,
+                      color: colorScheme.onPrimary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      '当前播放',
+                      style: TextStyle(
+                        color: colorScheme.onPrimary,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildArtworkPlaceholder(

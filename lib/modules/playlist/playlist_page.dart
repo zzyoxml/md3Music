@@ -1,10 +1,12 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/remote/tv_reorder.dart';
 import '../../core/utils/artwork_url.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
@@ -43,6 +45,7 @@ import '../../widgets/keyboard_expand_sheet.dart';
 import '../../widgets/m3e_floating_toolbar.dart';
 import '../player/secondary_mini_player.dart';
 import 'playlist_songs_loader.dart';
+import '../../widgets/tv_detail_hero_rail.dart';
 import '../../services/kugou_api/playlist_track_order.dart';
 
 class PlaylistPage extends StatefulWidget {
@@ -114,6 +117,10 @@ class _PlaylistPageState extends State<PlaylistPage> {
   List<Song> _orderSongs = [];
   bool _orderSaving = false;
 
+  /// TV 歌单排序控制器：复用播放页列表的 TvReorderItem 语义，但用右键
+  /// 拿起 / 放下（与播放列表排序的左键区分）。
+  late final TvReorderController _tvOrderReorder;
+
   void _editTrackOrder() {
     if (_sortBy != PlaylistSongSort.time) return;
     final listId = widget.playlist.subscribedListId ?? widget.playlist.listCreateListid;
@@ -127,6 +134,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
       // 本地检查条目标识，进入排序不发请求；完整性及云端变化在保存时核对。
       validatePlaylistTrackIds(songs);
       setState(() {
+        _tvOrderReorder.reset();
         _trackOrder = PlaylistTrackOrder(
           listId, null, songs, accountId: KugouApiClient().userid,
         );
@@ -138,7 +146,10 @@ class _PlaylistPageState extends State<PlaylistPage> {
   }
 
   void _cancelTrackOrder() {
-    if (!_orderSaving) setState(() => _trackOrder = null);
+    if (!_orderSaving) {
+      _tvOrderReorder.reset();
+      setState(() => _trackOrder = null);
+    }
   }
 
   Future<void> _finishTrackOrder() async {
@@ -158,6 +169,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
         _trackOrder = null;
         _invalidateDisplaySongs();
       });
+      _tvOrderReorder.reset();
       final key = _cacheKey();
       if (key != null) await FavoriteListsCache.savePlaylistSongs(key, order.songs);
     } catch (error) {
@@ -186,6 +198,11 @@ class _PlaylistPageState extends State<PlaylistPage> {
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
+  final FocusNode _searchButtonFocusNode =
+      FocusNode(debugLabel: 'playlist-search-button');
+  /// TV 进页首焦落在右栏主动作「播放全部」，不让左栏返回钮抢首焦。
+  final FocusNode _playAllFocusNode = FocusNode(debugLabel: 'playlist-play-all');
+  bool _tvInitialFocusPending = kTvBuild;
 
   // 定位正在播放歌曲
   String? _highlightSongId;
@@ -255,6 +272,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
     _headerCoverReady.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _searchButtonFocusNode.dispose();
+    _playAllFocusNode.dispose();
+    _tvOrderReorder.dispose();
     // 页面卸载必须放开底部 chrome 让位，避免后续页面播放器被全局开关藏掉。
     _releaseChromeSuppression();
     // 宿主卸载时若撤销窗口未结算，M3EUndoPillHost 会先触发远端提交
@@ -266,6 +286,14 @@ class _PlaylistPageState extends State<PlaylistPage> {
   void initState() {
     super.initState();
     _sortAscending = widget.isAlbum || widget.isDefaultFavorite;
+    _tvOrderReorder = TvReorderController(
+      itemCount: () => _orderSongs.length,
+      onReorder: _onTvTrackOrderReorder,
+      labelOf: (i) =>
+          i >= 0 && i < _orderSongs.length ? _orderSongs[i].title : '',
+      onToast: (msg, {bool long = false}) => showToast(msg, long: long),
+      pickDirection: TraversalDirection.right,
+    );
     // ignore: avoid_print
     print('[FlashTrace] PlaylistPage initState id=${widget.playlist.id} '
         'name=${widget.playlist.name} hash=$hashCode');
@@ -284,6 +312,23 @@ class _PlaylistPageState extends State<PlaylistPage> {
         _appBarFade.value = _appBarFadeOf(_scrollController.offset);
       }
       await _startLoadingAfterEntry();
+    });
+  }
+
+  /// 列表首次就绪后把 TV 首焦交给右栏「播放全部」。
+  ///
+  /// 加载期间播放按钮尚未入树，不能在 initState 的帧末直接 requestFocus；
+  /// 只尝试一次，用户已经移走焦点或将页面压在别的路由下时不抢焦点。
+  void _scheduleTvInitialFocusIfPending() {
+    if (!kTvBuild || !_tvInitialFocusPending) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_tvInitialFocusPending) return;
+      if (_isLoading || _isMultiSelectMode || _trackOrder != null) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      if (_playAllFocusNode.context == null) return;
+      _tvInitialFocusPending = false;
+      _playAllFocusNode.requestFocus();
     });
   }
 
@@ -338,6 +383,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
           // SharedPreferences 快，会先写 _error 覆盖 UI）
           _error = null;
         });
+        _scheduleTvInitialFocusIfPending();
       }
     } catch (_) {
       // 忽略
@@ -608,6 +654,26 @@ class _PlaylistPageState extends State<PlaylistPage> {
   /// tv: TV 构建下整行手势交由 SongListItem 承担（其内部 DpadFocusable 提供
   /// 单停点：OK=播放/切换选中、OK 长按=进多选）；触屏构建保持空手势，
   /// 点击/长按仍由 SliverM3ESegmentedList 列表级接管（行为零变化）。
+  Widget _buildTvOrderRow(BuildContext context, int index) {
+    final song = _orderSongs[index];
+    return KeyedSubtree(
+      key: ValueKey(song.fileId),
+      child: TvReorderItem(
+        index: index,
+        controller: _tvOrderReorder,
+        child: SongListItem(
+          song: song,
+          onMoreTap: () {},
+          trailingOverride: Icon(
+            Icons.drag_indicator,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+            size: 20,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildSongRow(BuildContext context, int index) {
     final song = _displaySongs[index];
     final isHighlighted = _highlightSongId == song.id;
@@ -717,19 +783,50 @@ class _PlaylistPageState extends State<PlaylistPage> {
     );
   }
 
-  void _toggleSearch() {
+  /// 歌单排序列表的 TV 重排出口（TvReorderController 使用 ReorderableListView
+/// 语义：向下移动时 newIndex 已含 +1，这里换算为 remove/insert 下标）。
+  void _onTvTrackOrderReorder(int oldIndex, int newIndex) {
+    final count = _orderSongs.length;
+    if (oldIndex < 0 || oldIndex >= count) return;
+    final int target = (newIndex > oldIndex ? newIndex - 1 : newIndex)
+        .clamp(0, count - 1)
+        .toInt();
+    if (target == oldIndex) return;
     setState(() {
-      _isSearching = !_isSearching;
-      if (!_isSearching) {
-        _searchQuery = '';
-        _searchController.clear();
-      } else {
-        // 延迟聚焦，等 UI 构建完成
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _searchFocusNode.requestFocus();
-        });
-      }
+      final song = _orderSongs.removeAt(oldIndex);
+      _orderSongs.insert(target, song);
     });
+  }
+
+  void _toggleSearch() {
+    if (_isSearching) {
+      _exitSearch();
+      return;
+    }
+    setState(() => _isSearching = true);
+    // 延迟聚焦，等 UI 构建完成
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  /// 退出歌单内搜索：清空关键词并恢复完整列表；TV 下把焦点交给左栏搜索钮，
+  /// 避免焦点随搜索框卸载掉回路由 scope。
+  void _exitSearch() {
+    if (!_isSearching) return;
+    setState(() {
+      _isSearching = false;
+      _searchQuery = '';
+      _searchController.clear();
+      _invalidateDisplaySongs();
+    });
+    if (kTvBuild) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _searchButtonFocusNode.context != null) {
+          _searchButtonFocusNode.requestFocus();
+        }
+      });
+    }
   }
 
   Future<void> _scrollToPlayingSong() async {
@@ -1244,6 +1341,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
       setState(() {
         _isLoading = false;
       });
+      _scheduleTvInitialFocusIfPending();
     }
   }
 
@@ -1290,17 +1388,59 @@ class _PlaylistPageState extends State<PlaylistPage> {
       builder: (context, _) {
         // 本 builder 只负责「筛选切换时重建」；缓存失效在 _onFilterChanged
         // （initState 注册）。在此处失效会让每次页面重建都重排整个歌单。
-        return PopScope(
-          canPop: !_isMultiSelectMode && _trackOrder == null && !_orderSaving,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _isMultiSelectMode) _exitMultiSelectMode();
-            if (!didPop && _trackOrder != null) _cancelTrackOrder();
-          },
-          child: Scaffold(
-            body: Stack(
-              children: [
-                SecondaryMiniPlayerHost(
-              child: Column(
+        final tvToolbar =
+            kTvBuild ? _buildTvRailToolbar(context) : null;
+        final tvActions = kTvBuild
+            ? Column(
+                children: [
+                  TvDetailActionButton(
+                    icon: Icons.play_arrow,
+                    label: '播放全部',
+                    focusNode: _playAllFocusNode,
+                    debugLabel: 'tv-playlist-play-all',
+                    onSelect: _isLoading ||
+                            _trackOrder != null ||
+                            _displaySongs.isEmpty
+                        ? null
+                        : () {
+                            final songs = _displaySongs;
+                            if (songs.isNotEmpty) {
+                              context.read<PlayerProvider>().playOnlinePlaylist(
+                                    songs,
+                                    0,
+                                    playingSourcePlaylistId:
+                                        widget.playlist.id,
+                                  );
+                            }
+                          },
+                  ),
+                  const SizedBox(height: 8),
+                  TvDetailActionButton(
+                    icon: Icons.shuffle,
+                    label: '随机播放',
+                    primary: false,
+                    debugLabel: 'tv-playlist-shuffle',
+                    onSelect: _isLoading ||
+                            _trackOrder != null ||
+                            _displaySongs.isEmpty
+                        ? null
+                        : () {
+                            final songs = List<Song>.from(_displaySongs)
+                              ..shuffle();
+                            if (songs.isNotEmpty) {
+                              context.read<PlayerProvider>().playOnlinePlaylist(
+                                    songs,
+                                    0,
+                                    playingSourcePlaylistId:
+                                        widget.playlist.id,
+                                  );
+                            }
+                          },
+                  ),
+                ],
+              )
+            : null;
+        final contentColumn = Column(
               children: [
                 // 加载失败时显示顶部 banner（不再完全覆盖 UI，
                 // 歌单的元数据/封面/描述仍可见）
@@ -1344,7 +1484,9 @@ class _PlaylistPageState extends State<PlaylistPage> {
                             ),
                           ),
                         // 歌单介绍（默认折叠，最多显示2行，带动画）
+                        // TV 下移入左侧主视觉栏，可落焦展开/收起。
                         if (!_isMultiSelectMode &&
+                            !kTvBuild &&
                             displayPlaylist.description != null &&
                             displayPlaylist.description!.isNotEmpty)
                           SliverToBoxAdapter(
@@ -1446,43 +1588,61 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                 AppSpacing.lg,
                                 0,
                               ),
-                              child: TextField(
-                                controller: _searchController,
-                                focusNode: _searchFocusNode,
-                                contextMenuBuilder: buildAppTextContextMenu,
-                                decoration: InputDecoration(
-                                  hintText: '搜索歌单内的歌曲...',
-                                  prefixIcon: const Icon(Icons.search),
-                                  suffixIcon: _searchQuery.isNotEmpty
-                                      ? IconButton(
-                                          icon: const Icon(Icons.clear),
-                                          onPressed: () {
-                                            _searchController.clear();
-                                            setState(() {
-                                              _searchQuery = '';
-                                              _invalidateDisplaySongs();
-                                            });
-                                          },
-                                        )
-                                      : null,
-                                  filled: true,
-                                  fillColor: colorScheme.surfaceContainerHighest
-                                      .withValues(alpha: 0.5),
-                                  border: OutlineInputBorder(
-                                    borderRadius: AppRadius.xlAll,
-                                    borderSide: BorderSide.none,
-                                  ),
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: AppSpacing.lg,
-                                    vertical: AppSpacing.md,
-                                  ),
-                                ),
-                                onChanged: (value) {
-                                  setState(() {
-                                    _searchQuery = value;
-                                    _invalidateDisplaySongs();
-                                  });
+                              child: Focus(
+                                canRequestFocus: false,
+                                skipTraversal: true,
+                                onKeyEvent: (node, event) {
+                                  if (event is KeyDownEvent &&
+                                      (event.logicalKey ==
+                                              LogicalKeyboardKey.goBack ||
+                                          event.logicalKey ==
+                                              LogicalKeyboardKey.escape ||
+                                          event.logicalKey ==
+                                              LogicalKeyboardKey.gameButtonB)) {
+                                    _exitSearch();
+                                    return KeyEventResult.handled;
+                                  }
+                                  return KeyEventResult.ignored;
                                 },
+                                child: TextField(
+                                  controller: _searchController,
+                                  focusNode: _searchFocusNode,
+                                  contextMenuBuilder: buildAppTextContextMenu,
+                                  decoration: InputDecoration(
+                                    hintText: '搜索歌单内的歌曲...',
+                                    prefixIcon: const Icon(Icons.search),
+                                    suffixIcon: _searchQuery.isNotEmpty
+                                        ? IconButton(
+                                            icon: const Icon(Icons.clear),
+                                            onPressed: () {
+                                              _searchController.clear();
+                                              setState(() {
+                                                _searchQuery = '';
+                                                _invalidateDisplaySongs();
+                                              });
+                                            },
+                                          )
+                                        : null,
+                                    filled: true,
+                                    fillColor: colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: 0.5),
+                                    border: OutlineInputBorder(
+                                      borderRadius: AppRadius.xlAll,
+                                      borderSide: BorderSide.none,
+                                    ),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: AppSpacing.lg,
+                                      vertical: AppSpacing.md,
+                                    ),
+                                  ),
+                                  onChanged: (value) {
+                                    setState(() {
+                                      _searchQuery = value;
+                                      _invalidateDisplaySongs();
+                                    });
+                                  },
+                                ),
                               ),
                             ),
                           ),
@@ -1497,7 +1657,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                               child: Center(child: M3ELoadingIndicator()),
                             ),
                           )
-                        else if (!_isMultiSelectMode)
+                        else if (!_isMultiSelectMode && !kTvBuild)
                           SliverToBoxAdapter(
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
@@ -1508,6 +1668,7 @@ class _PlaylistPageState extends State<PlaylistPage> {
                                 children: [
                                   Expanded(
                                     child: FilledButton.icon(
+                                      focusNode: _playAllFocusNode,
                                       onPressed: _trackOrder != null ? null : () {
                                         final songs = _displaySongs;
                                         if (songs.isNotEmpty) {
@@ -1580,7 +1741,22 @@ class _PlaylistPageState extends State<PlaylistPage> {
                         // SongListItem 的整行 DpadFocusable 形成双重停点；
                         // 退回后单停点由 SongListItem 承担（OK=播放/切换选中，
                         // OK 长按=进多选），触屏路径不变。
-                        if (_trackOrder != null)
+                        if (_trackOrder != null && kTvBuild)
+                          SliverList(
+                            delegate: SliverChildBuilderDelegate(
+                              _buildTvOrderRow,
+                              childCount: _orderSongs.length,
+                              findChildIndexCallback: (key) {
+                                if (key is! ValueKey) return null;
+                                final value = key.value;
+                                final index = _orderSongs.indexWhere(
+                                  (s) => s.fileId == value,
+                                );
+                                return index < 0 ? null : index;
+                              },
+                            ),
+                          )
+                        else if (_trackOrder != null)
                           PlaylistTrackOrderList(
                             songs: _orderSongs,
                             enabled: !_orderSaving,
@@ -1708,8 +1884,50 @@ class _PlaylistPageState extends State<PlaylistPage> {
                   ),
                 ),
               ],
-            ),
-              ),
+            );
+        return PopScope(
+          canPop: !_isMultiSelectMode &&
+              _trackOrder == null &&
+              !_orderSaving &&
+              !_isSearching,
+          onPopInvokedWithResult: (didPop, _) {
+            // 搜索态返回先退出搜索，不直接退出详情页。
+            if (!didPop && _isSearching) _exitSearch();
+            if (!didPop && _isMultiSelectMode) _exitMultiSelectMode();
+            if (!didPop && _trackOrder != null) _cancelTrackOrder();
+          },
+          child: Scaffold(
+            body: Stack(
+              children: [
+                SecondaryMiniPlayerHost(
+                  child: kTvBuild
+                      ? TvDetailSplitLayout(
+                          rail: TvDetailHeroRail(
+                            title: displayPlaylist.name,
+                            kicker: widget.isAlbum
+                                ? '专辑 · Album'
+                                : '歌单 · Playlist',
+                            metadata: _tvRailMetadata(displayPlaylist),
+                            artworkUri: displayPlaylist.artworkUri,
+                            songArtworkUris: [
+                              for (final song in _songs.take(3))
+                                song.artworkUri,
+                            ],
+                            description: displayPlaylist.description,
+                            descriptionLabel: widget.isAlbum
+                                ? '专辑介绍'
+                                : '歌单介绍',
+                            descriptionDebugLabel: widget.isAlbum
+                                ? 'tv-album-description'
+                                : 'tv-playlist-description',
+                            toolbar: tvToolbar,
+                            actions: tvActions,
+                            onBack: () => Navigator.of(context).maybePop(),
+                          ),
+                          child: contentColumn,
+                        )
+                      : contentColumn,
+                ),
                 // M3E 撤销条（延迟提交型删除的撤销窗口）
                 M3EUndoPillHost(request: _undoRequest),
                 // 多选态 Vibrant 悬浮工具栏（非 TV）：已选 N 首 + 全选 / 宿主
@@ -1729,6 +1947,115 @@ class _PlaylistPageState extends State<PlaylistPage> {
     );
   }
 
+  /// TV 左栏顶栏工具栏：把原右栏 AppBar actions 统一搬进左侧详情面板。
+  Widget _buildTvRailToolbar(BuildContext context) {
+    final showTrackOrder = !widget.isAlbum &&
+        (widget.isUserCreated || widget.isDefaultFavorite) &&
+        KugouApiClient().isLoggedIn &&
+        _songs.isNotEmpty;
+    final canSort = _songs.isNotEmpty && _trackOrder == null;
+    final showCollect = !widget.isInMyFavorites && !widget.isUserCreated;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (showTrackOrder)
+          TvDetailIconButton(
+            icon: _trackOrder == null ? Icons.sort : Icons.check,
+            tooltip: _sortBy != PlaylistSongSort.time
+                ? '请先切换为歌单顺序'
+                : _trackOrder == null
+                    ? '自由排序'
+                    : '完成排序',
+            selected: _trackOrder != null,
+            debugLabel: 'tv-playlist-free-sort',
+            onSelect: _isLoading ||
+                    _isMultiSelectMode ||
+                    _orderSaving ||
+                    _sortBy != PlaylistSongSort.time
+                ? null
+                : _trackOrder == null
+                    ? _editTrackOrder
+                    : _finishTrackOrder,
+          ),
+        if (canSort)
+          TvDetailIconButton(
+            icon: _isSearching ? Icons.close : Icons.search,
+            tooltip: _isSearching ? '退出搜索' : '搜索',
+            debugLabel: 'tv-playlist-search',
+            focusNode: _searchButtonFocusNode,
+            onSelect: _toggleSearch,
+          ),
+        if (canSort)
+          TvDetailIconButton(
+            icon: Icons.comment_outlined,
+            tooltip: '评论',
+            debugLabel: 'tv-playlist-comments',
+            onSelect: () => _showCommentsSheet(context),
+          ),
+        if (canSort)
+          TvDetailIconButton(
+            icon: Icons.my_location,
+            tooltip: '定位正在播放',
+            debugLabel: 'tv-playlist-locate',
+            onSelect: _scrollToPlayingSong,
+          ),
+        if (canSort && !widget.isAlbum && !widget.isUserCreated)
+          TvDetailIconButton(
+            icon: Icons.auto_awesome,
+            tooltip: '相似歌单',
+            debugLabel: 'tv-playlist-similar',
+            onSelect: () => _showSimilarPlaylists(context),
+          ),
+        if (canSort)
+          M3ESortButton<PlaylistSongSort>(
+            glass: false,
+            tvToolbarStyle: true,
+            tooltip: '排序',
+            panelWidth: showTrackOrder ? 268 : 220,
+            icon: _sortAscending
+                ? Icons.arrow_upward_rounded
+                : Icons.arrow_downward_rounded,
+            current: _sortBy,
+            options: [
+              (value: PlaylistSongSort.time, label: widget.isAlbum ? '专辑顺序' : '歌单顺序'),
+              (value: PlaylistSongSort.title, label: '歌曲名称'),
+              (value: PlaylistSongSort.artist, label: '歌手名'),
+              (value: PlaylistSongSort.duration, label: '时长'),
+              (value: PlaylistSongSort.playCount, label: '播放次数'),
+              (value: PlaylistSongSort.lastPlayed, label: '最近播放'),
+            ],
+            onPicked: (value) {
+              setState(() {
+                _sortBy = value;
+                _sortAscending = (widget.isAlbum && value == PlaylistSongSort.time) ||
+                    !_descendingByDefault.contains(value);
+                _invalidateDisplaySongs();
+              });
+              _saveSortPreference();
+              _ensureSortData(_sortBy);
+            },
+            ascending: _sortAscending,
+            onDirectionChanged: (ascending) {
+              setState(() {
+                _sortAscending = ascending;
+                _invalidateDisplaySongs();
+              });
+              _saveSortPreference();
+            },
+          ),
+        if (_songs.isNotEmpty && _trackOrder == null && showCollect)
+          TvDetailIconButton(
+            icon: _isCollected ? Icons.favorite : Icons.favorite_border,
+            tooltip: _isCollected ? '取消收藏' : '收藏',
+            selected: _isCollected,
+            debugLabel: 'tv-playlist-collect',
+            onSelect: _isCollected ? _uncollectPlaylist : _collectPlaylist,
+          ),
+      ],
+    );
+  }
+
   /// 顶栏 SliverAppBar：背景/标题依赖连续渐变进度 [fade]（量化 60 档），
   /// 由 `ValueListenableBuilder<double>` 在跨档时局部重建——滚动中绝大多数
   /// 帧零重建；背景用主页同款 alpha 渐变（surface.withValues(alpha: t)），
@@ -1745,28 +2072,38 @@ class _PlaylistPageState extends State<PlaylistPage> {
         (widget.isUserCreated || widget.isDefaultFavorite) &&
         KugouApiClient().isLoggedIn && _songs.isNotEmpty;
     final bool glass = kLiquidGlassSupported && kLiquidGlassEnabled.value;
+    final bool tv = kTvBuild;
     return SliverAppBar(
-      expandedHeight: DetailPaneContent.headerHeight(context, 280),
+      primary: !tv,
+      toolbarHeight: tv ? 8 : kToolbarHeight,
+      expandedHeight: tv ? 8 : DetailPaneContent.headerHeight(context, 280),
       pinned: true,
+      automaticallyImplyLeading: false,
       // 玻璃模式：顶栏透明，滚动内容从栏下透出供玻璃按钮折射；
       // 背景图模式恒透明透出壁纸；其余走主页同款 surface alpha 渐变
-      // （不再 Color.lerp 中点发灰）。
-      backgroundColor: glass || useBackgroundImage
+      // （不再 Color.lerp 中点发灰）。TV 右栏使用紧凑透明工具条，不重复页头。
+      backgroundColor: tv
+          ? Colors.transparent
+          : glass || useBackgroundImage
           ? Colors.transparent
           : colorScheme.surface.withValues(alpha: fade),
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       // 保留完整头部（封面/渐变）：玻璃模式下它本身就是被折射的内容，
-      // 不能被顶栏遮罩替换掉。
-      flexibleSpace: _buildCachedFlexibleSpace(
-        context,
-        colorScheme,
-        textTheme,
-        displayPlaylist,
-        useBackgroundImage,
-      ),
-      leading: glassBackLeading(context),
-      actions: [
+      // 不能被顶栏遮罩替换掉。TV 页头已移到左栏主视觉，右栏不重复渲染。
+      flexibleSpace: tv
+          ? null
+          : _buildCachedFlexibleSpace(
+              context,
+              colorScheme,
+              textTheme,
+              displayPlaylist,
+              useBackgroundImage,
+            ),
+      leading: tv ? null : glassBackLeading(context),
+      // TV：顶栏按钮全部搬进左栏主视觉面板的工具栏，右栏不再保留顶栏操作，
+      // 避免左右两块顶栏各自维护焦点与点击路径。
+      actions: tv ? const <Widget>[] : [
         // 可选扩展：宿主注入的额外操作按钮（默认无）
         ...?PlaylistPage.extraAppBarActionsBuilder?.call(context),
         if (showTrackOrder)
@@ -1852,16 +2189,49 @@ class _PlaylistPageState extends State<PlaylistPage> {
           ),
       ],
       // pinned 后顶栏标题：与背景同一渐变进度连续淡入（主页同款口径）。
-      title: Opacity(
-        opacity: fade,
-        child: Text(
-          displayPlaylist.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-        ),
-      ),
+      // TV 标题已在左栏，右栏不再重复。
+      title: tv
+          ? null
+          : Opacity(
+              opacity: fade,
+              child: Text(
+                displayPlaylist.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
     );
+  }
+
+  /// 左栏元数据：创建者 · 歌曲数 · 总时长（不新增网络请求，全部来自当前状态）。
+  String _tvRailMetadata(Playlist displayPlaylist) {
+    final parts = <String>[];
+    final creator = displayPlaylist.creator?.trim();
+    if (creator != null && creator.isNotEmpty) parts.add(creator);
+    if (_isLoading) {
+      parts.add('加载中…');
+    } else if (_error != null && _songs.isEmpty) {
+      parts.add('暂不可用');
+    } else {
+      parts.add('${_songs.length} 首');
+      final total = _songs.fold(
+        Duration.zero,
+        (sum, song) => sum + song.duration,
+      );
+      if (total > Duration.zero) {
+        final hours = total.inHours;
+        final minutes = total.inMinutes.remainder(60);
+        parts.add(
+          hours > 0
+              ? '约 $hours 小时 $minutes 分'
+              : '约 ${total.inMinutes > 0 ? total.inMinutes : 1} 分钟',
+        );
+      }
+    }
+    return parts.join(' · ');
   }
 
   // ── flexibleSpace 实例缓存 ──

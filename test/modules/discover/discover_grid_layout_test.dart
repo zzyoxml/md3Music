@@ -188,6 +188,37 @@ void main() {
           [DiscoverSection.newAlbums, DiscoverSection.homeDiscover]);
     });
 
+    test('TV 单列布局：所有可见模块独占整行，每日推荐与新歌速递不同行', () {
+      final layout = computeTvDiscoverGridLayout(
+        visible: const [
+          DiscoverSection.personalFm,
+          DiscoverSection.daily,
+          DiscoverSection.newSongs,
+          DiscoverSection.newAlbums,
+          DiscoverSection.homeDiscover,
+        ],
+        width: 960,
+      );
+      expect(layout.bands.every((b) => b.isFull), isTrue);
+      expect(
+        layout.bands.map((b) => b.fullSection).toList(),
+        [
+          DiscoverSection.personalFm,
+          DiscoverSection.daily,
+          DiscoverSection.newSongs,
+          DiscoverSection.newAlbums,
+          DiscoverSection.homeDiscover,
+        ],
+      );
+      final dailyBand = layout.bands.indexWhere(
+        (b) => b.fullSection == DiscoverSection.daily,
+      );
+      final newSongsBand = layout.bands.indexWhere(
+        (b) => b.fullSection == DiscoverSection.newSongs,
+      );
+      expect(newSongsBand, dailyBand + 1);
+    });
+
     test('宽度变化只改像素，不改分带关系与相对顺序', () {
       const sizes = {
         DiscoverSection.personalFm: DiscoverSectionSize.full,

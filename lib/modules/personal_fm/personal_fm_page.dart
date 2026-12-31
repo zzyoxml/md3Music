@@ -499,8 +499,8 @@ class _PersonalFmPageState extends State<PersonalFmPage> {
         MediaQuery.orientationOf(context) == Orientation.landscape;
 
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '私人 FM',
         opaque: true,
         tabId: 'fm',
@@ -514,7 +514,7 @@ class _PersonalFmPageState extends State<PersonalFmPage> {
           padding: EdgeInsets.fromLTRB(
             AppSpacing.lg,
             // 液态玻璃：SingleChildScrollView 不自动消费 padding，顶部补顶栏高度。
-            AppSpacing.md + glassTopContentInset(context),
+            AppSpacing.md + (kTvBuild ? 0 : glassTopContentInset(context)),
             AppSpacing.lg,
             AppSpacing.lg + MediaQuery.paddingOf(context).bottom,
           ),

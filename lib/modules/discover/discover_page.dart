@@ -2,9 +2,11 @@ import '../../core/layout/page_layout.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/platform_capabilities.dart';
+import '../../core/services/device_memory_info.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRounding;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,11 +38,14 @@ import '../../services/kugou_api/kugou_models.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/glass/glass_top_mask.dart' show kGlassTopOverhang;
 import '../../widgets/song_list_item.dart';
+import '../../widgets/tv_discover_shelf.dart';
+import 'tv_discover_detail_frame.dart';
 import 'home_discover_refill.dart';
 import 'discover_skeleton.dart';
 import '../personal_fm/personal_fm_core.dart';
 import '../personal_fm/personal_fm_section.dart';
 import '../player/secondary_mini_player.dart';
+import '../player/full_player_route.dart' show openFullPlayer;
 import '../recognition/song_recognition_page.dart';
 import '../search/search_page.dart';
 import '../album/album_detail_page.dart';
@@ -164,6 +169,9 @@ class _DiscoverPageState extends State<DiscoverPage>
 
   void _prefetchSectionArtwork(Iterable<String?> urls) {
     if (!mounted) return;
+    // 低内存设备（总 RAM < 2GB 档位）关闭离屏封面预取：启动时只让视口内卡片
+    // 按需加载解码，避免各区块前 10 张（含屏外）一次性拉进解码缓存。
+    if (isLowMemoryDevice) return;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final maxPrefetchWidth =
         useDirectHighResolutionArtwork ? kPlayerArtworkHighResolution : 400;
@@ -338,15 +346,244 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// Launcher 化后网格仍按档位调用这个稳定闭包：整行档走完整内容，紧凑档
   /// （1×1 / 2×1 / 2×2）走轻量呈现，数据源相同、不新增请求。
   Widget _buildSection(DiscoverSection section) {
+    // tv: 整行区块统一走「复用 AlbumCard 的 9 + 1 货架」（概念卡槽位同样处理）；
+    // 5~8 等默认隐藏与排序仍由 sectionConfig 决定，只读顺序 / 显隐。
+    if (kTvBuild) return _buildTvSection(section);
     // 概念卡片槽位：每张卡是一个独立可自定义的条目，按档位走整行/紧凑呈现。
     if (isConceptCardSection(section)) {
       final size = _sectionConfig.sizeOf(section);
       return _buildConceptCardSlot(section, size);
     }
-    if (kTvBuild) return _buildSectionFull(section);
     final size = _sectionConfig.sizeOf(section);
     if (size == DiscoverSectionSize.full) return _buildSectionFull(section);
     return _buildSectionMini(section, size);
+  }
+
+  Widget _buildTvSection(DiscoverSection section) {
+    switch (section) {
+      case DiscoverSection.personalFm:
+        // 私人 FM 无对应二级页，保留现有独立卡片，不追加「查看全部」卡。
+        return _buildPersonalFmSection();
+      case DiscoverSection.daily:
+        return _buildTvSongShelf(
+          section: section,
+          title: '每日推荐',
+          selector: (_, kugou) => kugou.recommendSongs,
+          detailKey: _dailyMoreKey,
+          detailBuilder: (_) => const DailyRecommendDetailPage(),
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+        );
+      case DiscoverSection.homeDiscover:
+        return _buildTvSongShelf(
+          section: section,
+          title: '刷歌推荐',
+          selector: (_, kugou) => kugou.homeDiscoverSongs,
+          detailKey: _homeDiscoverMoreKey,
+          detailBuilder: (_) => const HomeDiscoverDetailPage(),
+          onPlay: (all, i) => _play(i),
+        );
+      case DiscoverSection.newSongs:
+        return _buildTvSongShelf(
+          section: section,
+          title: '新歌速递',
+          selector: (_, kugou) => kugou.newSongs,
+          detailKey: _newSongMoreKey,
+          detailBuilder: (_) => const NewSongDetailPage(),
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+        );
+      case DiscoverSection.conceptNewSong:
+        return _buildTvSongShelf(
+          section: section,
+          title: '概念新歌速递',
+          leadingIcon: Icons.auto_awesome,
+          selector: (_, kugou) => kugou.conceptNewSongs,
+          detailKey: _conceptNewSongMoreKey,
+          detailBuilder: (_) => const ConceptNewSongDetailPage(),
+          onPlay: (all, i) => context
+              .read<PlayerProvider>()
+              .playOnlinePlaylist(all, i),
+        );
+      case DiscoverSection.newAlbums:
+        return _buildTvAlbumShelf();
+      case DiscoverSection.discoveryCards:
+        return const SizedBox.shrink();
+      case DiscoverSection.conceptCard1 ||
+      DiscoverSection.conceptCard2 ||
+      DiscoverSection.conceptCard3 ||
+      DiscoverSection.conceptCard4 ||
+      DiscoverSection.conceptCard5 ||
+      DiscoverSection.conceptCard6 ||
+      DiscoverSection.conceptCard7 ||
+      DiscoverSection.conceptCard8 ||
+      DiscoverSection.conceptCard9 ||
+      DiscoverSection.conceptCard10:
+        return _buildTvConceptCardShelf(section);
+    }
+  }
+
+  /// TV 歌曲类区块货架：前 9 首映射为 [AlbumCard]，第 10 张为「查看全部」卡。
+  Widget _buildTvSongShelf({
+    required DiscoverSection section,
+    required String title,
+    required List<KugouSongDetail> Function(BuildContext, KugouProvider) selector,
+    required GlobalKey detailKey,
+    required WidgetBuilder detailBuilder,
+    required void Function(List<Song> all, int index) onPlay,
+    IconData? leadingIcon,
+  }) {
+    return Selector<KugouProvider, List<KugouSongDetail>>(
+      selector: selector,
+      builder: (context, details, _) {
+        final loading = _loadingSections.contains(section) && details.isEmpty;
+        if (loading) {
+          return DiscoverSectionFadeSwap(
+            title: title,
+            loading: true,
+            skeleton: const DiscoverSongCardsSkeleton(),
+            content: const SizedBox.shrink(),
+          );
+        }
+        final all = details.map((e) => e.toSong()).toList();
+        if (all.isEmpty) return const SizedBox.shrink();
+        final top = all.take(TvDiscoverShelf.maxContentCards).toList();
+        _prefetchSectionArtwork([for (final s in top) s.artworkUri]);
+        final items = <TvDiscoverShelfItem>[
+          for (var i = 0; i < top.length; i++)
+            TvDiscoverShelfItem(
+              album: Album(
+                id: 'tv-${section.name}-${top[i].id}-$i',
+                name: top[i].displayName,
+                artist: top[i].artist,
+                artworkUri: top[i].artworkUri,
+                songCount: 0,
+              ),
+              onTap: () => onPlay(all, i),
+              onDoubleSelect: () => openFullPlayer(context),
+              // tv: 卡片长按 / 菜单键提供显式收藏动作（不依赖触屏手势）。
+              onLongSelect: () => _toggleOnlineFavorite(top[i]),
+              onMenu: () => _toggleOnlineFavorite(top[i]),
+            ),
+        ];
+        return _SectionBlock(
+          title: title,
+          leadingIcon: leadingIcon,
+          child: TvDiscoverShelf(
+            regionKey: 'tv/discover-${section.name}',
+            items: items,
+            onViewAll: () => _openSectionDetail(
+              context,
+              detailKey,
+              detailBuilder,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// TV 新碟上架：专辑直接映射 [AlbumCard]；查看全部进入 [NewAlbumBrowsePage]。
+  Widget _buildTvAlbumShelf() {
+    return Selector<KugouProvider, List<KugouAlbumBrief>>(
+      selector: (_, provider) => provider.topAlbums,
+      builder: (context, briefs, _) {
+        final loading =
+            _loadingSections.contains(DiscoverSection.newAlbums) &&
+            briefs.isEmpty;
+        if (loading) {
+          return const DiscoverSectionFadeSwap(
+            title: '新碟上架',
+            loading: true,
+            skeleton: DiscoverSongCardsSkeleton(),
+            content: SizedBox.shrink(),
+          );
+        }
+        final albums = briefs.map((brief) => brief.toAlbum()).toList();
+        final top = albums.take(TvDiscoverShelf.maxContentCards).toList();
+        _prefetchSectionArtwork([for (final a in top) a.artworkUri]);
+        return _SectionBlock(
+          title: '新碟上架',
+          child: top.isEmpty
+              ? _buildInlineEmpty(context, '暂无新碟')
+              : TvDiscoverShelf(
+                  regionKey: 'tv/discover-newAlbums',
+                  items: [
+                    for (final album in top)
+                      TvDiscoverShelfItem(
+                        album: album,
+                        onTap: () => AdaptiveNav.openDetail(
+                          context,
+                          (_) => AlbumDetailPage(album: album),
+                        ),
+                      ),
+                  ],
+                  onViewAll: () => _openSectionDetail(
+                    context,
+                    _newAlbumMoreKey,
+                    (_) => const NewAlbumBrowsePage(),
+                  ),
+                ),
+        );
+      },
+    );
+  }
+
+  /// TV 概念卡片槽位：同样走 9 + 1 货架，查看全部进入该卡详情页。
+  Widget _buildTvConceptCardShelf(DiscoverSection slot) {
+    final index = conceptCardIndex(slot);
+    return Selector<KugouProvider, List<DiscoverCard>>(
+      selector: (_, kugou) => kugou.discoverCards,
+      builder: (context, cards, _) {
+        final loading =
+            _loadingSections.contains(DiscoverSection.discoveryCards) &&
+            cards.isEmpty;
+        if (loading) {
+          return const DiscoverSectionFadeSwap(
+            title: '概念卡片',
+            loading: true,
+            skeleton: DiscoverSongCardsSkeleton(),
+            content: SizedBox.shrink(),
+          );
+        }
+        if (index < 0 || index >= cards.length) return const SizedBox.shrink();
+        final card = cards[index];
+        final songs = card.songs.map((e) => e.toSong()).toList();
+        final top = songs.take(TvDiscoverShelf.maxContentCards).toList();
+        if (top.isEmpty) return const SizedBox.shrink();
+        return _SectionBlock(
+          title: card.title,
+          child: TvDiscoverShelf(
+            regionKey: 'tv/discover-${slot.name}',
+            items: [
+              for (var i = 0; i < top.length; i++)
+                TvDiscoverShelfItem(
+                  album: Album(
+                    id: 'tv-${slot.name}-${top[i].id}-$i',
+                    name: top[i].displayName,
+                    artist: top[i].artist,
+                    artworkUri: top[i].artworkUri,
+                    songCount: 0,
+                  ),
+                  onTap: () => context
+                      .read<PlayerProvider>()
+                      .playOnlinePlaylist(songs, i),
+                  onDoubleSelect: () => openFullPlayer(context),
+                  onLongSelect: () => _toggleOnlineFavorite(top[i]),
+                  onMenu: () => _toggleOnlineFavorite(top[i]),
+                ),
+            ],
+            onViewAll: () => _openSectionDetail(
+              context,
+              _conceptCardMoreKeys[slot]!,
+              (_) => DiscoverCardDetailPage(cardIndex: index),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Widget _buildSectionFull(DiscoverSection section) => switch (section) {
@@ -670,8 +907,9 @@ class _DiscoverPageState extends State<DiscoverPage>
       },
       child: Scaffold(
       // 液态玻璃：内容滚到顶栏下，顶栏渐变遮罩才有内容可透出。
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      // TV 主壳已有两层顶栏，不再重复挂页面标题行（去大字与多余顶部留白）。
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '发现',
         tabId: 'discover',
         scrollController: _scrollController,
@@ -681,7 +919,9 @@ class _DiscoverPageState extends State<DiscoverPage>
         // 有壁纸时顶栏完全透明，壁纸透出与页面主体透明度上下一致
         opaque: true,
         titleTrailing: _buildGreetingPill(colorScheme),
-        actions: [
+        // tv: 顶栏已有全局搜索入口，听歌识曲移到 TV 顶栏最右上角；发现页
+        // 不再保留自己的一排搜索 / 识曲按钮，避免重复入口。
+        actions: kTvBuild ? const <Widget>[] : [
           _buildActionIcon(
             icon: Icons.search,
             tooltip: '搜索',
@@ -743,6 +983,17 @@ class _DiscoverPageState extends State<DiscoverPage>
               builder: (context, dragging, _) => CustomScrollView(
               key: _carouselAutoPlay.viewportKey,
               controller: _scrollController,
+              // TV：货架按整行懒加载，Dpad 触底找下一行时会连续滚动几步；
+              // 放大缓存窗口，避免当前焦点所在货架在滚动过程中被回收导致失焦。
+              // 低内存设备（RAM < 2GB 档位）：非 TV 不留缓存窗口，只挂载视口内卡片；
+              // TV 保留约一个货架高度（400px）预挂载下一货架，保证遥控下键仍有焦点目标。
+              scrollCacheExtent: isLowMemoryDevice
+                  ? (kTvBuild
+                      ? const ScrollCacheExtent.pixels(400)
+                      : const ScrollCacheExtent.pixels(0))
+                  : (kTvBuild
+                      ? const ScrollCacheExtent.pixels(1600)
+                      : null),
               // 排序拖动/外形把手会话中禁掉 Scrollable 自带拖拽，避免主指针带滚页面；
               // 第二根手指由网格转成独立 ScrollPosition 拖拽，仍能正常滚动。
               physics: dragging
@@ -1253,12 +1504,23 @@ class _DiscoverPageState extends State<DiscoverPage>
   }
 
   Widget _buildPersonalFmSection() {
-    return PersonalFmSection(
+    final section = PersonalFmSection(
       coverShape: _sectionConfig.shapeOf(DiscoverSection.personalFm),
       coverRotation: _sectionConfig.rotationOf(DiscoverSection.personalFm),
       // FM 自带 16dp 内边距（槽位不再叠加）：矩形网格按同一 16dp 页边距收进，
       // 网格总宽度与 FM 卡片视觉对齐。
       horizontalInset: 16,
+    );
+    if (!kTvBuild) return section;
+    // tv: FM 卡片内含多个可聚焦控件（收藏/播放/档位/歌曲封面），必须作为
+    // 独立 DpadRegion，否则它们直接挂在发现页外层 tab 区域里：dpad 的
+    // 「同区域优先」会一直在 FM 控件与页尾「编辑」之间切换，永远不把焦点
+    // 交给下面嵌套的货架区域。独立成区后从 FM ↓ 出区即可进入货架。
+    return DpadRegion(
+      memoryKey: 'tv/discover-fm-card',
+      verticalEdge: DpadEdgeBehavior.leave,
+      horizontalEdge: DpadEdgeBehavior.leave,
+      child: section,
     );
   }
 
@@ -1350,8 +1612,10 @@ class _DiscoverPageState extends State<DiscoverPage>
   /// 而非 WithMask 的双倍：首行直接从遮罩渐隐区边缘开始，留白感减半，
   /// 仍不被顶栏压住。
   double get _glassTopInset =>
-      glassTopContentInset(context) +
-      (glassAppBarFloats() ? kGlassTopOverhang : 0);
+      kTvBuild
+          ? 0.0
+          : glassTopContentInset(context) +
+              (glassAppBarFloats() ? kGlassTopOverhang : 0);
 
   bool _sectionLoading(DiscoverSection section) =>
       _loadingSections.contains(section);
@@ -1910,103 +2174,153 @@ class _DailyRecommendDetailPageState extends State<DailyRecommendDetailPage> {
       listenable: kLiquidGlassEnabled,
       builder: (context, _) {
         final glass = glassAppBarFloats();
-        return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
-          // 与听书页同款 ScrollAwareAppBar：玻璃态透明栏体 + alpha 渐变遮罩
-          // （关掉 elevation 边界，遮罩无断层），返回键自动走玻璃圆钮；
-          // 非玻璃态恒不透明 surface。播放全部在右上角，空数据不渲染。
-          appBar: ScrollAwareAppBar(
-            title: '每日推荐',
-            opaque: true,
-            // 播放全部提到右上角：glass 开走 AppIconButton（正圆玻璃），
-            // 关掉回落 Material IconButton；数据为空时不渲染。
-            actions: [
-              Selector<KugouProvider, int>(
-                selector: (_, kugou) => kugou.recommendSongs.length,
-                builder: (context, count, _) {
-                  if (count == 0) return const SizedBox.shrink();
-                  return AppIconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: '播放全部',
-                    onPressed: () {
-                      final songs = context
-                          .read<KugouProvider>()
-                          .recommendSongs
-                          .map((e) => e.toSong())
-                          .toList();
-                      context
-                          .read<PlayerProvider>()
-                          .playOnlinePlaylist(songs, 0);
-                    },
+        final tv = kTvBuild;
+        final Widget body = _isLoading
+            ? _maybeTvDiscoverDetailFrame(
+                tv: tv,
+                title: '每日推荐',
+                kicker: '发现 · 每日推荐',
+                metadata: '加载中…',
+                songs: const [],
+                onPlayAll: null,
+                onShuffle: null,
+                child: const Center(child: M3ELoadingIndicator()),
+              )
+            : Selector<KugouProvider, List<KugouSongDetail>>(
+                selector: (_, kugou) => kugou.recommendSongs,
+                builder: (context, recommendSongs, _) {
+                  final songs =
+                      recommendSongs.map((e) => e.toSong()).toList();
+                  Widget wrapTv(Widget child, {bool empty = false}) {
+                    if (!tv) return child;
+                    final canPlay = !empty && songs.isNotEmpty;
+                    return TvDiscoverDetailFrame(
+                      title: '每日推荐',
+                      kicker: '发现 · 每日推荐',
+                      metadata: canPlay
+                          ? '每日更新 · ${songs.length} 首'
+                          : '每日推荐',
+                      songs: songs,
+                      onPlayAll: canPlay
+                          ? () => context
+                              .read<PlayerProvider>()
+                              .playOnlinePlaylist(songs, 0)
+                          : null,
+                      onShuffle: canPlay
+                          ? () {
+                              final shuffled = List<Song>.from(songs)
+                                ..shuffle();
+                              context
+                                  .read<PlayerProvider>()
+                                  .playOnlinePlaylist(shuffled, 0);
+                            }
+                          : null,
+                      child: child,
+                    );
+                  }
+                  if (songs.isEmpty) {
+                    return wrapTv(
+                      _buildInlineEmpty(context, '暂无数据'),
+                      empty: true,
+                    );
+                  }
+                  final hasCurrentSong =
+                      context.select<PlayerProvider, bool>(
+                    (player) => player.currentSong != null,
                   );
-                },
-              ),
-            ],
-          ),
-          body: ContentWidth(
-            child: SecondaryMiniPlayerHost(
-              // 与本页 AppBar 的 tabId 同源：宿主据此判断"标题左对齐 = 一级页面"，
-              // 一级页面既不随滚动收缩，也可按设置退回底部常驻条。
-              tabId: 'discover',
-              child: _isLoading
-                  ? const Center(child: M3ELoadingIndicator())
-                  : Selector<KugouProvider, List<KugouSongDetail>>(
-                      selector: (_, kugou) => kugou.recommendSongs,
-                      builder: (context, recommendSongs, _) {
-                        final songs =
-                            recommendSongs.map((e) => e.toSong()).toList();
-                        if (songs.isEmpty) {
-                          return _buildInlineEmpty(context, '暂无数据');
-                        }
-                        final hasCurrentSong =
-                            context.select<PlayerProvider, bool>(
-                          (player) => player.currentSong != null,
-                        );
-                        final miniPlayerInset =
-                            BottomChromeScope.playerContentBottomInsetOf(
-                          context,
-                          hasPlayer: hasCurrentSong &&
-                              !kTvBuild &&
-                              !isDesktopLayout(context),
-                        );
-                        return TvScrollRegion(
-                          memoryKey: 'tv/discover-daily-detail',
-                          horizontalEdge: DpadEdgeBehavior.leave,
-                          child: ListView.builder(
-                              padding: EdgeInsets.fromLTRB(
-                                AppSpacing.lg,
-                                // 留白 = 顶栏总高 + 遮罩 overhang，首行从
-                                // 遮罩完全透明处开始，不被半透明渐隐区压暗。
-                                glassTopContentInsetWithMask(context),
-                                AppSpacing.lg,
-                                AppSpacing.lg +
-                                    math.max(
-                                      MediaQuery.paddingOf(context).bottom,
-                                      miniPlayerInset,
-                                    ),
-                              ),
-                              itemCount: songs.length,
-                              itemBuilder: (context, index) {
-                                final song = songs[index];
-                                return SongListItem(
-                                  song: song,
-                                  // 详情页与歌单页一致：右侧给三点菜单；时长对
-                                  // 「挑几首听」没有参考价值，故用 favoriteAndMore。
-                                  trailingActions:
-                                      SongTrailingActions.favoriteAndMore,
-                                  onTap: () {
-                                    context
-                                        .read<PlayerProvider>()
-                                        .playOnlinePlaylist(songs, index);
-                                  },
-                                );
-                              },
+                  final miniPlayerInset =
+                      BottomChromeScope.playerContentBottomInsetOf(
+                    context,
+                    hasPlayer: hasCurrentSong &&
+                        !kTvBuild &&
+                        !isDesktopLayout(context),
+                  );
+                  final list = TvScrollRegion(
+                    memoryKey: 'tv/discover-daily-detail',
+                    horizontalEdge: DpadEdgeBehavior.leave,
+                    child: ListView.builder(
+                      padding: EdgeInsets.fromLTRB(
+                        AppSpacing.lg,
+                        // 留白 = 顶栏总高 + 遮罩 overhang，首行从
+                        // 遮罩完全透明处开始，不被半透明渐隐区压暗。
+                        tv
+                            ? AppSpacing.lg
+                            : glassTopContentInsetWithMask(context),
+                        AppSpacing.lg,
+                        AppSpacing.lg +
+                            math.max(
+                              MediaQuery.paddingOf(context).bottom,
+                              miniPlayerInset,
                             ),
-                          );
+                      ),
+                      itemCount: songs.length,
+                      itemBuilder: (context, index) {
+                        final song = songs[index];
+                        return SongListItem(
+                          song: song,
+                          // 详情页与歌单页一致：右侧给三点菜单；时长对
+                          // 「挑几首听」没有参考价值，故用 favoriteAndMore。
+                          trailingActions:
+                              SongTrailingActions.favoriteAndMore,
+                          onTap: () {
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(songs, index);
+                          },
+                        );
                       },
                     ),
-            ),
-          ),
+                  );
+                  return wrapTv(list);
+                },
+              );
+        final Widget content = tv
+            ? body
+            : ContentWidth(
+                child: SecondaryMiniPlayerHost(
+                  // 与本页 AppBar 的 tabId 同源：宿主据此判断"标题左对齐 = 一级页面"，
+                  // 一级页面既不随滚动收缩，也可按设置退回底部常驻条。
+                  tabId: 'discover',
+                  child: body,
+                ),
+              );
+        return Scaffold(
+          extendBodyBehindAppBar:
+              !tv && (glass || frostAppBarFloats(context)),
+          // 与听书页同款 ScrollAwareAppBar：玻璃态透明栏体 + alpha 渐变遮罩
+          // （关掉 elevation 边界，遮罩无断层），返回键自动走玻璃圆钮；
+          // 非玻璃态恒不透明 surface。TV 下整页改用左侧详情栏，不再保留右栏 AppBar。
+          appBar: tv
+              ? null
+              : ScrollAwareAppBar(
+                  title: '每日推荐',
+                  opaque: true,
+                  // 播放全部提到右上角：glass 开走 AppIconButton（正圆玻璃），
+                  // 关掉回落 Material IconButton；数据为空时不渲染。
+                  actions: [
+                    Selector<KugouProvider, int>(
+                      selector: (_, kugou) => kugou.recommendSongs.length,
+                      builder: (context, count, _) {
+                        if (count == 0) return const SizedBox.shrink();
+                        return AppIconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          tooltip: '播放全部',
+                          onPressed: () {
+                            final songs = context
+                                .read<KugouProvider>()
+                                .recommendSongs
+                                .map((e) => e.toSong())
+                                .toList();
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(songs, 0);
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
+          body: content,
         );
       },
     );
@@ -2181,6 +2495,17 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
     await refill.append();
   }
 
+  Future<void> _playShuffled() async {
+    final kugou = context.read<KugouProvider>();
+    final player = context.read<PlayerProvider>();
+    final songs = List<Song>.from(kugou.homeDiscoverSongsAsSongs)..shuffle();
+    if (songs.isEmpty) return;
+    await player.playOnlinePlaylist(songs, 0);
+    final refill = HomeDiscoverRefill.arm(kugou, player);
+    if (refill == null) return;
+    await refill.append();
+  }
+
   /// 列表尾部哨兵行：加载中转圈 / 还有更多时提示上滑 / 取完了说一声。
   /// 三态都留着是因为"还在转"和"到底了"不写清楚的话，用户会以为页面卡住。
   Widget _buildListFooter(BuildContext context) {
@@ -2239,40 +2564,63 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
       listenable: kLiquidGlassEnabled,
       builder: (context, _) {
         final glass = glassAppBarFloats();
+        final tv = kTvBuild;
         return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
+          extendBodyBehindAppBar:
+              !tv && (glass || frostAppBarFloats(context)),
           // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
-          appBar: ScrollAwareAppBar(
-            title: '刷歌推荐',
-            opaque: true,
-            // 播放全部提到右上角；点它仍走 _play(0)（装填补货器）。
-            actions: [
-              Selector<KugouProvider, int>(
-                selector: (_, kugou) => kugou.homeDiscoverSongs.length,
-                builder: (context, count, _) {
-                  if (count == 0) return const SizedBox.shrink();
-                  return AppIconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: '播放全部',
-                    onPressed: () => _play(0),
-                  );
-                },
-              ),
-            ],
-          ),
+          appBar: tv
+              ? null
+              : ScrollAwareAppBar(
+                  title: '刷歌推荐',
+                  opaque: true,
+                  // 播放全部提到右上角；点它仍走 _play(0)（装填补货器）。
+                  actions: [
+                    Selector<KugouProvider, int>(
+                      selector: (_, kugou) => kugou.homeDiscoverSongs.length,
+                      builder: (context, count, _) {
+                        if (count == 0) return const SizedBox.shrink();
+                        return AppIconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          tooltip: '播放全部',
+                          onPressed: () => _play(0),
+                        );
+                      },
+                    ),
+                  ],
+                ),
           body: ContentWidth(
+            maxWidth: tv ? double.infinity : AppLayout.maxContentWidth,
             child: SecondaryMiniPlayerHost(
               // 与本页 AppBar 的 tabId 同源：宿主据此判断"标题左对齐 = 一级页面"，
               // 一级页面既不随滚动收缩，也可按设置退回底部常驻条。
               tabId: 'discover',
               child: _isLoading
-                  ? const Center(child: M3ELoadingIndicator())
+                  ? _maybeTvDiscoverDetailFrame(
+                      tv: tv,
+                      title: '刷歌推荐',
+                      kicker: '发现 · 刷歌推荐',
+                      metadata: '加载中…',
+                      songs: const [],
+                      onPlayAll: null,
+                      onShuffle: null,
+                      child: const Center(child: M3ELoadingIndicator()),
+                    )
                   : Selector<KugouProvider, List<KugouSongDetail>>(
                       selector: (_, kugou) => kugou.homeDiscoverSongs,
                       builder: (context, details, _) {
                         final songs = details.map((e) => e.toSong()).toList();
                         if (songs.isEmpty) {
-                          return _buildInlineEmpty(context, '暂无数据');
+                          return _maybeTvDiscoverDetailFrame(
+                            tv: tv,
+                            title: '刷歌推荐',
+                            kicker: '发现 · 刷歌推荐',
+                            metadata: '刷歌推荐',
+                            songs: const [],
+                            onPlayAll: null,
+                            onShuffle: null,
+                            child: _buildInlineEmpty(context, '暂无数据'),
+                          );
                         }
                         final hasCurrentSong =
                             context.select<PlayerProvider, bool>(
@@ -2292,7 +2640,7 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
                               miniPlayerInset,
                             ).toDouble() +
                             AppSpacing.sm;
-                        return NotificationListener<ScrollNotification>(
+                        final content = NotificationListener<ScrollNotification>(
                           onNotification: _onListScroll,
                           child: TvScrollRegion(
                               memoryKey: 'tv/discover-home-detail',
@@ -2305,7 +2653,9 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
                                   AppSpacing.lg,
                                   // 留白 = 顶栏总高 + 遮罩 overhang，首行不被
                                   // 半透明渐隐区压暗。
-                                  glassTopContentInsetWithMask(context),
+                                  tv
+                                      ? AppSpacing.lg
+                                      : glassTopContentInsetWithMask(context),
                                   AppSpacing.lg,
                                   listBottomPadding,
                                 ),
@@ -2329,6 +2679,16 @@ class _HomeDiscoverDetailPageState extends State<HomeDiscoverDetailPage> {
                               ),
                             ),
                           );
+                        return _maybeTvDiscoverDetailFrame(
+                          tv: tv,
+                          title: '刷歌推荐',
+                          kicker: '发现 · 刷歌推荐',
+                          metadata: '连续推荐 · ${songs.length} 首',
+                          songs: songs,
+                          onPlayAll: () => _play(0),
+                          onShuffle: _playShuffled,
+                          child: content,
+                        );
                       },
                     ),
             ),
@@ -2486,6 +2846,7 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    final tv = kTvBuild;
     // 液态玻璃：顶栏浮在内容之上 + alpha 渐变遮罩，返回键与「播放全部」走
     // 正圆玻璃钮；开关翻转时本 builder 重建，形态同帧切换。
     return ListenableBuilder(
@@ -2493,42 +2854,55 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
+          extendBodyBehindAppBar:
+              !tv && (glass || frostAppBarFloats(context)),
           // 与听书页同款 ScrollAwareAppBar（遮罩无断层，返回键自动玻璃化）。
-          appBar: ScrollAwareAppBar(
-            title: '新歌速递',
-            opaque: true,
-            // 播放全部提到右上角，数据为空时不渲染。
-            actions: [
-              Selector<KugouProvider, int>(
-                selector: (_, kugou) => kugou.newSongs.length,
-                builder: (context, count, _) {
-                  if (count == 0) return const SizedBox.shrink();
-                  return AppIconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: '播放全部',
-                    onPressed: () {
-                      final songs = context
-                          .read<KugouProvider>()
-                          .newSongs
-                          .map((e) => e.toSong())
-                          .toList();
-                      context
-                          .read<PlayerProvider>()
-                          .playOnlinePlaylist(songs, 0);
-                    },
-                  );
-                },
-              ),
-            ],
-          ),
+          appBar: tv
+              ? null
+              : ScrollAwareAppBar(
+                  title: '新歌速递',
+                  opaque: true,
+                  // 播放全部提到右上角，数据为空时不渲染。
+                  actions: [
+                    Selector<KugouProvider, int>(
+                      selector: (_, kugou) => kugou.newSongs.length,
+                      builder: (context, count, _) {
+                        if (count == 0) return const SizedBox.shrink();
+                        return AppIconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          tooltip: '播放全部',
+                          onPressed: () {
+                            final songs = context
+                                .read<KugouProvider>()
+                                .newSongs
+                                .map((e) => e.toSong())
+                                .toList();
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(songs, 0);
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
           body: ContentWidth(
+            maxWidth: tv ? double.infinity : AppLayout.maxContentWidth,
             child: SecondaryMiniPlayerHost(
           // 与本页 AppBar 的 tabId 同源：宿主据此判断「标题左对齐 = 一级页面」，
           // 一级页面既不随滚动收缩，也可按设置退回底部常驻条。
           tabId: 'discover',
           child: _isLoading
-              ? const Center(child: M3ELoadingIndicator())
+              ? _maybeTvDiscoverDetailFrame(
+                  tv: tv,
+                  title: '新歌速递',
+                  kicker: '发现 · 新歌速递',
+                  metadata: '加载中…',
+                  songs: const [],
+                  onPlayAll: null,
+                  onShuffle: null,
+                  child: const Center(child: M3ELoadingIndicator()),
+                )
               : Selector<KugouProvider, List<KugouSongDetail>>(
                   selector: (_, kugou) => kugou.newSongs,
                   builder: (context, details, _) {
@@ -2537,7 +2911,7 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                       // 空态照排行榜详情页 [_RankSongPage]：图标 + 文案 + 重试，
                       // 重试必须 forceRefresh——空列表也可能是上一次请求成功但
                       // 真的返回了空，那时时间戳已被刷新，不绕 TTL 会原样再空一次。
-                      return Center(
+                      final empty = Center(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
@@ -2567,6 +2941,16 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                           ],
                         ),
                       );
+                      return _maybeTvDiscoverDetailFrame(
+                        tv: tv,
+                        title: '新歌速递',
+                        kicker: '发现 · 新歌速递',
+                        metadata: '新歌速递',
+                        songs: const [],
+                        onPlayAll: null,
+                        onShuffle: null,
+                        child: empty,
+                      );
                     }
                     final hasCurrentSong = context.select<PlayerProvider, bool>(
                       (player) => player.currentSong != null,
@@ -2578,7 +2962,7 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                               !kTvBuild &&
                               !isDesktopLayout(context),
                         );
-                    return Column(
+                    final list = Column(
                       children: [
                         Expanded(
                           child: TvScrollRegion(
@@ -2589,7 +2973,9 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                               padding: EdgeInsets.fromLTRB(
                                 AppSpacing.lg,
                                 // 顶部留白 = 顶栏总高 + 遮罩 overhang。
-                                glassTopContentInsetWithMask(context),
+                                tv
+                                    ? AppSpacing.lg
+                                    : glassTopContentInsetWithMask(context),
                                 AppSpacing.lg,
                                 AppSpacing.lg +
                                     math.max(
@@ -2619,6 +3005,23 @@ class _NewSongDetailPageState extends State<NewSongDetailPage> {
                           ),
                         ),
                       ],
+                    );
+                    return _maybeTvDiscoverDetailFrame(
+                      tv: tv,
+                      title: '新歌速递',
+                      kicker: '发现 · 新歌速递',
+                      metadata: '${songs.length} 首新歌',
+                      songs: songs,
+                      onPlayAll: () => context
+                          .read<PlayerProvider>()
+                          .playOnlinePlaylist(songs, 0),
+                      onShuffle: () {
+                        final shuffled = List<Song>.from(songs)..shuffle();
+                        context
+                            .read<PlayerProvider>()
+                            .playOnlinePlaylist(shuffled, 0);
+                      },
+                      child: list,
                     );
                   },
                 ),
@@ -2742,43 +3145,57 @@ class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
+    final tv = kTvBuild;
     return ListenableBuilder(
       listenable: kLiquidGlassEnabled,
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
-          appBar: ScrollAwareAppBar(
-            title: '概念新歌速递',
-            opaque: true,
-            actions: [
-              Selector<KugouProvider, int>(
-                selector: (_, kugou) => kugou.conceptNewSongs.length,
-                builder: (context, count, _) {
-                  if (count == 0) return const SizedBox.shrink();
-                  return AppIconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: '播放全部',
-                    onPressed: () {
-                      final songs = context
-                          .read<KugouProvider>()
-                          .conceptNewSongs
-                          .map((e) => e.toSong())
-                          .toList();
-                      context
-                          .read<PlayerProvider>()
-                          .playOnlinePlaylist(songs, 0);
-                    },
-                  );
-                },
-              ),
-            ],
-          ),
+          extendBodyBehindAppBar:
+              !tv && (glass || frostAppBarFloats(context)),
+          appBar: tv
+              ? null
+              : ScrollAwareAppBar(
+                  title: '概念新歌速递',
+                  opaque: true,
+                  actions: [
+                    Selector<KugouProvider, int>(
+                      selector: (_, kugou) => kugou.conceptNewSongs.length,
+                      builder: (context, count, _) {
+                        if (count == 0) return const SizedBox.shrink();
+                        return AppIconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          tooltip: '播放全部',
+                          onPressed: () {
+                            final songs = context
+                                .read<KugouProvider>()
+                                .conceptNewSongs
+                                .map((e) => e.toSong())
+                                .toList();
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(songs, 0);
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
           body: ContentWidth(
+            maxWidth: tv ? double.infinity : AppLayout.maxContentWidth,
             child: SecondaryMiniPlayerHost(
               tabId: 'discover',
               child: _isLoading
-                  ? const Center(child: M3ELoadingIndicator())
+                  ? _maybeTvDiscoverDetailFrame(
+                      tv: tv,
+                      title: '概念新歌速递',
+                      kicker: '发现 · 概念新歌速递',
+                      metadata: '加载中…',
+                      songs: const [],
+                      onPlayAll: null,
+                      onShuffle: null,
+                      child: const Center(child: M3ELoadingIndicator()),
+                    )
                   : Selector<KugouProvider, List<KugouSongDetail>>(
                       selector: (_, kugou) => kugou.conceptNewSongs,
                       builder: (context, details, _) {
@@ -2826,7 +3243,7 @@ class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
                               !kTvBuild &&
                               !isDesktopLayout(context),
                         );
-                        return Column(
+                        final list = Column(
                           children: [
                             Expanded(
                               child: TvScrollRegion(
@@ -2836,7 +3253,9 @@ class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
                                   controller: _scrollController,
                                   padding: EdgeInsets.fromLTRB(
                                     AppSpacing.lg,
-                                    glassTopContentInsetWithMask(context),
+                                    tv
+                                        ? AppSpacing.lg
+                                        : glassTopContentInsetWithMask(context),
                                     AppSpacing.lg,
                                     AppSpacing.lg +
                                         math.max(
@@ -2862,6 +3281,23 @@ class _ConceptNewSongDetailPageState extends State<ConceptNewSongDetailPage> {
                               ),
                             ),
                           ],
+                        );
+                        return _maybeTvDiscoverDetailFrame(
+                          tv: tv,
+                          title: '概念新歌速递',
+                          kicker: '发现 · 概念新歌速递',
+                          metadata: '概念新歌 · ${songs.length} 首',
+                          songs: songs,
+                          onPlayAll: () => context
+                              .read<PlayerProvider>()
+                              .playOnlinePlaylist(songs, 0),
+                          onShuffle: () {
+                            final shuffled = List<Song>.from(songs)..shuffle();
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(shuffled, 0);
+                          },
+                          child: list,
                         );
                       },
                     ),
@@ -2906,40 +3342,46 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
     final detailTitle = (detailCard?.title ?? '').trim().isEmpty
         ? '概念卡片'
         : detailCard!.title;
+    final tv = kTvBuild;
     return ListenableBuilder(
       listenable: kLiquidGlassEnabled,
       builder: (context, _) {
         final glass = glassAppBarFloats();
         return Scaffold(
-          extendBodyBehindAppBar: glass || frostAppBarFloats(context),
-          appBar: ScrollAwareAppBar(
-            title: detailTitle,
-            opaque: true,
-            actions: [
-              Selector<KugouProvider, List<DiscoverCard>>(
-                selector: (_, kugou) => kugou.discoverCards,
-                builder: (context, cards, _) {
-                  final card = widget.cardIndex >= 0 &&
-                          widget.cardIndex < cards.length
-                      ? cards[widget.cardIndex]
-                      : null;
-                  if (card == null) return const SizedBox.shrink();
-                  return AppIconButton(
-                    icon: const Icon(Icons.play_arrow),
-                    tooltip: '播放全部',
-                    onPressed: () {
-                      final songs = card.songs.map((e) => e.toSong()).toList();
-                      if (songs.isEmpty) return;
-                      context
-                          .read<PlayerProvider>()
-                          .playOnlinePlaylist(songs, 0);
-                    },
-                  );
-                },
-              ),
-            ],
-          ),
+          extendBodyBehindAppBar:
+              !tv && (glass || frostAppBarFloats(context)),
+          appBar: tv
+              ? null
+              : ScrollAwareAppBar(
+                  title: detailTitle,
+                  opaque: true,
+                  actions: [
+                    Selector<KugouProvider, List<DiscoverCard>>(
+                      selector: (_, kugou) => kugou.discoverCards,
+                      builder: (context, cards, _) {
+                        final card = widget.cardIndex >= 0 &&
+                                widget.cardIndex < cards.length
+                            ? cards[widget.cardIndex]
+                            : null;
+                        if (card == null) return const SizedBox.shrink();
+                        return AppIconButton(
+                          icon: const Icon(Icons.play_arrow),
+                          tooltip: '播放全部',
+                          onPressed: () {
+                            final songs =
+                                card.songs.map((e) => e.toSong()).toList();
+                            if (songs.isEmpty) return;
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(songs, 0);
+                          },
+                        );
+                      },
+                    ),
+                  ],
+                ),
           body: ContentWidth(
+            maxWidth: tv ? double.infinity : AppLayout.maxContentWidth,
             child: SecondaryMiniPlayerHost(
               tabId: 'discover',
               child: Selector<KugouProvider, List<DiscoverCard>>(
@@ -2950,7 +3392,7 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
                       ? cards[widget.cardIndex]
                       : null;
                   if (card == null) {
-                    return Center(
+                    final empty = Center(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
@@ -2968,6 +3410,16 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
                         ],
                       ),
                     );
+                    return _maybeTvDiscoverDetailFrame(
+                      tv: tv,
+                      title: detailTitle,
+                      kicker: '发现 · 概念卡片',
+                      metadata: '概念卡片',
+                      songs: const [],
+                      onPlayAll: null,
+                      onShuffle: null,
+                      child: empty,
+                    );
                   }
                   final songs = card.songs.map((e) => e.toSong()).toList();
                   final hasCurrentSong = context.select<PlayerProvider, bool>(
@@ -2980,7 +3432,7 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
                         !kTvBuild &&
                         !isDesktopLayout(context),
                   );
-                  return Column(
+                  final list = Column(
                     children: [
                       Expanded(
                         child: TvScrollRegion(
@@ -2989,7 +3441,9 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
                           child: ListView.builder(
                             padding: EdgeInsets.fromLTRB(
                               AppSpacing.lg,
-                              glassTopContentInsetWithMask(context),
+                              tv
+                                  ? AppSpacing.lg
+                                  : glassTopContentInsetWithMask(context),
                               AppSpacing.lg,
                               AppSpacing.lg +
                                   math.max(
@@ -3013,6 +3467,27 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
                       ),
                     ],
                   );
+                  return _maybeTvDiscoverDetailFrame(
+                    tv: tv,
+                    title: detailTitle,
+                    kicker: '发现 · 概念卡片',
+                    metadata: '概念推荐 · ${songs.length} 首',
+                    songs: songs,
+                    onPlayAll: songs.isEmpty
+                        ? null
+                        : () => context
+                            .read<PlayerProvider>()
+                            .playOnlinePlaylist(songs, 0),
+                    onShuffle: songs.isEmpty
+                        ? null
+                        : () {
+                            final shuffled = List<Song>.from(songs)..shuffle();
+                            context
+                                .read<PlayerProvider>()
+                                .playOnlinePlaylist(shuffled, 0);
+                          },
+                    child: list,
+                  );
                 },
               ),
             ),
@@ -3021,6 +3496,29 @@ class _DiscoverCardDetailPageState extends State<DiscoverCardDetailPage> {
       },
     );
   }
+}
+
+/// TV 发现页详情的左栏外框包装；非 TV 构建原样返回 child。
+Widget _maybeTvDiscoverDetailFrame({
+  required bool tv,
+  required String title,
+  required String kicker,
+  required String metadata,
+  required List<Song> songs,
+  required VoidCallback? onPlayAll,
+  required VoidCallback? onShuffle,
+  required Widget child,
+}) {
+  if (!tv) return child;
+  return TvDiscoverDetailFrame(
+    title: title,
+    kicker: kicker,
+    metadata: metadata,
+    songs: songs,
+    onPlayAll: onPlayAll,
+    onShuffle: onShuffle,
+    child: child,
+  );
 }
 
 /// 发现页内的行内空态（区块级 / 详情页级共用一套规格）。

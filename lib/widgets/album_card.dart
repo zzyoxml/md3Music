@@ -19,18 +19,30 @@ class AlbumCard extends StatelessWidget {
   ///   `widget.album.id` 同源。
   final String? heroTag;
 
+  /// tv: 遥控 OK 长按 / 长按选中时的上下文动作（收藏等）。
+  final VoidCallback? onLongSelect;
+
+  /// tv: 遥控连按两次 OK / 指针双击歌曲卡时的二级动作（直接进入播放器）。
+  final VoidCallback? onDoubleSelect;
+
   /// 与 [heroTag] 搭配的封面圆角。卡片外层 ClipRRect(16) 圆整卡四角，封面区
   /// 只占卡片上部——其可见圆角仅上两角，故默认值是「上圆角 16、下 0」。
   final BorderRadius heroRadius;
+
+  /// tv: 作为所在横向带的入口项（货架首卡置 true，进入带时优先落首张）。
+  final bool tvEntry;
 
   const AlbumCard({
     super.key,
     required this.album,
     this.onTap,
+    this.onLongSelect,
+    this.onDoubleSelect,
     this.heroTag,
     this.heroRadius = const BorderRadius.vertical(
       top: Radius.circular(AppRadius.lg),
     ),
+    this.tvEntry = false,
   });
 
   @override
@@ -76,6 +88,9 @@ class AlbumCard extends StatelessWidget {
     // 刻意不带缩放特效：焦点缩放会让 PlaylistCoverHero 从放大后的矩形起飞。
     return TvCardFocus(
       onSelect: onTap,
+      onLongSelect: onLongSelect,
+      onDoubleSelect: onDoubleSelect,
+      entry: tvEntry,
       debugLabel: 'album-card',
       child: card,
     );

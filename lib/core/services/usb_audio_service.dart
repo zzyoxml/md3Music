@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../build_flags.dart';
+
 /// USB 独占输出服务：封装原生 MethodChannel "com.md3music.md3music/usb_audio"。
 ///
 /// 提供：
@@ -58,7 +60,9 @@ class UsbAudioService {
   /// 最近一次事件/查询到的状态。
   Map<String, dynamic> get lastStatus => _lastStatus;
 
-  bool get _isAndroid => defaultTargetPlatform == TargetPlatform.android;
+  // tv: TV 版未注册 usb_audio 原生通道，按非 Android 跳过，避免启动即报 MissingPluginException。
+  bool get _isAndroid =>
+      !kTvBuild && defaultTargetPlatform == TargetPlatform.android;
 
   /// 订阅原生事件 + 启动时主动查一次（幂等）。App 启动时调用一次。
   void init() {

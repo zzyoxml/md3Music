@@ -1,3 +1,4 @@
+import 'package:dpad/dpad.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/build_flags.dart';
@@ -30,6 +31,7 @@ class AMTransportControls extends StatefulWidget {
     this.skipIconColor = Colors.white,
     this.morphDuration = const Duration(milliseconds: 280),
     this.skipMorphDuration = kSkipMorphDuration,
+    this.autofocusPlay = false,
   });
 
   /// 当前是否正在播放：true 显示暂停形态，false 显示播放形态。
@@ -56,6 +58,9 @@ class AMTransportControls extends StatefulWidget {
 
   /// 上一曲 / 下一曲切歌动画时长（参考视频 38 帧 @60fps ≈ 633ms）。
   final Duration skipMorphDuration;
+
+  /// tv: 首帧把焦点交给中央播放键（一次性门控由调用方负责，同 MD3ETransportRow）。
+  final bool autofocusPlay;
 
   @override
   State<AMTransportControls> createState() => _AMTransportControlsState();
@@ -163,22 +168,45 @@ class _AMTransportControlsState extends State<AMTransportControls>
           SizedBox(width: widget.spacing),
           // 中央按钮：实心双轨形变。PlayPauseMorphIcon 内部自驱动
           // （isPlaying 翻转时前进/倒放），无需外部控制器。
-          IconButton(
-            tooltip: widget.isPlaying ? '暂停' : '播放',
-            iconSize: widget.playIconSize,
-            // tv: 播放键用本组件自持的节点（非 TV 构建传 null，IconButton 自建）。
-            focusNode: _tvPlayFocusNode,
-            onPressed: widget.onPlayPause,
-            style: IconButton.styleFrom(
-              foregroundColor: widget.playIconColor,
+          // tv: 遥控构建下由 DpadFocusable 单停点接 OK，并承接首焦点锚点。
+          if (kTvBuild)
+            DpadFocusable(
+              autofocus: widget.autofocusPlay,
+              focusNode: _tvPlayFocusNode,
+              debugLabel: 'tv/am-transport-play',
+              onSelect: widget.onPlayPause,
+              child: IconButton(
+                tooltip: widget.isPlaying ? '暂停' : '播放',
+                iconSize: widget.playIconSize,
+                onPressed: widget.onPlayPause,
+                style: IconButton.styleFrom(
+                  foregroundColor: widget.playIconColor,
+                ),
+                icon: PlayPauseMorphIcon(
+                  isPlaying: widget.isPlaying,
+                  size: widget.playIconSize,
+                  color: widget.playIconColor,
+                  duration: widget.morphDuration,
+                ),
+              ),
+            )
+          else
+            IconButton(
+              tooltip: widget.isPlaying ? '暂停' : '播放',
+              iconSize: widget.playIconSize,
+              // tv: 播放键用本组件自持的节点（非 TV 构建传 null，IconButton 自建）。
+              focusNode: _tvPlayFocusNode,
+              onPressed: widget.onPlayPause,
+              style: IconButton.styleFrom(
+                foregroundColor: widget.playIconColor,
+              ),
+              icon: PlayPauseMorphIcon(
+                isPlaying: widget.isPlaying,
+                size: widget.playIconSize,
+                color: widget.playIconColor,
+                duration: widget.morphDuration,
+              ),
             ),
-            icon: PlayPauseMorphIcon(
-              isPlaying: widget.isPlaying,
-              size: widget.playIconSize,
-              color: widget.playIconColor,
-              duration: widget.morphDuration,
-            ),
-          ),
           SizedBox(width: widget.spacing),
           IconButton(
             tooltip: '下一首',

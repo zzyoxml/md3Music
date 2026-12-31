@@ -72,6 +72,24 @@ class TvNavFocusBridge {
   /// 当前是否有已登记的导航项节点（诊断用）。
   bool get hasNodes => _nodes.isNotEmpty;
 
+  /// 主壳层注册的「返回键回落 navbar」处理器（由 `_MainLayoutState` 持有）。
+  /// 根应用 `_handleTvBack` 在根 Navigator 无可 pop 时咨询它，避免依赖
+  /// `_MainLayoutState` 的私有状态。
+  bool Function()? _rootBackFocusHandler;
+
+  void registerRootBackFocusHandler(bool Function() handler) {
+    _rootBackFocusHandler = handler;
+  }
+
+  void unregisterRootBackFocusHandler(bool Function() handler) {
+    if (identical(_rootBackFocusHandler, handler)) {
+      _rootBackFocusHandler = null;
+    }
+  }
+
+  /// 返回键是否能先回落焦点到 navbar；返回 true 表示已消费。
+  bool focusNavOnRootBack() => _rootBackFocusHandler?.call() ?? false;
+
   /// 第 [index] 个导航项的焦点节点（未登记返回 null）。
   ///
   /// 用途：切 tab / 首帧的焦点归还（见 `ResponsiveShell` 的

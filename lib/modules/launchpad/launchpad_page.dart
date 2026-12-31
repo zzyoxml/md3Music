@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/build_flags.dart';
 import '../../core/layout/page_layout.dart';
+import '../../core/remote/tv_card_focus.dart';
 import '../../core/layout/responsive_layout.dart' show gridColumnsForWidth;
 import '../../core/theme/app_dimens.dart';
 import '../../providers/tab_config_provider.dart';
@@ -127,9 +129,37 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
     final sideGutter =
         (windowWidth - ContentWidth.resolveWidth(context, windowWidth)) / 2;
 
+    final Widget bodyContent = ContentWidth(
+      child: CustomScrollView(
+        slivers: [
+          // 液态玻璃：让出顶栏高度（CustomScrollView 不自动消费 padding）。
+          // TV 无大标题栏时留右上角「编辑固定项」按钮位（56px）。
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: kTvBuild ? 56 : glassTopContentInset(context),
+            ),
+          ),
+          if (unpinned.isNotEmpty) ...[
+            _buildSectionHeader('未固定', unpinned.length, first: true),
+            _buildGrid(tabConfig, unpinned, minColumns),
+          ],
+          if (pinned.isNotEmpty) ...[
+            _buildSectionHeader('已固定', pinned.length, first: unpinned.isEmpty),
+            _buildGrid(tabConfig, pinned, minColumns),
+          ],
+          // 玻璃模式下底部还要让出悬浮 Dock 与悬浮播放器（取较大者）。
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: glassBottomContentInset(context, min: 88),
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: 'LaunchPad',
         tabId: 'launchpad',
         opaque: true,
@@ -147,30 +177,28 @@ class _LaunchPadPageState extends State<LaunchPadPage> {
           ),
         ],
       ),
-      body: ContentWidth(
-        child: CustomScrollView(
-          slivers: [
-            // 液态玻璃：让出顶栏高度（CustomScrollView 不自动消费 padding）。
-            SliverToBoxAdapter(
-              child: SizedBox(height: glassTopContentInset(context)),
-            ),
-            if (unpinned.isNotEmpty) ...[
-              _buildSectionHeader('未固定', unpinned.length, first: true),
-              _buildGrid(tabConfig, unpinned, minColumns),
-            ],
-            if (pinned.isNotEmpty) ...[
-              _buildSectionHeader('已固定', pinned.length, first: unpinned.isEmpty),
-              _buildGrid(tabConfig, pinned, minColumns),
-            ],
-            // 玻璃模式下底部还要让出悬浮 Dock 与悬浮播放器（取较大者）。
-            SliverToBoxAdapter(
-              child: SizedBox(
-                height: glassBottomContentInset(context, min: 88),
-              ),
-            ),
-          ],
-        ),
-      ),
+      body: kTvBuild
+          // TV 去大标题行后把「编辑固定项」单独留在右上角，仍可遥控聚焦打开管理面板。
+          ? Stack(
+              children: [
+                bodyContent,
+                Positioned(
+                  top: 6,
+                  right: sideGutter + AppSpacing.lg,
+                  child: TvCardFocus(
+                    onSelect: _showEditSheet,
+                    debugLabel: 'launchpad-edit',
+                    semanticLabel: '编辑固定项',
+                    child: AppIconButton(
+                      icon: const Icon(Icons.edit_outlined),
+                      tooltip: '编辑固定项',
+                      onPressed: _showEditSheet,
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : bodyContent,
     );
   }
 

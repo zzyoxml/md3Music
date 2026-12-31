@@ -128,6 +128,9 @@ import 'dlna_cast_sheet.dart';
 import 'full_player_route.dart';
 import 'lyric_flight_batcher.dart';
 import 'playback_center_sheet.dart';
+import 'tv_player_edge_gestures.dart';
+import 'tv_player_routes.dart';
+import 'tv_player_stage.dart';
 import 'player_blacklist_section.dart';
 // 只引入形变槽位：PlayerCoverSlot 内部转发到 player_cover_morph.dart 的登记簿，
 // 本文件不直接用登记簿或纯函数，少引一个包就少一条 unused_import。
@@ -1725,6 +1728,12 @@ class _FullPlayerState extends State<FullPlayer>
     kPlayerZenImmersiveActive.value = false;
     applyImmersiveForOrientation();
     _syncLandscapeImmersiveFlag();
+    // tv: Zen 进入时释放了焦点，退出后把焦点交还中央播放键（避免焦点留在路由 scope）。
+    if (kTvBuild) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) tvPlayerTryFocusPlay();
+      });
+    }
   }
 
   /// Windows F11：播放页在场且在最上层时切换 Zen，返回 true 表示消费了本次按键。
@@ -2516,8 +2525,8 @@ class _FullPlayerState extends State<FullPlayer>
                   lyricDoubleTap,
                 ),
               ),
-              // tv: 键位提示条——焦点落在带遥控语义的控件上时，于画面下沿提示按键。
-              // TvHintBar 自身是 Align(bottomCenter)+SafeArea，只需放在 Stack 最后一位。
+              // tv: 键位提示条——焦点落在带遥控语义的控件上时，于画面上沿提示按键。
+              // TvHintBar 自身是 Align(topCenter)+SafeArea，只需放在 Stack 最后一位。
               if (kTvBuild) const TvHintBar(),
               // Windows 窗口模式 Zen：顶栏折叠后唯一拖动区消失，贴顶补一条
               // 透明 startDrag 带（不参与布局，不影响 ZenFade 折叠后的居中）。
@@ -2679,6 +2688,14 @@ class _FullPlayerState extends State<FullPlayer>
     ColorScheme colorScheme,
     bool lyricDoubleTap,
   ) {
+    if (kTvBuild) {
+      return _buildTvReferenceLayout(
+        playerProvider,
+        currentSong,
+        colorScheme,
+        lyricDoubleTap,
+      );
+    }
     // 横屏/竖屏 edgeToEdge 模式：底部需要额外 padding 避免被导航栏遮挡
     final bottomPadding = MediaQuery.of(context).viewPadding.bottom + 8;
     // 横屏 + 写真背景开启时，写真已铺满全屏作为背景，隐藏左侧封面避免视觉重复。
@@ -3102,6 +3119,14 @@ class _FullPlayerState extends State<FullPlayer>
     ColorScheme colorScheme,
     bool lyricDoubleTap,
   ) {
+    if (kTvBuild) {
+      return _buildTvReferenceLayout(
+        playerProvider,
+        currentSong,
+        colorScheme,
+        lyricDoubleTap,
+      );
+    }
     // 横屏/竖屏 edgeToEdge 模式：底部需要额外 padding 避免被导航栏遮挡
     final bottomPadding = MediaQuery.of(context).viewPadding.bottom + 8;
     // 横屏 + 写真背景开启时，写真已铺满全屏作为背景，隐藏左侧封面避免视觉重复。
@@ -3497,6 +3522,416 @@ class _FullPlayerState extends State<FullPlayer>
           ),
         ),
       ),
+    );
+  }
+
+  /// tv: 播放页参考 UI（am_atv）：封面 + 歌词主舞台、顶部只留返回 / 音质药丸、
+  /// 底部浮现控制条（进度尺 + 词/译 / 模式 / 传输 / 歌词 / 队列 / 收藏 / 更多）。
+  /// 本仓库专属功能通过顶栏 / 更多 / 队列覆盖层承接，业务仍走现有方法。
+  Widget _buildTvReferenceLayout(
+    PlayerProvider playerProvider,
+    dynamic currentSong,
+    ColorScheme colorScheme,
+    bool lyricDoubleTap,
+  ) {
+    final song = currentSong as Song;
+    final isOnline = song.isOnline;
+    final canFavorite = song.supportsLibraryWrite;
+    final isFavorited = canFavorite &&
+        (isOnline
+            ? context.watch<FavoritesProvider>().isFavorite(song.id)
+            : context.watch<LocalFavoritesProvider>().isFavorite(song.id));
+    final stage = TvPlayerStage(
+      colorScheme: colorScheme,
+      zenMode: _zenMode,
+      topBar: _buildTvTopBar(playerProvider, colorScheme),
+      coverColumn: _buildTvCoverColumn(
+        playerProvider,
+        currentSong,
+        colorScheme,
+      ),
+      lyrics: _buildTvLyrics(
+        playerProvider,
+        currentSong,
+        colorScheme,
+        lyricDoubleTap,
+      ),
+      seekBar: _buildTvSeekBar(playerProvider, colorScheme),
+      leftControls: _buildTvLeftControls(playerProvider, colorScheme),
+      transport: MD3ETransportRow(
+        isPlaying: playerProvider.isPlaying,
+        sideButtonSize: 44,
+        playButtonSize: 60,
+        spacing: 8,
+        // tv: 首焦点锚点只给中央播放键一次（见 _tvAutofocusDone）。
+        autofocusPlay: kTvBuild && !_tvAutofocusDone,
+        onPrevious: () {
+          AppHaptics.click(HapticCategory.transport);
+          playerProvider.previous();
+        },
+        onPlayPause: () {
+          AppHaptics.click(HapticCategory.transport);
+          if (playerProvider.isPlaying) {
+            playerProvider.pause();
+          } else {
+            playerProvider.resume();
+          }
+        },
+        onNext: () {
+          AppHaptics.click(HapticCategory.transport);
+          playerProvider.next();
+        },
+      ),
+      rightControls: _buildTvRightControls(
+        playerProvider,
+        song,
+        colorScheme,
+        canFavorite: canFavorite,
+        isFavorited: isFavorited,
+      ),
+    );
+    return TvPlayerEdgeGestures(
+      zenMode: _zenMode,
+      onEnterZen: () => _enterZenMode(),
+      onExitZen: () => _exitZenMode(wave: true),
+      onEnterMv: () => _openTvMvPage(),
+      onOpenPlaylist: () => _openTvPlaylistPage(),
+      child: stage,
+    );
+  }
+
+  /// TV：从播放页整页推入 MV（右缘二次确认或更多菜单显式入口）。
+  Future<void> _openTvMvPage({Song? song}) async {
+    final target = song ?? context.read<PlayerProvider>().currentSong;
+    if (target == null) return;
+    if (!target.isOnline || target.isCloud) {
+      showToast('该歌曲暂无 MV');
+      return;
+    }
+    final nav = _pageNavigator(context);
+    if (nav == null) return;
+    final focus = FocusManager.instance.primaryFocus;
+    TvHintBarScope.clear();
+    await nav.push(buildTvMvPushRoute(song: target));
+    if (!mounted) return;
+    if (focus != null && focus.canRequestFocus) focus.requestFocus();
+  }
+
+  /// TV：下缘 / 底部「播放列表」按钮进入播放列表（固定背景 + 前景 UI 变化，封面流）。
+  Future<void> _openTvPlaylistPage() async {
+    final player = context.read<PlayerProvider>();
+    if (player.playlist.isEmpty) {
+      showToast('播放队列为空');
+      return;
+    }
+    final nav = _pageNavigator(context);
+    if (nav == null) return;
+    final focus = FocusManager.instance.primaryFocus;
+    TvHintBarScope.clear();
+    await nav.push(
+      buildTvPlaylistPushRoute(backgroundBuilder: _buildTvPlaylistBackdrop),
+    );
+    if (!mounted) return;
+    if (focus != null && focus.canRequestFocus) focus.requestFocus();
+  }
+
+  /// 播放列表页背景：复用 MD 播放页原有背景层（主题表面 + 可选歌手写真 / 频谱），
+  /// 不铺歌曲封面，也不退回一次性纯色快照。
+  Widget _buildTvPlaylistBackdrop(BuildContext context) {
+    final player = context.watch<PlayerProvider>();
+    final theme = context.watch<ThemeProvider>();
+    final cs = Theme.of(context).colorScheme;
+    final song = player.currentSong;
+    return ColoredBox(
+      color: cs.surface,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (song != null && theme.useArtistPhotoBackground && song.isOnline)
+            ArtistPhotoBackground(hash: song.id),
+          if (_spectrumEnabled && _spectrumStyle == 2)
+            SpectrumBackground(
+              color: cs.primary,
+              opacity: _spectrumBgOpacity,
+              heightRatio: _spectrumBgHeight,
+              visible: player.isPlaying,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTvTopBar(PlayerProvider playerProvider, ColorScheme colorScheme) {
+    final listen = listenTogetherTopBarSegment(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 6),
+      child: Row(
+        children: [
+          TvPlayerPill(
+            icon: Icons.arrow_back,
+            label: '返回',
+            debugLabel: 'tv/player-top-back',
+            hint: '收起播放页',
+            onSelect: () {
+              if (_exitPlaylistEditModeIfActive()) return;
+              _collapseByButton();
+            },
+          ),
+          const Spacer(),
+          TvPlayerPill(
+            icon: Icons.music_note,
+            label: playerProvider.currentQualityLabel,
+            debugLabel: 'tv/player-quality',
+            hint: 'OK 播放与输出（投屏/输出/音量/音质）· 长按音量',
+            onSelect: () => showPlaybackCenterSheet(context),
+            onLongSelect: () => _showVolumeDialog(playerProvider),
+          ),
+          ValueListenableBuilder<Duration?>(
+            valueListenable: playerProvider.sleepTimerRemainingNotifier,
+            builder: (context, remaining, _) {
+              final seg = sleepTimerTopBarSegment(
+                remaining: remaining,
+                mode: playerProvider.sleepTimerMode,
+                onTap: () {},
+              );
+              if (seg == null) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: TvPlayerPill(
+                  icon: seg.icon,
+                  label: seg.label,
+                  debugLabel: 'tv/player-sleep',
+                  hint: '定时关闭',
+                  onSelect: () => showSleepTimerSheet(
+                    context: context,
+                    player: playerProvider,
+                  ),
+                ),
+              );
+            },
+          ),
+          if (listen != null)
+            Padding(
+              padding: const EdgeInsets.only(left: 8),
+              child: TvPlayerPill(
+                icon: listen.icon,
+                label: listen.label,
+                debugLabel: 'tv/player-listen-together',
+                hint: 'OK 一起听房间 · 菜单 房间聊天',
+                onSelect: listen.onTap,
+                onLongSelect: listen.onLongPress,
+                onMenu: listen.onLongPress,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTvCoverColumn(
+    PlayerProvider playerProvider,
+    dynamic currentSong,
+    ColorScheme colorScheme,
+  ) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = math.min(
+          constraints.maxWidth,
+          math.max(120.0, constraints.maxHeight - 72),
+        );
+        return Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox.square(
+              dimension: size,
+              child: _wrapArtworkZenPress(
+                child: _buildCoverPagerOrStatic(
+                  currentSong,
+                  colorScheme,
+                  side: size,
+                  iconSize: 42,
+                  isPlaying: playerProvider.isPlaying,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _buildTitleBlockMorph(
+              playerProvider,
+              currentSong,
+              colorScheme,
+              alignment: CrossAxisAlignment.center,
+              dense: true,
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildTvLyrics(
+    PlayerProvider playerProvider,
+    dynamic currentSong,
+    ColorScheme colorScheme,
+    bool lyricDoubleTap,
+  ) {
+    if (_isLoadingLyrics) {
+      return Center(
+        child: M3ELoadingIndicator(color: colorScheme.primary),
+      );
+    }
+    return RepaintBoundary(
+      child: LyricsView(
+        lyrics: _lyrics,
+        parsedLyrics: _lyricMetadata,
+        position: Duration.zero,
+        positionListenable: playerProvider.positionNotifier,
+        adaptPosition: (position) =>
+            _adjustedLyricPosition(position, currentSong),
+        doubleTapToJump: lyricDoubleTap,
+        onSeek: (duration) => _seekToLyric(duration),
+      ),
+    );
+  }
+
+  Widget _buildTvSeekBar(
+    PlayerProvider playerProvider,
+    ColorScheme colorScheme,
+  ) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        playerProvider,
+        kSeekBarWaveEnabled,
+        playerProvider.crossfadeActiveNotifier,
+        playerProvider.automixHintNotifier,
+        playerProvider.accompanyActiveNotifier,
+        playerProvider.accompanyLoadingNotifier,
+      ]),
+      builder: (context, _) => _buildProgressBar(
+        playerProvider,
+        playerProvider.position,
+        playerProvider.duration ?? Duration.zero,
+        colorScheme,
+      ),
+    );
+  }
+
+  Widget _buildTvLeftControls(
+    PlayerProvider playerProvider,
+    ColorScheme colorScheme,
+  ) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListenableBuilder(
+          listenable: Md3LyricPreferences.instance,
+          builder: (context, _) {
+            final prefs = Md3LyricPreferences.instance;
+            final on = prefs.showAuxiliary;
+            return TvPlayerPill(
+              icon: prefs.displayMode == Md3LyricDisplayMode.roma
+                  ? Icons.abc
+                  : Icons.translate,
+              label: '词 / 译',
+              selected: on,
+              debugLabel: 'tv/player-aux-toggle',
+              hint: 'OK 切换翻译 / 罗马音 · 长按歌词显示设置',
+              onSelect: () {
+                if (!_hasTranslation && !_hasRoma) {
+                  showToast('当前歌曲暂无翻译 / 罗马音');
+                  return;
+                }
+                prefs.setShowAuxiliary(!on);
+              },
+              onLongSelect: () => _showLyricPreferencesSheet(context),
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+        TvPlayerRoundButton(
+          icon: _playModeIcon(
+            playerProvider.shuffleEnabled,
+            playerProvider.loopMode,
+            playerProvider.heartbeatEnabled,
+          ),
+          semanticLabel: '播放模式',
+          selected: !_isDefaultPlayMode(playerProvider),
+          debugLabel: 'tv/player-mode',
+          hint: 'OK 循环切换 · 菜单 直接选择',
+          onSelect: () {
+            AppHaptics.tick(HapticCategory.transport);
+            playerProvider.cyclePlayMode();
+          },
+          onMenu: () => showPlayModePickerSheet(
+            context: context,
+            currentMode: playerProvider.currentPlayMode,
+            onSelected: playerProvider.selectPlayMode,
+          ),
+          onLongSelect: () => showPlayModePickerSheet(
+            context: context,
+            currentMode: playerProvider.currentPlayMode,
+            onSelected: playerProvider.selectPlayMode,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTvRightControls(
+    PlayerProvider playerProvider,
+    Song song,
+    ColorScheme colorScheme, {
+    required bool canFavorite,
+    required bool isFavorited,
+  }) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TvPlayerPill(
+          icon: Icons.lyrics_outlined,
+          label: '歌词',
+          debugLabel: 'tv/player-lyrics-settings',
+          hint: '歌词显示设置',
+          onSelect: () => _showLyricPreferencesSheet(context),
+        ),
+        const SizedBox(width: 6),
+        TvPlayerPill(
+          icon: Icons.queue_music,
+          label: '播放列表',
+          debugLabel: 'tv/player-queue',
+          hint: '打开播放列表（封面流 · ←→ 翻页 · OK 播放 · 菜单 操作面板）',
+          onSelect: _openTvPlaylistPage,
+        ),
+        if (canFavorite) ...[
+          const SizedBox(width: 6),
+          TvPlayerRoundButton(
+            icon: isFavorited ? Icons.favorite : Icons.favorite_border,
+            semanticLabel: '收藏',
+            selected: isFavorited,
+            debugLabel: 'tv/player-favorite',
+            hint: '收藏 / 取消收藏',
+            onSelect: () {
+              if (isFavorited) {
+                AppHaptics.click(HapticCategory.transport);
+              } else {
+                AppHaptics.heavy(HapticCategory.transport);
+              }
+              if (song.isOnline) {
+                context.read<FavoritesProvider>().toggleFavorite(song);
+              } else {
+                context.read<LocalFavoritesProvider>().toggleFavorite(song.id);
+              }
+            },
+          ),
+        ],
+        const SizedBox(width: 6),
+        TvPlayerPill(
+          icon: Icons.more_horiz,
+          label: '更多',
+          debugLabel: 'tv/player-more',
+          hint: '评论 / 歌词源 / 分享歌词 / 拉黑 / 均衡器 / 音效 / 界面设置',
+          onSelect: () => _showMoreMenu(context),
+        ),
+      ],
     );
   }
 
@@ -5203,6 +5638,53 @@ class _FullPlayerState extends State<FullPlayer>
     );
   }
 
+  /// tv: 「更多 → 评论」的全宽评论覆盖层（TV 主舞台不再保留右栏评论 Tab）。
+  void _showTvCommentsSheet(Song song) {
+    showGlassM3EModalSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+      builder: (sheetContext) {
+        final cs = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(sheetContext).height * 0.82,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+                  child: Row(
+                    children: [
+                      Text(
+                        '评论',
+                        style: Theme.of(sheetContext).textTheme.titleLarge
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () => Navigator.pop(sheetContext),
+                        child: Text('关闭', style: TextStyle(color: cs.primary)),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: CommentsView(
+                    songHash: song.id,
+                    song: song,
+                    albumAudioId: song.albumAudioId,
+                    showComposer: false,
+                    onReplyComment: _openComposeSheet,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   void _showMoreMenu(BuildContext rootContext) {
     final song = context.read<PlayerProvider>().currentSong;
     if (song == null) return;
@@ -5279,6 +5761,16 @@ class _FullPlayerState extends State<FullPlayer>
                       showAddToPlaylistDialog(rootContext, song);
                     },
                   ),
+                // tv: 主舞台不再有评论 Tab / 封面长按 Zen，评论改为「更多」里的显式入口。
+                if (kTvBuild && _tabLayout.hasComments)
+                  ListTile(
+                    leading: const Icon(Icons.comment_outlined),
+                    title: const Text('评论'),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      _showTvCommentsSheet(song);
+                    },
+                  ),
                 ListTile(
                   leading: const Icon(Icons.ios_share_rounded),
                   title: const Text('分享歌词'),
@@ -5335,11 +5827,20 @@ class _FullPlayerState extends State<FullPlayer>
                               active: false,
                               onTap: () {
                                 Navigator.pop(sheetContext);
-                                _pageNavigator(rootContext)?.push(
-                                  MaterialPageRoute(
-                                    builder: (_) => MvPlayerPage(song: song),
-                                  ),
-                                );
+                                if (kTvBuild) {
+                                  WidgetsBinding.instance
+                                      .addPostFrameCallback((_) {
+                                    if (mounted) {
+                                      _openTvMvPage(song: song);
+                                    }
+                                  });
+                                } else {
+                                  _pageNavigator(rootContext)?.push(
+                                    MaterialPageRoute(
+                                      builder: (_) => MvPlayerPage(song: song),
+                                    ),
+                                  );
+                                }
                               },
                             ),
                           MenuActionCell(

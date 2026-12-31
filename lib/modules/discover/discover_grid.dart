@@ -17,6 +17,7 @@ import 'package:material_ui/material_ui.dart' hide RoundedPolygon, CornerRoundin
 import 'package:m3e_core/m3e_core.dart';
 
 import '../../core/build_flags.dart';
+import '../../core/services/device_memory_info.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/layout/bottom_chrome_frost.dart';
 import '../../core/remote/tv_card_focus.dart';
@@ -110,6 +111,7 @@ class DiscoverSectionsSliverState extends State<DiscoverSectionsSliver>
   Widget? _cachedStatus;
   double? _cachedWidth;
   bool? _cachedEditing;
+  bool? _cachedLazy;
   DiscoverSection? _cachedDrag;
   DiscoverSection? _cachedFloating;
   bool? _cachedSettling;
@@ -1587,6 +1589,9 @@ class DiscoverSectionsSliverState extends State<DiscoverSectionsSliver>
       final width = constraints.crossAxisExtent;
       final config = widget.config;
       final editing = widget.editing;
+      // 低内存设备（RAM < 2GB 档位）正常浏览态也走懒加载 SliverList，只挂载视口内模块；
+      // 编辑态保留原 eager 结构，避免影响拖拽换位/调尺寸。TV 始终懒加载。
+      final useLazySliver = kTvBuild || (isLowMemoryDevice && !editing);
       final candidate = _candidate;
       final dragSection = _dragSection;
       final resizeSection = _resizeSection;
@@ -1595,6 +1600,7 @@ class DiscoverSectionsSliverState extends State<DiscoverSectionsSliver>
       if (cached != null &&
           _cachedWidth == width &&
           _cachedEditing == editing &&
+          _cachedLazy == useLazySliver &&
           _cachedSectionBuilder == widget.sectionBuilder &&
           _cachedOnEdit == widget.onEdit &&
           _cachedOnEditingDone == widget.onEditingDone &&
@@ -1613,17 +1619,35 @@ class DiscoverSectionsSliverState extends State<DiscoverSectionsSliver>
         return cached;
       }
       final activeConfig = candidate ?? config;
-      final layout = computeDiscoverGridLayout(
-        visible: activeConfig.visible,
-        sizeOf: activeConfig.sizeOf,
-        width: width,
-      );
+      // TV 下每个可见模块独占整行，避免每日推荐 / 新歌速递被 4 列带并排。
+      final layout = kTvBuild
+          ? computeTvDiscoverGridLayout(
+              visible: activeConfig.visible,
+              width: width,
+            )
+          : computeDiscoverGridLayout(
+              visible: activeConfig.visible,
+              sizeOf: activeConfig.sizeOf,
+              width: width,
+            );
       _layoutCell = layout.cell;
       final floating = _floatingSection;
 
       final rows = <Widget>[];
+      // 懒加载列表项：TV 单列模式原本就靠 SliverList 避免一次性挂载全部货架
+      // （SliverMainAxisGroup 会把视口外货架与页尾「编辑」都挂上，dpad 几何搜索会
+      // 看到离屏焦点，按下键时直接从当前货架跳到页尾并滚到页面底部）；低内存设备
+      // 非 TV 正常浏览态复用同一路径，启动首屏只挂载视口内模块，其余滚到再挂载。
+      final lazyItems = <Widget>[];
       if (widget.status != null && activeConfig.visible.isNotEmpty) {
-        rows.add(SliverToBoxAdapter(child: widget.status));
+        if (useLazySliver) {
+          lazyItems.add(KeyedSubtree(
+            key: const ValueKey('discover-status'),
+            child: widget.status!,
+          ));
+        } else {
+          rows.add(SliverToBoxAdapter(child: widget.status));
+        }
       }
       const pad = DiscoverGridMetrics.horizontalPadding;
       var bandIndex = 0;
@@ -1632,139 +1656,178 @@ class DiscoverSectionsSliverState extends State<DiscoverSectionsSliver>
         // 运行态保持原样（分带间 0 间距，由整行模块自身的高度/留白承担节奏）；
         // 只在编辑态相邻分带之间插入一段留白，间距与带内 cell 间距同源常量。
         if (editing && bandIndex > 0) {
-          rows.add(const SliverToBoxAdapter(
-            child: SizedBox(height: DiscoverGridMetrics.bandSpacing),
-          ));
+          if (useLazySliver) {
+            lazyItems.add(const KeyedSubtree(
+              key: ValueKey('discover-band-gap'),
+              child: SizedBox(height: DiscoverGridMetrics.bandSpacing),
+            ));
+          } else {
+            rows.add(const SliverToBoxAdapter(
+              child: SizedBox(height: DiscoverGridMetrics.bandSpacing),
+            ));
+          }
         }
         bandIndex++;
         if (band.isFull) {
           final section = band.fullSection!;
           final hidden = section == floating;
-          rows.add(SliverToBoxAdapter(
-            key: ValueKey('discover-band-full-${section.name}'),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: pad),
-              child: KeyedSubtree(
-                key: ValueKey('discover-slot-${section.name}'),
-                child: _buildFullSlot(
-                  section: section,
-                  size: activeConfig.sizeOf(section),
-                  hidden: hidden,
-                  placeholderHeight: section == _dragSection
-                      ? _dragSize.height
-                      : _resizeStartRect.height,
-                ),
+          final bandChild = Padding(
+            padding: const EdgeInsets.symmetric(horizontal: pad),
+            child: KeyedSubtree(
+              key: ValueKey('discover-slot-${section.name}'),
+              child: _buildFullSlot(
+                section: section,
+                size: kTvBuild
+                    ? DiscoverSectionSize.full
+                    : activeConfig.sizeOf(section),
+                hidden: hidden,
+                placeholderHeight: section == _dragSection
+                    ? _dragSize.height
+                    : _resizeStartRect.height,
               ),
             ),
-          ));
+          );
+          if (useLazySliver) {
+            lazyItems.add(KeyedSubtree(
+              key: ValueKey('discover-band-full-${section.name}'),
+              child: bandChild,
+            ));
+          } else {
+            rows.add(SliverToBoxAdapter(
+              key: ValueKey('discover-band-full-${section.name}'),
+              child: bandChild,
+            ));
+          }
         } else {
-          rows.add(SliverToBoxAdapter(
-            key: ValueKey('discover-band-${band.items.first.section.name}'),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: DiscoverGridMetrics.gridHorizontalPadding,
-              ),
-              child: SizedBox(
-                height: band.height,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    for (final item in band.items)
-                      AnimatedPositioned(
-                        key: ValueKey('discover-slot-${item.section.name}'),
-                        // 邻居让位带手势动量收尾，用 iOS smooth；无过冲、可被下一次换位打断。
-                        duration: dragSection != null || _settling
-                            ? _kSpringDuration
-                            : Duration.zero,
-                        curve: _kSmoothCurve,
-                        left: item.rect.left,
-                        top: item.rect.top,
-                        width: item.rect.width,
-                        height: item.rect.height,
-                        child: _buildGridSlot(
-                          section: item.section,
-                          size: item.size,
-                          hidden: item.section == floating,
-                          config: activeConfig,
-                        ),
+          final bandChild = Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: DiscoverGridMetrics.gridHorizontalPadding,
+            ),
+            child: SizedBox(
+              height: band.height,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  for (final item in band.items)
+                    AnimatedPositioned(
+                      key: ValueKey('discover-slot-${item.section.name}'),
+                      // 邻居让位带手势动量收尾，用 iOS smooth；无过冲、可被下一次换位打断。
+                      duration: dragSection != null || _settling
+                          ? _kSpringDuration
+                          : Duration.zero,
+                      curve: _kSmoothCurve,
+                      left: item.rect.left,
+                      top: item.rect.top,
+                      width: item.rect.width,
+                      height: item.rect.height,
+                      child: _buildGridSlot(
+                        section: item.section,
+                        size: item.size,
+                        hidden: item.section == floating,
+                        config: activeConfig,
                       ),
-                  ],
-                ),
+                    ),
+                ],
               ),
             ),
-          ));
+          );
+          final bandKey =
+              ValueKey('discover-band-${band.items.first.section.name}');
+          if (useLazySliver) {
+            lazyItems.add(KeyedSubtree(key: bandKey, child: bandChild));
+          } else {
+            rows.add(SliverToBoxAdapter(key: bandKey, child: bandChild));
+          }
         }
       }
 
-      rows.add(SliverToBoxAdapter(
-        key: const ValueKey('discover-footer'),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 24, 16, 80),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (editing)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    '长按模块拖动换位；按住右下角圆角拖动调整大小；点右上角 ⋯ 改档位、外形或隐藏',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+      final footer = Padding(
+        padding: const EdgeInsets.fromLTRB(16, 24, 16, 80),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (editing)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  '长按模块拖动换位；按住右下角圆角拖动调整大小；点右上角 ⋯ 改档位、外形或隐藏',
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
-              Center(
-                child: Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    // 编辑态的「完成 / 添加 / 恢复默认」已迁到页面底部 Vibrant
-                    // 悬浮工具栏（非 TV，见 discover_page 的 M3EFloatingToolbar）；
-                    // 页尾只保留常驻的「编辑」入口。
-                    // TV 专用管理弹层的入口（遥控器不适合页面拖拽）。
-                    if (editing && kTvBuild && widget.onManage != null)
-                      TvCardFocus(
-                        onSelect: widget.onManage!,
-                        debugLabel: 'discover-manage',
-                        child: M3ETextButton(
-                          key: const ValueKey('discover-manage'),
-                          onPressed: widget.onManage,
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            const Icon(Icons.tune),
-                            const Gap(AppSpacing.sm),
-                            const Text('模块设置'),
-                          ]),
-                        ),
-                      ),
-                    if (!editing)
-                      TvCardFocus(
-                        onSelect: widget.onEdit,
-                        debugLabel: 'discover-edit',
-                        child: M3ETextButton(
-                          key: const ValueKey('discover-edit'),
-                          onPressed: widget.onEdit,
-                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            const Icon(Icons.edit_outlined),
-                            const Gap(AppSpacing.sm),
-                            const Text('编辑'),
-                          ]),
-                        ),
-                      ),
-                  ],
-                ),
               ),
-            ],
-          ),
+            Center(
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  // 编辑态的「完成 / 添加 / 恢复默认」已迁到页面底部 Vibrant
+                  // 悬浮工具栏（非 TV，见 discover_page 的 M3EFloatingToolbar）；
+                  // 页尾只保留常驻的「编辑」入口。
+                  // TV 专用管理弹层的入口（遥控器不适合页面拖拽）。
+                  if (editing && kTvBuild && widget.onManage != null)
+                    TvCardFocus(
+                      onSelect: widget.onManage!,
+                      debugLabel: 'discover-manage',
+                      child: M3ETextButton(
+                        key: const ValueKey('discover-manage'),
+                        onPressed: widget.onManage,
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.tune),
+                          const Gap(AppSpacing.sm),
+                          const Text('模块设置'),
+                        ]),
+                      ),
+                    ),
+                  if (!editing)
+                    TvCardFocus(
+                      onSelect: widget.onEdit,
+                      debugLabel: 'discover-edit',
+                      child: M3ETextButton(
+                        key: const ValueKey('discover-edit'),
+                        onPressed: widget.onEdit,
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          const Icon(Icons.edit_outlined),
+                          const Gap(AppSpacing.sm),
+                          const Text('编辑'),
+                        ]),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
-      ));
+      );
+      if (useLazySliver) {
+        lazyItems.add(KeyedSubtree(
+          key: const ValueKey('discover-footer'),
+          child: footer,
+        ));
+      } else {
+        rows.add(SliverToBoxAdapter(
+          key: const ValueKey('discover-footer'),
+          child: footer,
+        ));
+      }
 
-      final result = SliverMainAxisGroup(slivers: rows);
+      final result = useLazySliver
+          ? SliverList(
+              delegate: SliverChildListDelegate(
+                lazyItems,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: false,
+                addSemanticIndexes: false,
+              ),
+            )
+          : SliverMainAxisGroup(slivers: rows);
       _cachedConfig = config;
       _cachedCandidate = candidate ?? config;
       _cachedWidth = width;
       _cachedEditing = editing;
+      _cachedLazy = useLazySliver;
       _cachedDrag = dragSection;
       _cachedFloating = floating;
       _cachedSettling = _settling;

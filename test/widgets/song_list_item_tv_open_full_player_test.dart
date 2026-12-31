@@ -181,6 +181,50 @@ void main() {
     }
   }, skip: !kTvBuild);
 
+  testWidgets('非当前行连按两次 OK（双击）：进入 FullPlayer 且只播放一次', (tester) async {
+    final env = (await tester.runAsync(boot))!;
+    env.player.setTestPlaybackState(currentSong: null, isPlaying: false);
+    var tapCalls = 0;
+    try {
+      await tester.pumpWidget(env.host(
+        SongListItem(song: song, onTap: () => tapCalls++),
+      ));
+      await tester.pump();
+      focusRow(tester);
+      await tester.pump();
+
+      await tester.sendKeyEvent(services.LogicalKeyboardKey.select);
+      await tester.sendKeyEvent(services.LogicalKeyboardKey.select);
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(tapCalls, 1, reason: '首按只播放该行，第二按进入播放器不重复触发 onTap');
+      expect(activePlayerRoute, isNotNull, reason: '双击（连按两次 OK）必须直接进入播放页');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await env.dispose(tester);
+    }
+  }, skip: !kTvBuild);
+
+  testWidgets('非当前行双击（指针/触屏）：进入 FullPlayer', (tester) async {
+    final env = (await tester.runAsync(boot))!;
+    env.player.setTestPlaybackState(currentSong: null, isPlaying: false);
+    try {
+      await tester.pumpWidget(env.host(
+        SongListItem(song: song, onTap: () {}),
+      ));
+      await tester.pump();
+
+      await tester.tap(find.byType(SongListItem));
+      await tester.tap(find.byType(SongListItem));
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(activePlayerRoute, isNotNull, reason: '双击歌曲行必须直接进入播放页');
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await env.dispose(tester);
+    }
+  }, skip: !kTvBuild);
+
   testWidgets('多选模式下当前播放行 OK：切换选中，不进 FullPlayer', (tester) async {
     final env = (await tester.runAsync(boot))!;
     env.player.setTestPlaybackState(currentSong: song, isPlaying: true);

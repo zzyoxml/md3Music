@@ -1,3 +1,4 @@
+import '../../core/build_flags.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dpad/dpad.dart';
@@ -92,8 +93,8 @@ class _ScenePageState extends State<ScenePage> {
     final cs = Theme.of(context).colorScheme;
     final heroFirstIndex = firstIndexById(_scenes.map((s) => s.id));
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '场景音乐',
         opaque: true,
         scrollController: _scrollController,
@@ -115,7 +116,7 @@ class _ScenePageState extends State<ScenePage> {
                     padding: EdgeInsets.fromLTRB(
                       16,
                       // 液态玻璃：网格不自带 MediaQuery 补白，补顶栏/底栏让位。
-                      16 + glassTopContentInset(context),
+                      16 + (kTvBuild ? 0 : glassTopContentInset(context)),
                       16,
                       glassBottomContentInset(context, min: 16),
                     ),

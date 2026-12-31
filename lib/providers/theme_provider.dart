@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:material_color_utilities/material_color_utilities.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/build_flags.dart';
 import '../core/layout/ui_density.dart';
 import '../core/services/custom_font_loader.dart';
 import '../core/theme/app_theme.dart';
@@ -88,7 +89,8 @@ class ThemeProvider extends ChangeNotifier {
   // 开启且提取成功时优先级高于系统壁纸色（见 effectiveSeedColor）。
   bool _useCoverSeedColor = false;
   Color? _coverSeedColor;
-  bool _useAmStylePlayer = true;
+  // AM 风格播放页：TV 默认关闭（用 MD3Music 播放页），其它端默认开启。
+  bool _useAmStylePlayer = !kTvBuild;
   late final Future<void> amStylePlayerReady;
   late final Future<void> windowsSettingsReady;
   late final Future<void> backgroundSettingsReady;
@@ -447,10 +449,11 @@ class ThemeProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 加载「Apple Music 风格播放页」开关持久化值，默认关闭。
+  /// 加载「Apple Music 风格播放页」开关持久化值；未保存时 TV 默认关闭，
+  /// 其它端默认开启（已保存的用户选择优先）。
   Future<void> _loadAmStylePlayer() async {
     final prefs = await SharedPreferences.getInstance();
-    _useAmStylePlayer = prefs.getBool(_amStylePlayerKey) ?? true;
+    _useAmStylePlayer = prefs.getBool(_amStylePlayerKey) ?? !kTvBuild;
     notifyListeners();
   }
 

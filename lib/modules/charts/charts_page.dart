@@ -1,3 +1,4 @@
+import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import '../../core/remote/tv_card_focus.dart';
@@ -34,8 +35,8 @@ class _ChartsPageState extends State<ChartsPage> {
   /// 顶栏渐变 ScrollController：与 ScrollAwareAppBar 共享
   final ScrollController _scrollController = ScrollController();
 
-  /// 布局模式：true=列表（一行一个），false=网格（一行两个）
-  bool _isListMode = true;
+  /// 布局模式：true=列表（一行一个），false=卡片网格（默认）
+  bool _isListMode = false;
   bool _isLoading = true;
 
   @override
@@ -68,8 +69,8 @@ class _ChartsPageState extends State<ChartsPage> {
   Widget _buildContent(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '排行榜',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
         opaque: true,
@@ -122,7 +123,7 @@ class _ChartsPageState extends State<ChartsPage> {
             // 首行从遮罩完全透明处开始，不被半透明渐隐区压暗。
             padding: EdgeInsets.fromLTRB(
               AppSpacing.lg,
-              glassTopContentInsetWithMask(context),
+              kTvBuild ? AppSpacing.lg : glassTopContentInsetWithMask(context),
               AppSpacing.lg,
               glassBottomContentInset(context, min: AppSpacing.lg),
             ),
@@ -268,7 +269,7 @@ class _ChartsPageState extends State<ChartsPage> {
             // 顶部留白与发现页二级页同口径：顶栏高 + 2×遮罩 overhang。
             padding: EdgeInsets.only(
               left: AppSpacing.md,
-              top: glassTopContentInsetWithMask(context),
+              top: kTvBuild ? AppSpacing.lg : glassTopContentInsetWithMask(context),
               right: AppSpacing.md,
               bottom: glassBottomContentInset(context, min: AppSpacing.sm),
             ),
@@ -414,6 +415,7 @@ class _RankSongPageState extends State<_RankSongPage> {
   /// MediaQuery，在那里读 `viewPadding.top` 会拿到 0，少一整个状态栏
   /// （实测 56 而非 80，首行被压进渐隐区）。因此本方法**不收 context 参数**。
   double get _listTopInset {
+    if (kTvBuild) return AppSpacing.lg;
     final double inset = glassTopContentInsetWithMask(context);
     return inset > AppSpacing.lg ? inset : AppSpacing.lg;
   }

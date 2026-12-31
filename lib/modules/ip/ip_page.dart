@@ -1,3 +1,4 @@
+import '../../core/build_flags.dart';
 import '../../core/glass/glass_mode.dart';
 import '../../core/layout/adaptive_navigator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -85,8 +86,8 @@ class _IpPageState extends State<IpPage> {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '编辑精选',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
         opaque: true,
@@ -95,7 +96,7 @@ class _IpPageState extends State<IpPage> {
       body: _isLoading
           ? Padding(
               // 液态玻璃：body 延伸到顶栏下，加载态也要让出顶栏高度。
-              padding: EdgeInsets.only(top: glassTopContentInsetWithMask(context)),
+              padding: EdgeInsets.only(top: (kTvBuild ? 12.0 : glassTopContentInsetWithMask(context))),
               child: const Center(child: M3ELoadingIndicator()),
             )
           : Selector<KugouProvider, (List<dynamic>, List<dynamic>)>(
@@ -107,7 +108,7 @@ class _IpPageState extends State<IpPage> {
                 if (picks.isEmpty && zones.isEmpty) {
                   return Padding(
                     // 液态玻璃：body 延伸到顶栏下，空态也要让出顶栏高度。
-                    padding: EdgeInsets.only(top: glassTopContentInsetWithMask(context)),
+                    padding: EdgeInsets.only(top: (kTvBuild ? 12.0 : glassTopContentInsetWithMask(context))),
                     child: Center(
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -145,7 +146,7 @@ class _IpPageState extends State<IpPage> {
                     // 液态玻璃：显式 padding 关掉自动补白，补顶栏 / 底栏让位。
                     // 顶部与发现页二级页同口径：顶栏高 + 2×遮罩 overhang。
                     padding: EdgeInsets.only(
-                      top: glassTopContentInsetWithMask(context),
+                      top: (kTvBuild ? 12.0 : glassTopContentInsetWithMask(context)),
                       bottom: glassBottomContentInset(context, min: 24),
                     ),
                     children: [

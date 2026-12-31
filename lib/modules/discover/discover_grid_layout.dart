@@ -127,6 +127,21 @@ DiscoverGridLayout computeDiscoverGridLayout({
   return DiscoverGridLayout(bands: List.unmodifiable(bands), cell: cell);
 }
 
+/// TV 发现页布局：所有可见模块都独占整行，不参与 4 列格子打包。
+///
+/// 每日推荐 / 新歌速递等原本在宽屏两两并排的模块，在 TV 上必须上下独立成行；
+/// 顺序与显隐仍严格沿用 [visible]。
+DiscoverGridLayout computeTvDiscoverGridLayout({
+  required List<DiscoverSection> visible,
+  required double width,
+}) {
+  return computeDiscoverGridLayout(
+    visible: visible,
+    sizeOf: (_) => DiscoverSectionSize.full,
+    width: width,
+  );
+}
+
 class _Placed {
   const _Placed(this.x, this.y, this.w, this.h);
   final int x;

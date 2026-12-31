@@ -21,6 +21,7 @@ import '../../widgets/m3e_sort_sheet.dart';
 import '../../widgets/playlist_cover_hero.dart';
 import '../../widgets/scroll_aware_app_bar.dart';
 import '../../widgets/song_list_item.dart';
+import '../../widgets/tv_detail_hero_rail.dart';
 import '../player/secondary_mini_player.dart';
 
 /// 听书专辑详情页：专辑信息 + 简介 + 章节列表（可播放）。
@@ -77,6 +78,11 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
   // 定位正在播放章节
   String? _highlightSongId;
 
+  /// TV 进页首焦落在左栏「播放全部」。
+  final FocusNode _tvPlayAllFocusNode =
+      FocusNode(debugLabel: 'audiobook-play-all');
+  bool _tvInitialFocusPending = kTvBuild;
+
   // 顶栏渐变 ScrollController：与 SliverAppBar pinned 标题 fade-in 共享
   final ScrollController _scrollController = ScrollController();
   double _scrollOffset = 0;
@@ -130,6 +136,7 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
     _scrollController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _tvPlayAllFocusNode.dispose();
     _headerCoverReady.dispose();
     super.dispose();
   }
@@ -178,6 +185,7 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
       });
       // 进入页面即自动加载全书全部章节（循环翻页直到到底），不等用户滚动。
       // 付费章节由 _buildSongs 按 canPlay（列表接口 fail_process）直接过滤隐藏。
+      _scheduleTvInitialFocusIfPending();
       _loadAllAudios();
     } catch (_) {
       if (!mounted) return;
@@ -186,6 +194,19 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
         _isLoading = false;
       });
     }
+  }
+
+  void _scheduleTvInitialFocusIfPending() {
+    if (!kTvBuild || !_tvInitialFocusPending) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_tvInitialFocusPending) return;
+      if (_isLoading || _error != null) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      if (_tvPlayAllFocusNode.context == null) return;
+      _tvInitialFocusPending = false;
+      _tvPlayAllFocusNode.requestFocus();
+    });
   }
 
   /// 自动加载全部章节：循环请求后续页并追加，直到 hasMore=false 或页面销毁。
@@ -452,6 +473,10 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
     final intro = _intro;
     final displaySongs = _displaySongs;
 
+    if (kTvBuild) {
+      return _buildTvContent(context, cs, tt, intro, displaySongs);
+    }
+
     return Scaffold(
       body: SecondaryMiniPlayerHost(
         // 页头恒渲染：封面连贯过渡的**终点**必须在进场转场期间就存在，否则飞行只能
@@ -629,6 +654,250 @@ class _AudiobookAlbumDetailPageState extends State<AudiobookAlbumDetailPage> {
               ],
             ),
       ),
+    );
+  }
+
+  Widget _buildTvContent(
+    BuildContext context,
+    ColorScheme cs,
+    TextTheme tt,
+    String? intro,
+    List<Song> displaySongs,
+  ) {
+    final chapterCount = _songs.isNotEmpty
+        ? _songs.length
+        : (_audios.isNotEmpty ? _audios.length : widget.album.audioCount);
+    final metaParts = <String>[
+      if (widget.album.author != null && widget.album.author!.isNotEmpty)
+        widget.album.author!,
+      if (chapterCount > 0) '$chapterCount 章',
+    ];
+    return Scaffold(
+      body: SecondaryMiniPlayerHost(
+        child: TvDetailSplitLayout(
+          rail: TvDetailHeroRail(
+            keyPrefix: 'tv-audiobook',
+            title: widget.album.name,
+            kicker: '听书 · Audiobook',
+            metadata: metaParts.join(' · '),
+            artworkUri: widget.album.coverUrl,
+            songArtworkUris: [
+              for (final song in _playableSongs.take(3)) song.artworkUri,
+            ],
+            description: intro,
+            descriptionLabel: '简介',
+            descriptionDebugLabel: 'tv-audiobook-intro',
+            toolbar: _buildTvRailToolbar(context, displaySongs),
+            actions: _buildTvRailActions(),
+            onBack: () => Navigator.of(context).maybePop(),
+          ),
+          child: Column(
+            children: [
+              if (_error != null) _buildErrorBanner(context, cs, tt),
+              Expanded(
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    const SliverToBoxAdapter(
+                      child: SizedBox(height: AppSpacing.sm),
+                    ),
+                    if (_isSearching)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(
+                            AppSpacing.lg,
+                            AppSpacing.sm,
+                            AppSpacing.lg,
+                            0,
+                          ),
+                          child: TextField(
+                            controller: _searchController,
+                            focusNode: _searchFocusNode,
+                            contextMenuBuilder: buildAppTextContextMenu,
+                            decoration: InputDecoration(
+                              hintText: '搜索章节...',
+                              prefixIcon: const Icon(Icons.search),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() {
+                                          _searchQuery = '';
+                                          _invalidateDisplaySongs();
+                                        });
+                                      },
+                                    )
+                                  : null,
+                              filled: true,
+                              fillColor: cs.surfaceContainerHighest.withValues(
+                                alpha: 0.5,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(28),
+                                borderSide: BorderSide.none,
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.lg,
+                                vertical: AppSpacing.md,
+                              ),
+                            ),
+                            onChanged: (value) {
+                              setState(() {
+                                _searchQuery = value;
+                                _invalidateDisplaySongs();
+                              });
+                            },
+                          ),
+                        ),
+                      ),
+                    if (_isLoading)
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Center(child: M3ELoadingIndicator()),
+                        ),
+                      )
+                    else if (displaySongs.isEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.all(40),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                Icon(
+                                  Icons.headphones_outlined,
+                                  size: 48,
+                                  color: cs.onSurfaceVariant.withValues(
+                                    alpha: 0.5,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Text(
+                                  _searchQuery.isNotEmpty
+                                      ? '没有找到相关章节'
+                                      : '暂无章节',
+                                  style: tt.titleMedium?.copyWith(
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      SliverList(
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final song = displaySongs[index];
+                            final isHighlighted = _highlightSongId == song.id;
+                            return AnimatedContainer(
+                              duration: const Duration(milliseconds: 300),
+                              color: isHighlighted
+                                  ? cs.primaryContainer.withValues(alpha: 0.35)
+                                  : Colors.transparent,
+                              child: SongListItem(
+                                song: song,
+                                onTap: () => _playChapterAt(index),
+                              ),
+                            );
+                          },
+                          childCount: displaySongs.length,
+                        ),
+                      ),
+                    if (_audios.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: _buildLoadMoreFooter(cs, tt),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTvRailToolbar(
+    BuildContext context,
+    List<Song> displaySongs,
+  ) {
+    final hasSongs = displaySongs.isNotEmpty;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (hasSongs)
+          TvDetailIconButton(
+            icon: _isSearching ? Icons.close : Icons.search,
+            tooltip: _isSearching ? '退出搜索' : '搜索章节',
+            debugLabel: 'tv-audiobook-search',
+            onSelect: _toggleSearch,
+          ),
+        if (hasSongs)
+          TvDetailIconButton(
+            icon: Icons.my_location,
+            tooltip: '定位正在播放',
+            debugLabel: 'tv-audiobook-locate',
+            onSelect: _scrollToPlayingSong,
+          ),
+        if (hasSongs)
+          M3ESortButton<_SortBy>(
+            glass: false,
+            tvToolbarStyle: true,
+            tooltip: '排序',
+            panelWidth: 220,
+            icon: _sortAscending
+                ? Icons.arrow_upward_rounded
+                : Icons.arrow_downward_rounded,
+            current: _sortBy,
+            options: const [
+              (value: _SortBy.time, label: '章节顺序'),
+              (value: _SortBy.title, label: '章节名称'),
+              (value: _SortBy.duration, label: '时长'),
+            ],
+            onPicked: (value) {
+              setState(() {
+                _sortBy = value;
+                _sortAscending = value == _SortBy.time ? false : true;
+                _invalidateDisplaySongs();
+              });
+            },
+            ascending: _sortAscending,
+            onDirectionChanged: (ascending) {
+              setState(() {
+                _sortAscending = ascending;
+                _invalidateDisplaySongs();
+              });
+            },
+          ),
+      ],
+    );
+  }
+
+  Widget _buildTvRailActions() {
+    final canPlay = !_isLoading && _playableSongs.isNotEmpty;
+    return Column(
+      children: [
+        TvDetailActionButton(
+          icon: Icons.play_arrow,
+          label: _playableSongs.isEmpty ? '暂无免费章节' : '播放全部',
+          focusNode: _tvPlayAllFocusNode,
+          debugLabel: 'tv-audiobook-play-all',
+          onSelect: canPlay ? _playAll : null,
+        ),
+        const SizedBox(height: 8),
+        TvDetailActionButton(
+          icon: Icons.shuffle,
+          label: '随机播放',
+          primary: false,
+          debugLabel: 'tv-audiobook-shuffle',
+          onSelect: canPlay ? _playShuffle : null,
+        ),
+      ],
     );
   }
 

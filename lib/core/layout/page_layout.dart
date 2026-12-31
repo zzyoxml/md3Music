@@ -8,10 +8,8 @@ import '../../providers/device_provider.dart';
 import '../theme/app_dimens.dart';
 import 'responsive_layout.dart';
 
-/// TV 构建强制双栏的宽度下限（= master 300 + 分隔条 16 + detail 496，
-/// 双栏几何 clamp 的三项之和）。低于它的视口双栏 clamp 会抛断言，
-/// 由壳层（ResponsiveShell._buildTab）绕过 DesktopTwoPane 改走
-/// 中央栈整屏详情（同 TwoPanePage 的 TV 先例）。
+/// 双栏几何的最低宽度（= master 300 + 分隔条 16 + detail 496，
+/// 双栏几何 clamp 的三项之和）。宽度不足时不进入双栏，避免 clamp 断言。
 const double kTwoPaneForcedMinWidth = 300 + 16 + 496;
 
 /// 局部坐标下的双栏/单栏几何。竖直铰链两侧够宽时分栏，否则用较宽一侧。
@@ -21,11 +19,11 @@ const double kTwoPaneForcedMinWidth = 300 + 16 + 496;
 /// 传入稳定宽度可避免「单栏详情 → 侧栏收起 → 内容变宽 → 切双栏 → 侧栏展开」
 /// 的反馈环。
 ///
-/// [forceTwoPane] 为 true 时绕过 [usesTwoPane] 宽度断点恒出双栏（TV 构建：
-/// 焦点体系以双栏 master-detail 为前提，不随分辨率/DPI 自适应退化单栏）。
-/// 几何 clamp（master ≥300 / detail ≥496）不因 force 放宽——调用方
-/// （`DesktopTwoPane._geometry`）自行保证宽度下限（[kTwoPaneForcedMinWidth]），
-/// 避免 clamp 断言崩溃。
+/// **TV 构建固定为单栏**：不读取双栏开关、不启用 master-detail，由壳层直接
+/// 使用单栏整屏详情路由（[DesktopTwoPane] 在 TV 下也直接回退 master）。
+///
+/// 几何 clamp（master ≥300 / detail ≥496）在宽度不足时由
+/// [kTwoPaneForcedMinWidth] 挡住，调用方不会触发 clamp 断言。
 ({
   double masterLeft,
   double masterWidth,
@@ -38,16 +36,14 @@ resolvePaneGeometry({
   required double masterFraction,
   double? twoPaneBreakpointWidth,
   bool twoPaneEnabled = true,
-  bool forceTwoPane = false,
   List<Rect> verticalObstructions = const [],
 }) {
   final breakpointWidth = twoPaneBreakpointWidth ?? width;
-  // 非强制双栏还要求当前实际宽度能容纳两栏：被不透明路由盖住的 offstage
+  // 还要求当前实际宽度能容纳两栏：被不透明路由盖住的 offstage
   // 子树在紧凑↔rail 切换当帧可能保留旧约束，不能拿稳定断点越过几何下限。
-  final wantsTwoPane = forceTwoPane ||
-      (twoPaneEnabled &&
-          usesTwoPane(breakpointWidth) &&
-          width >= kTwoPaneForcedMinWidth);
+  final wantsTwoPane = twoPaneEnabled &&
+      usesTwoPane(breakpointWidth) &&
+      width >= kTwoPaneForcedMinWidth;
   for (final bounds in verticalObstructions) {
     if (bounds.left <= 0 || bounds.right >= width) continue;
     final rightWidth = width - bounds.right;

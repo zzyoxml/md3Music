@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../build_flags.dart';
 import 'device_capabilities.dart';
 import 'usb_audio_service.dart';
 
@@ -53,8 +54,9 @@ class DirectPcmService {
   /// 当前是否处于 Direct PCM 模式（与原生一致）。
   bool get isEnabled => _enabled;
 
+  // tv: TV 版未注册 direct_pcm 原生通道，按非 Android 跳过，避免启动即报 MissingPluginException。
   bool get _isAndroid =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kTvBuild && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   /// 读取某子开关的**用户原始值**（未做平台门控）。
   bool featureUserValue(DirectPcmFeature feature) {

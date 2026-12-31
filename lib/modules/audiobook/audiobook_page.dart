@@ -111,8 +111,8 @@ class _AudiobookPageState extends State<AudiobookPage> {
     }
     final hasAnyData = sectionAlbums.any((list) => list.isNotEmpty);
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '听书',
         // 有壁纸时顶栏完全透明（与发现页一致），无壁纸时恒不透明 surface
         opaque: true,
@@ -138,7 +138,7 @@ class _AudiobookPageState extends State<AudiobookPage> {
                       controller: _scrollController,
                       // 液态玻璃：显式 padding 关掉自动补白，补顶栏 / 底栏让位。
                       padding: EdgeInsets.only(
-                        top: glassTopContentInset(context),
+                        top: kTvBuild ? 12 : glassTopContentInset(context),
                         bottom: glassBottomContentInset(context, min: 16),
                       ),
                       children: [

@@ -1,4 +1,5 @@
 import 'package:dpad/dpad.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -6,6 +7,9 @@ import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/core/layout/responsive_shell.dart';
 import 'package:md3music/core/layout/tv_nav_focus_bridge.dart';
+import 'package:md3music/core/layout/tv_player_bar_focus_bridge.dart';
+import 'package:md3music/core/remote/tv_card_focus.dart';
+import 'package:md3music/core/remote/tv_scroll_region.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 
 /// tv: 顶栏切 tab 后焦点不得被首次加载的页面抢走（2026-10-18 真机问题）。
@@ -110,11 +114,301 @@ void main() {
     await assertSwitchKeepsNavFocus(tester, hostKey);
   }, skip: !kTvBuild);
 
+  testWidgets('TV：LaunchPad 打开子页后切去别的 tab 再回来，落回 LaunchPad 主页面', (
+    tester,
+  ) async {
+    final selected = ValueNotifier<int>(0);
+    addTearDown(selected.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<int>(
+          valueListenable: selected,
+          builder: (context, index, _) => ResponsiveShell(
+            visibleTabs: const [
+              TabItem(id: 'launchpad', label: '启动台'),
+              TabItem(id: 'discover', label: '发现'),
+            ],
+            selectedIndex: index,
+            pageBuilder: (id, _) => id == 'launchpad'
+                ? Builder(
+                    builder: (context) => Material(
+                      child: Center(
+                        child: ElevatedButton(
+                          key: const Key('open-sub'),
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const Material(
+                                child: Center(child: Text('SUB_PAGE')),
+                              ),
+                            ),
+                          ),
+                          child: const Text('LAUNCHPAD_HOME'),
+                        ),
+                      ),
+                    ),
+                  )
+                : const Material(child: Center(child: Text('OTHER_TAB'))),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('open-sub')));
+    await tester.pumpAndSettle();
+    expect(find.text('SUB_PAGE'), findsOneWidget);
+
+    selected.value = 1;
+    await tester.pumpAndSettle();
+    expect(find.text('OTHER_TAB'), findsOneWidget);
+
+    selected.value = 0;
+    await tester.pumpAndSettle();
+    expect(find.text('SUB_PAGE'), findsNothing,
+        reason: '离开 LaunchPad 后内层子页栈应退回根，切回时不应仍是旧子页');
+    expect(find.byKey(const Key('open-sub')), findsOneWidget);
+    // 冲掉切 tab 焦点校正的去抖定时器，避免 teardown 报 pending Timer。
+    await tester.pump(const Duration(milliseconds: 500));
+  }, skip: !kTvBuild);
+
   testWidgets('切到首次加载的双栏 tab（详情面板 Navigator 挂载）：焦点留在顶栏', (
     tester,
   ) async {
     final hostKey = await pumpHost(tester, tabs: twoPaneTabs);
     await assertSwitchKeepsNavFocus(tester, hostKey);
+  }, skip: !kTvBuild);
+
+  testWidgets('TV：发现页嵌套货架顶部按上键可回到顶栏 navbar', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.reset);
+    final cardNode = FocusNode(debugLabel: 'tv/discover-test/card-0');
+    final navNode = FocusNode(debugLabel: 'tv/nav-0');
+    addTearDown(cardNode.dispose);
+    addTearDown(navNode.dispose);
+    TvNavFocusBridge.instance.register(0, navNode);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: Dpad.wrap(
+          theme: const DpadThemeData(effects: []),
+          onBlockedMove: ResponsiveShellState.onTvBlockedMove,
+        ),
+        home: Scaffold(
+          body: Column(
+            children: [
+              DpadFocusable(
+                focusNode: navNode,
+                onSelect: () {},
+                child: const SizedBox(width: 120, height: 48),
+              ),
+              Expanded(
+                child: ResponsiveShell(
+                  visibleTabs: const [TabItem(id: 'discover', label: '发现')],
+                  selectedIndex: 0,
+                  pageBuilder: (id, _) => Padding(
+                    padding: const EdgeInsets.only(top: 120),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        height: 160,
+                        child: TvScrollRegion(
+                          memoryKey: 'tv/discover-test-shelf',
+                          child: Row(
+                            children: [
+                              TvCardFocus(
+                                focusNode: cardNode,
+                                onSelect: () {},
+                                debugLabel: 'tv/discover-test/card-0',
+                                child: const SizedBox(width: 160, height: 140),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    cardNode.requestFocus();
+    await tester.pumpAndSettle();
+    expect(cardNode.hasFocus, isTrue, reason: '前提：焦点在发现页货架卡片上');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(
+      navNode.hasFocus,
+      isTrue,
+      reason: '嵌套货架 leave 边缘无候选时，上键应桥接回顶栏 navbar',
+    );
+  }, skip: !kTvBuild);
+
+  testWidgets('TV：未挂载的 MiniPlayer 焦点节点不会冒充可移交目标', (tester) async {
+    final detached = FocusNode(debugLabel: 'mini-detached');
+    final attached = FocusNode(debugLabel: 'mini-attached');
+    addTearDown(() {
+      TvPlayerBarFocusBridge.instance.unregister(detached);
+      TvPlayerBarFocusBridge.instance.unregister(attached);
+      detached.dispose();
+      attached.dispose();
+    });
+    TvPlayerBarFocusBridge.instance.register(detached);
+
+    expect(
+      TvPlayerBarFocusBridge.instance.focusMiniPlayer(),
+      isFalse,
+      reason: '无歌时 MiniPlayer build 成 SizedBox.shrink，未挂载节点必须返回失败以触发回落',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: Dpad.wrap(theme: const DpadThemeData(effects: [])),
+        home: Scaffold(
+          body: DpadFocusable(
+            focusNode: attached,
+            onSelect: () {},
+            child: const SizedBox(width: 80, height: 40),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    TvPlayerBarFocusBridge.instance.register(attached);
+    expect(TvPlayerBarFocusBridge.instance.focusMiniPlayer(), isTrue);
+    await tester.pump();
+    expect(attached.hasFocus, isTrue);
+  }, skip: !kTvBuild);
+
+  testWidgets('顶栏 ↓ 进入内容区优先落入口卡（TvCardFocus entry）', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.reset);
+    final shellKey = GlobalKey<ResponsiveShellState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ResponsiveShell(
+          key: shellKey,
+          visibleTabs: const [TabItem(id: 'discover', label: '发现')],
+          selectedIndex: 0,
+          pageBuilder: (id, _) => Column(
+            children: [
+              DpadFocusable(
+                key: const Key('early-button'),
+                onSelect: () {},
+                child: const SizedBox(width: 120, height: 48),
+              ),
+              TvCardFocus(
+                key: const Key('entry-card'),
+                entry: true,
+                onSelect: () {},
+                child: const SizedBox(width: 120, height: 48),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(shellKey.currentState!.focusActiveTabContent(), isTrue);
+    await tester.pumpAndSettle();
+    final focusCtx = FocusManager.instance.primaryFocus!.context;
+    final card = focusCtx?.findAncestorWidgetOfExactType<TvCardFocus>();
+    expect(
+      card?.key,
+      const Key('entry-card'),
+      reason: '发现页首屏有 FM 控件时，顶栏 ↓ 仍应优先落入货架入口卡',
+    );
+  }, skip: !kTvBuild);
+
+  testWidgets('TV：页内二级 Tab 按下到边缘不回顶栏，避免顶栏恢复记忆形成对抛振荡', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.reset);
+    final navNode = FocusNode(debugLabel: 'tv/nav-bottom-test');
+    final subTab0 = FocusNode(debugLabel: 'tv/sub-tab-0');
+    final subTab1 = FocusNode(debugLabel: 'tv/sub-tab-1');
+    addTearDown(navNode.dispose);
+    addTearDown(subTab0.dispose);
+    addTearDown(subTab1.dispose);
+
+    // 复刻频道空态页：内容区只有一排两个并排的二级 Tab，下方没有任何落点。
+    // 顶栏一级 tab 的 ↓ 边缘（真实由 tv_shell 接 focusActiveTabContent）
+    // 会恢复区域 lastFocused —— 若页内 ↓ 把焦点送回顶栏，两者便构成对抛。
+    final shellKey = GlobalKey<ResponsiveShellState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: Dpad.wrap(
+          theme: const DpadThemeData(effects: []),
+          onBlockedMove: ResponsiveShellState.onTvBlockedMove,
+        ),
+        home: Scaffold(
+          body: DpadRegion(
+            debugLabel: 'test-top-nav',
+            verticalEdge: DpadEdgeBehavior.stop,
+            onEdge: (direction) {
+              if (direction == TraversalDirection.down) {
+                shellKey.currentState?.focusActiveTabContent();
+              }
+            },
+            child: Column(
+              children: [
+                DpadFocusable(
+                  focusNode: navNode,
+                  onSelect: () {},
+                  child: const SizedBox(width: 120, height: 48),
+                ),
+                Expanded(
+                  child: ResponsiveShell(
+                    key: shellKey,
+                    visibleTabs: const [TabItem(id: 'channel', label: '频道')],
+                    selectedIndex: 0,
+                    pageBuilder: (id, _) => Align(
+                      alignment: Alignment.topLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          DpadFocusable(
+                            focusNode: subTab0,
+                            onSelect: () {},
+                            child: const SizedBox(width: 120, height: 48),
+                          ),
+                          DpadFocusable(
+                            focusNode: subTab1,
+                            onSelect: () {},
+                            child: const SizedBox(width: 120, height: 48),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    TvNavFocusBridge.instance.register(0, navNode);
+    await tester.pumpAndSettle();
+    subTab1.requestFocus();
+    await tester.pumpAndSettle();
+    expect(subTab1.hasPrimaryFocus, isTrue, reason: '前提：焦点在二级 Tab');
+
+    for (var i = 0; i < 8; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(navNode.hasPrimaryFocus, isFalse,
+          reason: '第 ${i + 1} 次按↓不得跳回一级顶栏 tab（旧逻辑会造成对抛振荡）');
+      expect(subTab0.hasPrimaryFocus || subTab1.hasPrimaryFocus, isTrue,
+          reason: '焦点应留在页内二级 Tab 区域');
+    }
+    await tester.pump(const Duration(milliseconds: 500));
   }, skip: !kTvBuild);
 }
 

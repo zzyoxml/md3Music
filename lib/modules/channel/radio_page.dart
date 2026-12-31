@@ -7,6 +7,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 import '../../widgets/md3_pull_to_refresh.dart';
 
+import '../../core/build_flags.dart';
 import '../../core/remote/tv_card_focus.dart';
 import '../../core/remote/tv_scroll_region.dart';
 import '../../core/utils/app_toast.dart';
@@ -194,8 +195,8 @@ class _RadioPageState extends State<RadioPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      extendBodyBehindAppBar: appBarFloats(context),
-      appBar: ScrollAwareAppBar(
+      extendBodyBehindAppBar: !kTvBuild && appBarFloats(context),
+      appBar: kTvBuild ? null : ScrollAwareAppBar(
         title: '电台',
         opaque: true,
         scrollController: _scrollController,
@@ -222,7 +223,7 @@ class _RadioPageState extends State<RadioPage> {
   }
 
   Widget _buildSidebar(BuildContext context) {
-    final top = glassTopContentInset(context);
+    final top = kTvBuild ? 0.0 : glassTopContentInset(context);
     final bottom = glassBottomContentInset(context, min: 12);
     final selectedClass = _view == _RadioView.category
         ? _selectedClassId

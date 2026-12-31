@@ -62,6 +62,17 @@ import 'tv_focus_frame_animation.dart';
 ///
 /// 用法：`MaterialApp.builder` 的最外层 `Positioned.fill`（见 app.dart 的
 /// `_tvContentScope`）。
+/// 自绘内圈焦点框的控件包一层本组件后，外层全局 [TvFocusHighlight] 不再绘制外圈，
+/// 避免胶囊/圆形内框与全局圆角矩形外框叠成两层（如播放页 `TvPlayerPill`）。
+class TvOwnFocusRing extends StatelessWidget {
+  const TvOwnFocusRing({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => child;
+}
+
 class TvFocusHighlight extends StatefulWidget {
   const TvFocusHighlight({super.key});
 
@@ -191,6 +202,16 @@ class TvFocusHighlightState extends State<TvFocusHighlight>
     if (node == null || node is FocusScopeNode) return null;
     final nodeContext = node.context;
     if (nodeContext == null || !nodeContext.mounted) return null;
+    // 控件自绘内圈焦点框时让位，只保留内圈一份（返回 null 立即复位外框）。
+    var hasOwnRing = false;
+    nodeContext.visitAncestorElements((element) {
+      if (element.widget is TvOwnFocusRing) {
+        hasOwnRing = true;
+        return false;
+      }
+      return true;
+    });
+    if (hasOwnRing) return null;
     final box = nodeContext.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return null;
     // 量到 [DisplayScaleScope] 的设计像素锚点而非 RenderView 根：本组件挂在

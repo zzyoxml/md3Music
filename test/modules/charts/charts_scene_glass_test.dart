@@ -250,6 +250,18 @@ void main() {
   }
 
   group('排行榜榜单页', () {
+    testWidgets('排行榜根页默认卡片网格显示', (tester) async {
+      await pumpDetail(
+        tester,
+        page: const ChartsPage(),
+        glass: false,
+        ranks: _oneRank,
+      );
+
+      expect(find.byType(PinchableGridView), findsOneWidget);
+      expect(find.text('榜单甲'), findsOneWidget);
+    });
+
     testWidgets('玻璃开：遮罩 + body 在栏下 + 首行让出渐隐区', (tester) async {
       await pumpRankDetail(tester, glass: true);
 

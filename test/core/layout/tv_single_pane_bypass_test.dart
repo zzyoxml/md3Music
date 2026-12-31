@@ -5,57 +5,56 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:md3music/core/build_flags.dart';
 import 'package:md3music/core/layout/adaptive_navigator.dart';
-import 'package:md3music/core/layout/page_layout.dart';
 import 'package:md3music/core/layout/responsive_layout.dart';
 import 'package:md3music/core/layout/responsive_shell.dart';
 import 'package:md3music/core/layout/tv_nav_focus_bridge.dart';
 import 'package:md3music/providers/tab_config_provider.dart';
 
-/// tv: 窄视口（< [kTwoPaneForcedMinWidth]）下双栏 tab 绕过 DesktopTwoPane，
-/// 走中央栈整屏详情——焦点链路可用的回归钉子。
+/// tv: TV 全局禁用双栏——所有宽度（640dp / 960dp / 1280dp）下双栏 tab 都
+/// 不构建 DesktopTwoPane，直接走中央栈整屏详情；焦点链路可用的回归钉子。
 ///
-/// 背景（2026-10-26）：低密度/高 dpr 电视逻辑宽度可能 <812dp（如
-/// 1920/dpr2.5≈768），此时若仍构建"单栏 DesktopTwoPane"，其
-/// Stack/Positioned/ContentWidth/常驻详情 Navigator 脚手架在 TV 焦点体系
-/// （两层顶栏、TvNavFocusBridge、DpadRegion 边缘移交）下不被支持——真机
-/// 实测焦点无法进入歌单列表。绕过后与 A 类 tab 同构（TwoPanePage 的 TV
-/// 先例）：无 DetailPaneScope → openDetail 落中央栈，焦点由
-/// _TabRouteDepthObserver → _ensureFocusNotStuck 既有链路校正。
+/// 历史（2026-10-26）：低密度电视逻辑宽度 <812dp 时曾绕过双栏；本轮起 TV
+/// 宽视口也固定单栏，DesktopTwoPane 自身也回退 master。无 DetailPaneScope →
+/// openDetail 落中央栈，焦点由 _TabRouteDepthObserver → _ensureFocusNotStuck
+/// 既有链路校正。
 ///
-/// 本文件在 `MD3_TV=true` 下运行（`kTvBuild` 为 const，绕过分支整段树摇剔除）：
+/// 本文件在 `MD3_TV=true` 下运行（`kTvBuild` 为 const，单栏分支整段树摇剔除）：
 /// `flutter test --dart-define=MD3_TV=true test/core/layout/tv_single_pane_bypass_test.dart`
 void main() {
-  // 复现真机症状的关键前置：双栏开关即使在 TV 下也强制 true（main.dart 播种），
-  // 绕过分支只看宽度不看开关——宽视口的 forceTwoPane 才压过开关。
+  // 即使开关被置 true（旧版 TV 播种逻辑），TV 也不得启用双栏。
   setUp(() {
     kWindowsTwoPaneEnabled.value = true;
   });
   tearDown(() => kWindowsTwoPaneEnabled.value = false);
 
-  testWidgets('窄视口（640dp）：双栏 tab 绕过 DesktopTwoPane，焦点可进列表',
-      (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(640, 360);
-    addTearDown(tester.view.reset);
-    final hostKey = GlobalKey<_TvShellHostState>();
-    final host = _TvShellHost(
-      key: hostKey,
-      tabs: const [TabItem(id: 'favorites', label: '收藏', pinnedTitle: true)],
-    );
-    await tester.pumpWidget(_HostApp(host: host));
-    await tester.pumpAndSettle();
+  for (final entry in [
+    (label: '640dp', size: const Size(640, 360)),
+    (label: '1280dp', size: const Size(1280, 720)),
+  ]) {
+    testWidgets('TV ${entry.label}：双栏 tab 走单栏中央栈，焦点可进列表并进出详情',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = entry.size;
+      addTearDown(tester.view.reset);
+      final hostKey = GlobalKey<_TvShellHostState>();
+      final host = _TvShellHost(
+        key: hostKey,
+        tabs: const [TabItem(id: 'favorites', label: '收藏', pinnedTitle: true)],
+      );
+      await tester.pumpWidget(_HostApp(host: host));
+      await tester.pumpAndSettle();
 
-    // ── 结构断言：无双栏脚手架 ──
-    expect(
-      find.byType(DesktopTwoPane),
-      findsNothing,
-      reason: '窄视口不得构建 DesktopTwoPane（单栏态焦点不可用的根源）',
-    );
-    expect(
-      find.byType(DetailPaneScope),
-      findsNothing,
-      reason: '无 DetailPaneScope，openDetail 才会落中央栈',
-    );
+      // ── 结构断言：无双栏脚手架 ──
+      expect(
+        find.byType(DesktopTwoPane),
+        findsNothing,
+        reason: 'TV 全局单栏，不得构建 DesktopTwoPane',
+      );
+      expect(
+        find.byType(DetailPaneScope),
+        findsNothing,
+        reason: '无 DetailPaneScope，openDetail 才会落中央栈',
+      );
 
     // ── 焦点链路：顶栏 → 内容列表 ──
     final navNode = hostKey.currentState!.navNode(0);
@@ -136,29 +135,8 @@ void main() {
       reason: '返回后焦点应回到列表行，不得丢失',
     );
     expect(tester.takeException(), isNull);
-  }, skip: !kTvBuild);
-
-  testWidgets('宽视口（1280dp）：双栏结构原样（forceTwoPane 不回归）',
-      (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1280, 720);
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(
-      _HostApp(
-        host: _TvShellHost(
-          tabs: const [TabItem(id: 'favorites', label: '收藏', pinnedTitle: true)],
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(
-      find.byType(DesktopTwoPane),
-      findsOneWidget,
-      reason: '宽视口仍是双栏（TV 强制双栏不因本次绕过而回退）',
-    );
-    expect(tester.takeException(), isNull);
-  }, skip: !kTvBuild);
+    }, skip: !kTvBuild);
+  }
 }
 
 /// 模拟 TvMainShell 拓扑：顶栏 DpadFocusable + ResponsiveShell 内容。

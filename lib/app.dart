@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:dpad/dpad.dart';
 import 'package:flutter/foundation.dart'
     show
+        debugPrint,
         defaultTargetPlatform,
         kDebugMode,
         kIsWeb,
@@ -35,10 +36,12 @@ import 'core/layout/page_layout.dart';
 import 'core/layout/page_title_alignment.dart';
 import 'core/layout/responsive_layout.dart';
 import 'core/layout/responsive_shell.dart';
+import 'core/layout/tv_nav_focus_bridge.dart';
 import 'core/layout/tv_shell.dart';
 import 'core/layout/ui_density.dart';
 import 'core/navigation/back_coordinator.dart';
 import 'core/navigation/back_intent.dart';
+import 'core/remote/tv_route_focus_guard.dart';
 import 'core/remote/tv_exit_confirm_dialog.dart';
 import 'core/remote/tv_focus_highlight.dart';
 import 'core/remote/tv_ime_guard.dart';
@@ -730,6 +733,8 @@ class _AppViewState extends State<_AppView> {
       navigator.pop();
       return true;
     }
+    // 发现页根页面：返回先回落焦点到顶部 navbar，再返回才走退出确认。
+    if (TvNavFocusBridge.instance.focusNavOnRootBack()) return true;
     return false;
   }
 
@@ -799,6 +804,7 @@ class _AppViewState extends State<_AppView> {
                           scrollPadding: 64,
                         ),
                         onBack: _handleTvBack,
+                        onBlockedMove: ResponsiveShellState.onTvBlockedMove,
                       )(
                         context,
                         // tv: 输入法保活守卫（见 TvImeGuard）：包在 Dpad 之内、
@@ -1157,7 +1163,11 @@ class _AppViewState extends State<_AppView> {
           );
         },
         navigatorKey: appNavigatorKey,
-        navigatorObservers: [_backCoordinator.registry.rootObserver],
+        navigatorObservers: [
+          _backCoordinator.registry.rootObserver,
+          // tv: 关掉被压栈的旧路由子树焦点（防 dpad 遍历到底下看不见的卡片）。
+          if (kTvBuild) TvRouteFocusGuardObserver(),
+        ],
         // 优先级：未看安全提示 → 安全提示页；未同意协议 → 协议页；
         // 否则未完成新手引导 → 引导页；否则主页。
         initialRoute: widget.showSecurityNotice
@@ -1395,6 +1405,18 @@ class _SystemUiUpdaterState extends State<_SystemUiUpdater>
     }
   }
 
+  @override
+  void didHaveMemoryPressure() {
+    // 内存压力（Android onTrimMemory 经 Flutter 嵌入层转发）：丢弃解码图片缓存，
+    // 避免低内存 32 位 TV 上继续占用内存 / 被换出后再触发 LMK 回收进程。
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+    if (kDebugMode) {
+      debugPrint('[MemPressure] imageCache cleared');
+    }
+  }
+
   void _updateSystemUi() {
     // 封面流页横屏实际沉浸中：保留 SystemUiMode.immersiveSticky，
     // 不覆盖系统栏模式（否则方向变化等 rebuild 会冲掉沉浸设置）。
@@ -1447,6 +1469,7 @@ class _MainLayoutState extends State<_MainLayout>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   int _selectedIndex = 0;
   final _responsiveShellKey = GlobalKey<ResponsiveShellState>();
+  late final bool Function() _tvRootBackHandler = _tryTvBackFocusNavbar;
 
   /// 桌面外壳句柄：横屏平板布局下由根 [PopScope] 调用其 [DesktopShellState.maybePop]
   /// 先回退当前 Tab 的中央内容栈（见横屏平板重设计计划 4.4 / 六）。
@@ -2256,6 +2279,9 @@ class _MainLayoutState extends State<_MainLayout>
   @override
   void initState() {
     super.initState();
+    if (kTvBuild) {
+      TvNavFocusBridge.instance.registerRootBackFocusHandler(_tvRootBackHandler);
+    }
     // 微信风格退出动画：缩放 1.0→0.1（图标大小）、位移 0→右下角 70%、渐隐 1.0→0.0
     _exitController = AnimationController(
       vsync: this,
@@ -2526,6 +2552,11 @@ class _MainLayoutState extends State<_MainLayout>
 
   @override
   void dispose() {
+    if (kTvBuild) {
+      TvNavFocusBridge.instance.unregisterRootBackFocusHandler(
+        _tvRootBackHandler,
+      );
+    }
     _predictiveBackCoordinator?.clearResolver(_backIntentResolver);
     _predictiveBackCoordinator = null;
     _exitResetTimer?.cancel();
@@ -3292,7 +3323,7 @@ class _MainLayoutState extends State<_MainLayout>
   @override
   Widget build(BuildContext context) {
     final tabConfig = context.watch<TabConfigProvider>();
-    final visibleTabs = tabConfig.visibleTabs;
+    final visibleTabs = tvMainShellVisibleTabs(tabConfig.visibleTabs);
     // 车机侧边面板横跨全高，主界面若被压到 600dp 以下会从横屏 rail 退化成
     // 带底部导航栏的 compact 布局；页面按整屏高度布局的底部就被底栏槽位遮住。
     // 只在横屏 + 侧边面板（非底部布局）时让形态判定回到整屏宽度。
@@ -3609,7 +3640,9 @@ class _MainLayoutState extends State<_MainLayout>
     if (rootNav != null && rootTop != null && !rootTop.isFirst) {
       return _intentForRouteStack(rootTop, rootNav, routeCanPop: true);
     }
-    final tabs = context.read<TabConfigProvider>().visibleTabs;
+    final tabs = tvMainShellVisibleTabs(
+      context.read<TabConfigProvider>().visibleTabs,
+    );
     final bool desktop = isDesktopLayout(context);
     // 3) 当前生效壳层：严格保持各壳现有 maybePop 顺序。
     if (desktop) {
@@ -3678,6 +3711,34 @@ class _MainLayoutState extends State<_MainLayout>
     return const ExitIntent(canExit: true);
   }
 
+  /// tv: 发现页根内容返回时把焦点回落到顶部 navbar。
+  ///
+  /// 只在「当前是发现 tab + 没有栈顶路由（`_dispatchBack` 已在调用前排掉
+  /// 壳层 maybePop，这里再补一层防御）+ 焦点还不在 navbar 上」时消费本次
+  /// 返回；焦点已经在 navbar 上时返回 false，继续走既有的退出确认流程。
+  bool _tryTvBackFocusNavbar() {
+    if (!kTvBuild || !mounted) return false;
+    final tabs = tvMainShellVisibleTabs(
+      context.read<TabConfigProvider>().visibleTabs,
+    );
+    if (tabs.isEmpty) return false;
+    final index = _selectedIndex.clamp(0, tabs.length - 1);
+    if (tabs[index].id != 'discover') return false;
+    final navigator = appNavigatorKey.currentState;
+    if (navigator != null && navigator.canPop()) return false;
+    final shell = _responsiveShellKey.currentState;
+    if (shell != null &&
+        ((shell.activeTabNavigator?.canPop() ?? false) ||
+            (shell.activeDetailNavigator?.canPop() ?? false))) {
+      return false;
+    }
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && TvNavFocusBridge.instance.isNavNode(primary)) {
+      return false;
+    }
+    return TvNavFocusBridge.instance.focusNavItem(index);
+  }
+
   /// 普通返回命令式执行器：拖拽展开收起 / 根栈 / 壳层 / 沉浸 / 回首页 / 退出。
   /// 返回 true = 本次返回已被消费。
   Future<bool> _dispatchBack({required bool allowExitAtRoot}) async {
@@ -3689,9 +3750,9 @@ class _MainLayoutState extends State<_MainLayout>
     }
     // 后半段有 await，先把要读 context 的四项取成快照（避免跨异步间隙用 context）。
     final NavigatorState? rootNav = appNavigatorKey.currentState;
-    final List<TabItem> visibleTabs = context
-        .read<TabConfigProvider>()
-        .visibleTabs;
+    final List<TabItem> visibleTabs = tvMainShellVisibleTabs(
+      context.read<TabConfigProvider>().visibleTabs,
+    );
     final bool desktop = isDesktopLayout(context);
     final bool immersive = _immersiveActive(visibleTabs);
     // 根栈上还盖着别的页面（完整播放页、车机 dockMode 重定向到根的歌单页等）：
@@ -3717,6 +3778,8 @@ class _MainLayoutState extends State<_MainLayout>
       kCoverFlowImmersive.value = false;
       return true;
     }
+    // tv: 发现页根内容聚焦时，返回先回落焦点到顶部 navbar（再返回才退出）。
+    if (kTvBuild && _tryTvBackFocusNavbar()) return true;
     if (_selectedIndex != 0) {
       // 主导航页面先返回首页，只有首页继续执行双击返回退出。
       debugPrint(
@@ -3833,7 +3896,9 @@ class _MainLayoutState extends State<_MainLayout>
     // tv: TV 版强制关闭悬浮形态（[kSecondaryPlayerEnabled] 在 TV 载入时被钉成
     // false），本机制整段惰性 —— 目标恒 0、进度恒 0、浮层恒不渲染。
     if (kTvBuild) return false;
-    final tabs = context.read<TabConfigProvider>().visibleTabs;
+    final tabs = tvMainShellVisibleTabs(
+      context.read<TabConfigProvider>().visibleTabs,
+    );
     final tab = tabs.isEmpty
         ? null
         : tabs[_selectedIndex.clamp(0, tabs.length - 1)];

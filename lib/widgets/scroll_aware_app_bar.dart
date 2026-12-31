@@ -143,6 +143,7 @@ PreferredSizeWidget glassAppBar(
   double? maskHeight,
   bool? centerTitle,
   double? titleSpacing,
+  double? toolbarHeight,
   GlassAppBarChrome chrome = GlassAppBarChrome.auto,
 }) {
   final bool glass = glassAppBarFloats();
@@ -156,6 +157,7 @@ PreferredSizeWidget glassAppBar(
     title: title,
     actions: actions,
     bottom: bottom,
+    toolbarHeight: toolbarHeight,
     centerTitle: centerTitle,
     // 与页边距对齐的页面会传自定义 titleSpacing（如本地音乐页的分类行缩进）。
     titleSpacing: titleSpacing,
