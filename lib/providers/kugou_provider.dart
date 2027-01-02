@@ -2015,7 +2015,10 @@ class KugouProvider extends ChangeNotifier {
   Future<PhoneLoginResult> loginByPhone(String mobile, String code) async {
     try {
       final res = await _apiClient.loginByCellphone(mobile, code);
-      final data = res?['data'] as Map?;
+      // 上游失败/风控响应里 data 可能是字符串（而不是对象）：
+      // 直接 `as Map?` 会抛 type cast 异常并吞掉真正的 error_msg。
+      final rawData = res?['data'];
+      final data = rawData is Map ? rawData : null;
       final token = data?['token']?.toString();
       final userid = data?['userid']?.toString();
 
@@ -2057,10 +2060,11 @@ class KugouProvider extends ChangeNotifier {
         code,
         userid: userid,
       );
-      if (res?['status'] == 1) {
-        final data = res?['data'] as Map?;
-        final token = data?['token']?.toString();
-        final uid = data?['userid']?.toString();
+      final rawData = res?['data'];
+      final data = rawData is Map ? rawData : null;
+      if (res?['status'] == 1 && data != null) {
+        final token = data['token']?.toString();
+        final uid = data['userid']?.toString();
         if (token != null && uid != null) {
           await _completePhoneLogin(data);
           return true;
